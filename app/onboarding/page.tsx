@@ -2,12 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { skipOnboarding } from "@/lib/act-as";
+import { readActAsCookie, skipOnboarding } from "@/lib/act-as";
 import { createSalesClient } from "@/lib/sales/rpc";
+import { isNotAClientUser } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { ProfileForm, profileToInput } from "@/components/profile-form";
-import { readActAsCookie } from "@/lib/act-as";
 
 export default function OnboardingPage() {
   const router = useRouter();
@@ -34,7 +34,13 @@ export default function OnboardingPage() {
         setProfile(next);
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load your profile.");
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : "Could not load your profile.";
+        if (isNotAClientUser(message)) {
+          router.replace("/admin/act-as");
+          return;
+        }
+        setError(message);
       });
     return () => {
       cancelled = true;

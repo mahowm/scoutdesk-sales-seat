@@ -11,12 +11,13 @@ import {
   writeActAsCookie,
 } from "@/lib/act-as";
 import { createSalesClient, SalesError, type SalesClient } from "@/lib/sales/rpc";
+import { isActAsHistoryRefused, isNotAClientUser, postAuthDestination, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { Button, cx, LoadingScreen } from "@/components/ui";
 
 type DeskContextValue = {
-  profile: MyProfile;
+  profile: MyProfile | null;
   sales: SalesClient;
   supabase: SupabaseClient;
   actAsSession: string | null;
@@ -63,6 +64,9 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const [actAsSession, setActAsSession] = useState<string | null>(null);
   const [cookieReady, setCookieReady] = useState(false);
   const [profile, setProfile] = useState<MyProfile | null>(null);
+  const [staffWithoutClient, setStaffWithoutClient] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyChecked, setHistoryChecked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ending, setEnding] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -92,13 +96,26 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
         const next = await sales.getMyProfile();
         if (cancelled) return;
         setProfile(next);
+        setStaffWithoutClient(false);
         setError(null);
-        if (next.onboarding_required && !onboardingSkipped()) {
-          router.replace("/onboarding");
-        }
+        const destination = postAuthDestination({
+          profileError: null,
+          onboardingRequired: next.onboarding_required,
+          onboardingSkipped: onboardingSkipped(),
+          actAsActive: Boolean(actAsSession),
+        });
+        if (destination === "/onboarding") router.replace("/onboarding");
       } catch (err) {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not open the seat.";
+        if (isNotAClientUser(message)) {
+          setProfile(null);
+          setStaffWithoutClient(true);
+          setShowHistory(false);
+          setError(null);
+          if (!staffMayOpen(pathname, true)) router.replace("/admin/act-as");
+          return;
+        }
         if (err instanceof SalesError && /aal2|mfa/i.test(message)) {
           router.replace("/mfa");
           return;
@@ -113,7 +130,39 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [cookieReady, sales, router, pathname]);
+  }, [cookieReady, sales, router, pathname, actAsSession]);
+
+  useEffect(() => {
+    if (!sales || staffWithoutClient || !profile) {
+      setShowHistory(false);
+      setHistoryChecked(staffWithoutClient);
+      return;
+    }
+    let cancelled = false;
+    setHistoryChecked(false);
+    void sales.listActAsSessions().then(
+      () => {
+        if (cancelled) return;
+        setShowHistory(true);
+        setHistoryChecked(true);
+      },
+      (err: unknown) => {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : "";
+        setShowHistory(!isActAsHistoryRefused(message));
+        setHistoryChecked(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [sales, staffWithoutClient, profile]);
+
+  useEffect(() => {
+    if (historyChecked && !showHistory && profile && pathname.startsWith("/admin/act-as/history")) {
+      router.replace("/leads");
+    }
+  }, [historyChecked, showHistory, profile, pathname, router]);
 
   async function endActAs() {
     if (!sales || !actAsSession) {
@@ -127,11 +176,17 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
       await sales.endActAs(actAsSession);
       writeActAsCookie(null);
       setActAsSession(null);
+      setProfile(null);
+      setStaffWithoutClient(true);
+      router.replace("/admin/act-as");
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not end the session.";
       if (/ended|not found/i.test(message)) {
         writeActAsCookie(null);
         setActAsSession(null);
+        setProfile(null);
+        setStaffWithoutClient(true);
+        router.replace("/admin/act-as");
       } else {
         setBannerError(message);
       }
@@ -147,8 +202,14 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     window.location.href = "/login";
   }
 
-  if (!supabase) return <ConfigMissing />;
-  if (!profile || !sales) {
+  if (!supabase || !sales) return <ConfigMissing />;
+  if (!cookieReady || (!profile && !staffWithoutClient && !error)) {
+    return <LoadingScreen label="Opening the seat…" />;
+  }
+  if (staffWithoutClient && !staffMayOpen(pathname, true)) {
+    return <LoadingScreen label="Opening act-as…" />;
+  }
+  if (!profile && !staffWithoutClient) {
     return error ? (
       <div className="mx-auto max-w-lg px-6 py-20">
         <h1 className="font-serif text-3xl">The seat could not open</h1>
@@ -162,13 +223,18 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (profile.onboarding_required && !onboardingSkipped()) {
+  if (profile?.onboarding_required && !onboardingSkipped() && !staffWithoutClient) {
     return <LoadingScreen label="Your profile needs a few details…" />;
   }
 
-  const actingName = profile.profile?.display_name || profile.email || "this user";
-  const readOnly = profile.acting_as?.mode === "read_only";
-  const showBanner = Boolean(profile.acting_as || actAsSession);
+  const actingName = profile?.profile?.display_name || profile?.email || "this user";
+  const readOnly = profile?.acting_as?.mode === "read_only";
+  const showBanner = Boolean(profile?.acting_as || (actAsSession && profile));
+  const nav = NAV.filter((item) => {
+    if (staffWithoutClient) return item.href === "/admin/act-as";
+    if (item.href === "/admin/act-as/history") return showHistory;
+    return true;
+  });
 
   const value: DeskContextValue = {
     profile,
@@ -195,7 +261,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
             </button>
           </div>
           <nav className="flex gap-1 overflow-x-auto px-2 pb-3 md:block md:px-2">
-            {NAV.map((item) => {
+            {nav.map((item) => {
               const active = pathname === item.href || (item.href !== "/admin/act-as" && pathname.startsWith(item.href));
               return (
                 <Link
@@ -212,7 +278,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
             })}
           </nav>
           <div className="hidden px-4 pb-6 text-xs text-paper/60 md:block">
-            {(profile.memberships ?? []).map((membership) => (
+            {(profile?.memberships ?? []).map((membership) => (
               <p key={membership.client_id} className="mt-2">
                 {membership.client_name}
                 <span className="block text-paper/40">{membership.role}</span>

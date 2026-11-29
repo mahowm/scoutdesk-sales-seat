@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { writeActAsCookie } from "@/lib/act-as";
 import { formatWhen } from "@/lib/format";
+import { isActAsHistoryRefused } from "@/lib/sales/routing";
 import type { ActAsAuditRow, ActAsSessionRow } from "@/lib/sales/types";
 import { useDesk } from "@/components/desk-provider";
 import { Button, Field, Notice } from "@/components/ui";
@@ -97,6 +98,7 @@ export function ActAsHistory() {
   const { sales } = useDesk();
   const [rows, setRows] = useState<ActAsSessionRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [hidden, setHidden] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -108,12 +110,18 @@ export function ActAsHistory() {
       .catch((err: unknown) => {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not load history.";
-        setError(/client admins only/i.test(message) ? "History is for client admins of this account." : message);
+        if (isActAsHistoryRefused(message)) {
+          setHidden(true);
+          return;
+        }
+        setError(message);
       });
     return () => {
       cancelled = true;
     };
   }, [sales]);
+
+  if (hidden) return null;
 
   return (
     <div className="grid gap-4">
@@ -168,6 +176,7 @@ export function ActAsAudit({ sessionId }: { sessionId: string }) {
   const { sales } = useDesk();
   const [rows, setRows] = useState<ActAsAuditRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [hidden, setHidden] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -177,12 +186,20 @@ export function ActAsAudit({ sessionId }: { sessionId: string }) {
         if (!cancelled) setRows(next ?? []);
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load the audit.");
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : "Could not load the audit.";
+        if (isActAsHistoryRefused(message)) {
+          setHidden(true);
+          return;
+        }
+        setError(message);
       });
     return () => {
       cancelled = true;
     };
   }, [sales, sessionId]);
+
+  if (hidden) return null;
 
   return (
     <div className="grid gap-4">

@@ -56,7 +56,7 @@ export async function updateSession(request: NextRequest) {
   }
 
   if (isLogin || isMfa) {
-    return carry(NextResponse.redirect(new URL("/leads", request.url)), supabaseResponse);
+    return carry(NextResponse.redirect(new URL("/", request.url)), supabaseResponse);
   }
 
   return supabaseResponse;

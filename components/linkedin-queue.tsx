@@ -22,7 +22,9 @@ export function LinkedInQueue() {
   const today = londonDate();
 
   useEffect(() => {
+    if (!profile) return;
     let cancelled = false;
+    const userId = profile.user_id;
     void (async () => {
       try {
         const leads = await sales.listLeads();
@@ -40,9 +42,9 @@ export function LinkedInQueue() {
           )
         ).filter((lead): lead is LeadDetail => Boolean(lead));
         if (cancelled) return;
-        const sent = new Set(seatStore.linkedInSentIds(profile.user_id));
+        const sent = new Set(seatStore.linkedInSentIds(userId));
         const available = queueCandidates(scanned, details).filter((person) => !sent.has(person.personId));
-        const pinned = seatStore.queuePin(profile.user_id, today) ?? [];
+        const pinned = seatStore.queuePin(userId, today) ?? [];
         const byId = new Map(available.map((person) => [person.personId, person]));
         const queue: QueuePerson[] = [];
         for (const personId of pinned) {
@@ -57,7 +59,7 @@ export function LinkedInQueue() {
           chosen.add(person.personId);
         }
         const capped = queue.slice(0, DAILY_CAP);
-        seatStore.setQueuePin(profile.user_id, today, capped.map((person) => person.personId));
+        seatStore.setQueuePin(userId, today, capped.map((person) => person.personId));
         setPeople(capped);
         if (open.length > SCAN_LIMIT) {
           setNote(`Today's queue is drawn from the ${SCAN_LIMIT} open leads closest to their allocation deadline. ${open.length - SCAN_LIMIT} other open leads were left for later.`);
@@ -69,7 +71,10 @@ export function LinkedInQueue() {
     return () => {
       cancelled = true;
     };
-  }, [sales, profile.user_id, today]);
+  }, [sales, profile, today]);
+
+  if (!profile) return null;
+  const userId = profile.user_id;
 
   async function markSent(person: QueuePerson) {
     setBusyId(person.personId);
@@ -82,9 +87,9 @@ export function LinkedInQueue() {
         note: "LinkedIn note copied and sent by the seat holder.",
       });
       if (!result.applied) throw new Error(result.error || "Contacted was not recorded.");
-      seatStore.markLinkedInSent(profile.user_id, person.personId);
+      seatStore.markLinkedInSent(userId, person.personId);
       seatStore.addOutcome({
-        userId: profile.user_id,
+        userId,
         publishedLeadId: person.publishedLeadId,
         event: "contacted",
         at: new Date().toISOString(),

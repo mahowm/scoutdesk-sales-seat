@@ -8,7 +8,7 @@ import { Button, Field, Notice } from "@/components/ui";
 
 export function PreferencesEditor() {
   const { sales, profile, readOnly } = useDesk();
-  const memberships = profile.memberships ?? [];
+  const memberships = profile?.memberships ?? [];
   const [clientId, setClientId] = useState(memberships[0]?.client_id ?? "");
   const [includeInactive, setIncludeInactive] = useState(false);
   const [data, setData] = useState<PreferenceList | null>(null);
@@ -68,6 +68,7 @@ export function PreferencesEditor() {
     }
   }
 
+  if (!profile) return null;
   if (memberships.length === 0) {
     return (
       <div>

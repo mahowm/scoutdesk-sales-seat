@@ -11,6 +11,8 @@ export default function ProfilePage() {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
+  if (!profile) return null;
+
   return (
     <div className="grid max-w-2xl gap-5">
       <header>

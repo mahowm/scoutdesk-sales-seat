@@ -35,7 +35,7 @@ export default function MfaPage() {
       }
       const { data: level } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
       if (level?.currentLevel === "aal2") {
-        router.replace("/leads");
+        router.replace("/");
         return;
       }
       const { data: factors, error: factorError } = await supabase.auth.mfa.listFactors();
@@ -97,7 +97,7 @@ export default function MfaPage() {
       setError(verified.error.message);
       return;
     }
-    router.replace("/leads");
+    router.replace("/");
     router.refresh();
   }
 

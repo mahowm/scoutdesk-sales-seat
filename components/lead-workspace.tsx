@@ -45,6 +45,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
   const [outcomes, setOutcomes] = useState<SeatOutcome[]>([]);
 
   function reloadSeat() {
+    if (!profile) return;
     const userId = profile.user_id;
     setTasks(seatStore.listTasks(userId, publishedLeadId));
     setNotes(seatStore.listNotes(userId, publishedLeadId));
@@ -59,6 +60,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
 
   useEffect(() => {
     let cancelled = false;
+    if (!profile) return;
     reloadSeat();
     void sales
       .getLead(publishedLeadId)
@@ -76,8 +78,10 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
     };
     // reloadSeat reads the current profile id; the lead id is the page identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sales, publishedLeadId, profile.user_id]);
+  }, [sales, publishedLeadId, profile]);
 
+  if (!profile) return null;
+  const userId = profile.user_id;
   if (missing) {
     return <EmptyState title="Lead not found" body="It may have been withdrawn, or it is outside the clients you can see." />;
   }
@@ -107,7 +111,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
     if (!result.applied) throw new Error(result.error || "The outcome was not recorded.");
     const person = contactById(lead as LeadDetail, input.personId ?? null);
     seatStore.addOutcome({
-      userId: profile.user_id,
+      userId,
       publishedLeadId,
       event: input.event,
       at: new Date().toISOString(),
@@ -302,7 +306,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
           notes={notes}
           readOnly={false}
           onAddTask={(title, dueOn) => {
-            seatStore.addTask(profile.user_id, publishedLeadId, title, dueOn);
+            seatStore.addTask(userId, publishedLeadId, title, dueOn);
             reloadSeat();
           }}
           onToggleTask={(taskId, done) => {
@@ -310,7 +314,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
             reloadSeat();
           }}
           onAddNote={(body) => {
-            seatStore.addNote(profile.user_id, publishedLeadId, body);
+            seatStore.addNote(userId, publishedLeadId, body);
             reloadSeat();
           }}
         />

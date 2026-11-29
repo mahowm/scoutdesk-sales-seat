@@ -1,5 +1,68 @@
-import { redirect } from "next/navigation";
+"use client";
+
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { onboardingSkipped, readActAsCookie } from "@/lib/act-as";
+import { createSalesClient } from "@/lib/sales/rpc";
+import { isNotAClientUser, postAuthDestination } from "@/lib/sales/routing";
+import { createClient } from "@/lib/supabase/client";
+import { LoadingScreen } from "@/components/ui";
 
 export default function HomePage() {
-  redirect("/leads");
+  const router = useRouter();
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const supabase = createClient();
+    if (!supabase) {
+      setError("Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, then rebuild.");
+      return;
+    }
+    const actAsActive = Boolean(readActAsCookie());
+    const sales = createSalesClient(supabase, readActAsCookie());
+    let cancelled = false;
+    void sales
+      .getMyProfile()
+      .then((profile) => {
+        if (cancelled) return;
+        router.replace(
+          postAuthDestination({
+            profileError: null,
+            onboardingRequired: profile.onboarding_required,
+            onboardingSkipped: onboardingSkipped(),
+            actAsActive,
+          }),
+        );
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : "Could not open the seat.";
+        if (isNotAClientUser(message)) {
+          router.replace("/admin/act-as");
+          return;
+        }
+        if (/aal2|mfa/i.test(message)) {
+          router.replace("/mfa");
+          return;
+        }
+        if (/sign-in required/i.test(message)) {
+          router.replace("/login");
+          return;
+        }
+        setError(message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
+
+  if (error) {
+    return (
+      <main className="mx-auto max-w-lg px-6 py-20">
+        <h1 className="font-serif text-3xl">The seat could not open</h1>
+        <p className="mt-3 text-muted">{error}</p>
+      </main>
+    );
+  }
+  return <LoadingScreen label="Opening the seat…" />;
 }

@@ -93,8 +93,8 @@ Do not add a service-role key, a database password, or any secret to this projec
 | `/queue` | Up to 10 LinkedIn notes for the London day |
 | `/profile` | Profile fields used to fill draft placeholders |
 | `/preferences` | Personal and client preferences |
-| `/admin/act-as` | Staff admins start an act-as session. Reason required |
-| `/admin/act-as/history` | Client admins see act-as sessions on their client |
+| `/admin/act-as` | Staff with no client membership land here after MFA. Leads and onboarding stay closed until an act-as session is active. Ending the session returns here. Reason required |
+| `/admin/act-as/history` | Client admins see act-as sessions on their client. Hidden when the call is refused |
 | `/admin/act-as/history/[sessionId]` | Audit of one session |
 
 While a staff admin is acting as someone, a banner reads **Acting as {name}** with **End**. The session id is stored in the `sd_act_as` cookie and sent as `p_act_as_session` on every sales call. Read-only sessions disable writes.
