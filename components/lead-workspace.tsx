@@ -1,0 +1,908 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import {
+  companiesHouseUrl,
+  ensureFirstMessageCompliance,
+  safeHttpUrl,
+  safeLinkedInProfileUrl,
+} from "@/lib/compliance";
+import { formatGbp, formatWhen, stageLabel, titleCaseKey } from "@/lib/format";
+import { FEEDBACK_CATEGORIES, outcomeActionsFor, REASON_OPTIONS, STAFF_REVIEW_CATEGORIES } from "@/lib/sales/outcomes";
+import { officeSwitchboards } from "@/lib/sales/phones";
+import {
+  allocationHint,
+  allocationLabel,
+  allocationTone,
+  collectDrafts,
+  collectSignals,
+  companyFacts,
+  companySummary,
+  contactById,
+  emailHiddenReason,
+  personName,
+  phoneHiddenReason,
+  unfilledPlaceholders,
+  visibleEmail,
+  visiblePhone,
+  type DraftView,
+} from "@/lib/sales/present";
+import type { Contact, LeadDetail, OutcomeEvent } from "@/lib/sales/types";
+import { seatStore, type SeatNote, type SeatOutcome, type SeatTask } from "@/lib/seat/store";
+import { listSenders, senderById } from "@/lib/sender";
+import type { SenderId } from "@/lib/sender/types";
+import { useDesk } from "@/components/desk-provider";
+import { Button, cx, EmptyState, Field, Notice } from "@/components/ui";
+
+export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) {
+  const { sales, profile, readOnly } = useDesk();
+  const [lead, setLead] = useState<LeadDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [tasks, setTasks] = useState<SeatTask[]>([]);
+  const [notes, setNotes] = useState<SeatNote[]>([]);
+  const [outcomes, setOutcomes] = useState<SeatOutcome[]>([]);
+
+  function reloadSeat() {
+    const userId = profile.user_id;
+    setTasks(seatStore.listTasks(userId, publishedLeadId));
+    setNotes(seatStore.listNotes(userId, publishedLeadId));
+    setOutcomes(seatStore.listOutcomes(userId, publishedLeadId));
+  }
+
+  async function reloadLead() {
+    const next = await sales.getLead(publishedLeadId);
+    setLead(next);
+    return next;
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    reloadSeat();
+    void sales
+      .getLead(publishedLeadId)
+      .then((next) => {
+        if (!cancelled) setLead(next);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : "Could not load this lead.";
+        if (/not found/i.test(message)) setMissing(true);
+        else setError(message);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // reloadSeat reads the current profile id; the lead id is the page identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sales, publishedLeadId, profile.user_id]);
+
+  if (missing) {
+    return <EmptyState title="Lead not found" body="It may have been withdrawn, or it is outside the clients you can see." />;
+  }
+  if (error) return <Notice tone="danger">{error}</Notice>;
+  if (!lead) return <p className="text-muted">Loading the lead…</p>;
+
+  const drafts = collectDrafts(lead);
+  const placeholders = unfilledPlaceholders(lead, drafts);
+  const signals = collectSignals(lead);
+  const facts = companyFacts(lead.company_card);
+  const summary = companySummary(lead.company_card);
+  const switchboards = lead.locked ? [] : officeSwitchboards(lead);
+  const sources = sourceLinks(lead);
+  const tone = allocationTone(lead.allocation?.days_left, Boolean(lead.allocation?.released_at));
+  const emailPermitted = Boolean(lead.email_permitted);
+  const state = lead.lead_state ?? "published";
+
+  async function record(input: {
+    event: OutcomeEvent;
+    reasonCode?: string | null;
+    note?: string | null;
+    dealValueGbp?: number | null;
+    occurredAt?: string | null;
+    personId?: string | null;
+  }) {
+    const result = await sales.recordOutcome({ publishedLeadId, ...input });
+    if (!result.applied) throw new Error(result.error || "The outcome was not recorded.");
+    const person = contactById(lead as LeadDetail, input.personId ?? null);
+    seatStore.addOutcome({
+      userId: profile.user_id,
+      publishedLeadId,
+      event: input.event,
+      at: new Date().toISOString(),
+      note: input.note ?? null,
+      personName: person ? personName(person.name) : null,
+      leadState: result.lead_state ?? null,
+    });
+    reloadSeat();
+    await reloadLead();
+    return result;
+  }
+
+  return (
+    <div className="grid gap-6">
+      <div>
+        <Link href="/leads" className="text-sm text-muted hover:text-ink">
+          Back to leads
+        </Link>
+        <div className="mt-2 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 className="font-serif text-4xl">{lead.company_name || "Company"}</h1>
+            <p className="mt-1 text-muted">
+              {[lead.company_type, lead.branch_name, lead.companies_house_number].filter(Boolean).join(" · ")}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-ink px-3 py-1 text-sm text-paper">{stageLabel(state)}</span>
+            <span
+              className={cx(
+                "rounded-full px-3 py-1 text-sm font-semibold",
+                tone === "urgent" || tone === "closed" ? "bg-danger-bg text-danger" : tone === "watch" ? "bg-warn-bg text-warn" : "bg-moss text-pine",
+              )}
+            >
+              {allocationLabel(lead.allocation?.days_left, Boolean(lead.allocation?.released_at))}
+              {allocationHint(tone) ? ` · ${allocationHint(tone)}` : ""}
+            </span>
+          </div>
+        </div>
+        {lead.headline ? <p className="mt-4 max-w-3xl text-lg text-ink-soft">{lead.headline}</p> : null}
+      </div>
+
+      {lead.locked ? (
+        <Notice tone="warn">
+          This allocation has expired. Contact details and drafts stay hidden. You can still record an opt-out or bad data.
+        </Notice>
+      ) : null}
+      {lead.is_current === false ? (
+        <Notice>A newer version of this lead has been published. You are looking at version {lead.version}.</Notice>
+      ) : null}
+      {placeholders.length > 0 ? (
+        <Notice tone="warn">
+          These placeholders are still in the drafts: {placeholders.join(", ")}. Fill your profile before you send.
+        </Notice>
+      ) : null}
+      {readOnly ? <Notice>This act-as session is read only. Outcomes and feedback stay disabled.</Notice> : null}
+
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+        <section className="card p-4">
+          <h2 className="font-serif text-2xl">Company</h2>
+          {summary ? <p className="mt-3 text-ink-soft">{summary}</p> : null}
+          {facts.length > 0 ? (
+            <dl className="mt-3 grid gap-2">
+              {facts.map((fact) => (
+                <div key={fact.label}>
+                  <dt className="text-xs uppercase tracking-wide text-muted">{fact.label}</dt>
+                  <dd>{fact.value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+          {switchboards.length > 0 ? (
+            <div className="mt-4">
+              <h3 className="text-sm font-semibold">Office switchboard</h3>
+              <ul className="mt-1 grid gap-1 text-sm">
+                {switchboards.map((number) => (
+                  <li key={number}>{number}</li>
+                ))}
+              </ul>
+              <p className="mt-1 text-xs text-muted">Company number, not a personal direct line.</p>
+            </div>
+          ) : null}
+          <h3 className="mt-5 text-sm font-semibold">Signals</h3>
+          {signals.length === 0 ? <p className="mt-2 text-sm text-muted">No signals on this version.</p> : null}
+          <ul className="mt-2 grid gap-2">
+            {signals.map((signal) => (
+              <li key={`${signal.text}${signal.source ?? ""}`} className="rounded-lg bg-paper px-3 py-2 text-sm">
+                <p>{signal.text}</p>
+                {signal.source ? <SourceLink href={signal.source} /> : null}
+              </li>
+            ))}
+          </ul>
+          <h3 className="mt-5 text-sm font-semibold">Sources</h3>
+          {sources.length === 0 ? <p className="mt-2 text-sm text-muted">No public sources attached.</p> : null}
+          <ul className="mt-2 grid gap-1 text-sm">
+            {sources.map((source) => (
+              <li key={source.href}>
+                <a className="text-copper underline-offset-2 hover:underline" href={source.href} target="_blank" rel="noreferrer">
+                  {source.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="grid gap-3">
+          <h2 className="font-serif text-2xl">Contacts</h2>
+          {(lead.contacts ?? []).length === 0 ? <p className="text-sm text-muted">No contacts on this lead.</p> : null}
+          {(lead.contacts ?? []).map((contact, index) => (
+            <ContactCard
+              key={contact.person_id ?? index}
+              contact={contact}
+              emailPermitted={emailPermitted}
+              locked={Boolean(lead.locked)}
+              readOnly={readOnly}
+              onOptOut={() => record({ event: "opted_out", personId: contact.person_id })}
+              onBadData={(reasonCode, note) =>
+                record({ event: "bad_data", personId: contact.person_id, reasonCode, note })
+              }
+            />
+          ))}
+        </section>
+      </div>
+
+      <section className="grid gap-3">
+        <div>
+          <h2 className="font-serif text-2xl">Drafts</h2>
+          <p className="mt-1 max-w-3xl text-sm text-muted">
+            You review every draft and send it yourself. Email opens in your own mailbox. LinkedIn notes are copied for you to paste. ScoutDesk does not send them, and it does not track opens.
+          </p>
+        </div>
+        {lead.locked ? <p className="text-sm text-muted">Drafts stay hidden on an expired lead.</p> : null}
+        {!lead.locked && drafts.length === 0 ? <p className="text-sm text-muted">No drafts on this version yet.</p> : null}
+        {drafts.map((draft) => (
+          <DraftCard
+            key={draft.id}
+            draft={draft}
+            lead={lead}
+            readOnly={readOnly}
+            onFeedback={async (payload) => {
+              const result = await sales.giveDraftFeedback({
+                publishedLeadId,
+                personId: draft.personId,
+                asset: draft.asset === "overall" ? "overall" : draft.asset,
+                ...payload,
+              });
+              if (!result.applied) throw new Error(result.error || result.detail || "Feedback was not saved.");
+              return result.needs_staff_review === true;
+            }}
+            onMarkSent={
+              draft.personId
+                ? () => record({ event: "contacted", personId: draft.personId, note: `${draft.title} sent by the seat holder.` })
+                : undefined
+            }
+          />
+        ))}
+      </section>
+
+      <OutcomePanel
+        state={state}
+        locked={Boolean(lead.locked)}
+        readOnly={readOnly}
+        contacts={lead.contacts ?? []}
+        onRecord={record}
+      />
+
+      <section className="grid gap-4 lg:grid-cols-2">
+        <div className="card p-4">
+          <h2 className="font-serif text-2xl">Activity</h2>
+          <p className="mt-1 text-sm text-muted">
+            The stage comes from ScoutDesk. Outcomes you record on this browser are listed under it. A full server history is not returned by the sales API yet.
+          </p>
+          <ol className="mt-4 grid gap-3">
+            <li className="border-l-2 border-line pl-3">
+              <p className="font-semibold">{stageLabel(state)}</p>
+              <p className="text-sm text-muted">{formatWhen(lead.state_changed_at)}</p>
+            </li>
+            {outcomes.map((outcome) => (
+              <li key={outcome.id} className="border-l-2 border-copper pl-3">
+                <p className="font-semibold">{titleCaseKey(outcome.event)}</p>
+                <p className="text-sm text-muted">
+                  {formatWhen(outcome.at)}
+                  {outcome.personName ? ` · ${outcome.personName}` : ""}
+                  {outcome.leadState ? ` · now ${stageLabel(outcome.leadState)}` : ""}
+                </p>
+                {outcome.note ? <p className="text-sm">{outcome.note}</p> : null}
+              </li>
+            ))}
+          </ol>
+        </div>
+        <SeatPanel
+          tasks={tasks}
+          notes={notes}
+          readOnly={false}
+          onAddTask={(title, dueOn) => {
+            seatStore.addTask(profile.user_id, publishedLeadId, title, dueOn);
+            reloadSeat();
+          }}
+          onToggleTask={(taskId, done) => {
+            seatStore.setTaskDone(taskId, done);
+            reloadSeat();
+          }}
+          onAddNote={(body) => {
+            seatStore.addNote(profile.user_id, publishedLeadId, body);
+            reloadSeat();
+          }}
+        />
+      </section>
+    </div>
+  );
+}
+
+function sourceLinks(lead: LeadDetail): { href: string; label: string }[] {
+  const links: { href: string; label: string }[] = [];
+  for (const raw of lead.public_source_urls ?? []) {
+    const href = safeHttpUrl(raw);
+    if (href) links.push({ href, label: href.replace(/^https?:\/\//, "") });
+  }
+  const house = companiesHouseUrl(lead.companies_house_number);
+  if (house) links.push({ href: house, label: "Companies House" });
+  return links;
+}
+
+function SourceLink({ href }: { href: string }) {
+  const safe = safeHttpUrl(href);
+  if (!safe) return <p className="mt-1 text-xs text-muted">{href}</p>;
+  return (
+    <a className="mt-1 block text-xs text-copper underline-offset-2 hover:underline" href={safe} target="_blank" rel="noreferrer">
+      {safe.replace(/^https?:\/\//, "")}
+    </a>
+  );
+}
+
+function ContactCard({
+  contact,
+  emailPermitted,
+  locked,
+  readOnly,
+  onOptOut,
+  onBadData,
+}: {
+  contact: Contact;
+  emailPermitted: boolean;
+  locked: boolean;
+  readOnly: boolean;
+  onOptOut: () => Promise<unknown>;
+  onBadData: (reason: string, note: string | null) => Promise<unknown>;
+}) {
+  const [reason, setReason] = useState("bounced");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const email = locked ? null : visibleEmail(emailPermitted, contact);
+  const phone = locked ? null : visiblePhone(contact);
+  const profileUrl = locked ? null : safeLinkedInProfileUrl(contact.linkedin_url);
+  const name = personName(contact.name);
+  const title = typeof contact.job_title === "string" ? contact.job_title : null;
+
+  async function run(label: string, action: () => Promise<unknown>) {
+    setBusy(label);
+    setProblem(null);
+    setMessage(null);
+    try {
+      await action();
+      setMessage(label === "opt-out" ? "Opt-out recorded." : "Bad data recorded.");
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : "That was not recorded.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <article className="card p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="font-semibold">{name}</h3>
+          <p className="text-sm text-muted">{[title, contact.persona].filter(Boolean).join(" · ")}</p>
+        </div>
+        {contact.opted_out ? <span className="rounded-full bg-danger-bg px-2 py-1 text-xs text-danger">Opted out</span> : null}
+      </div>
+      <dl className="mt-3 grid gap-2 text-sm">
+        <div>
+          <dt className="text-muted">Email</dt>
+          <dd>{email ?? (locked ? "Hidden because the lead has expired." : emailHiddenReason(emailPermitted, contact))}</dd>
+        </div>
+        <div>
+          <dt className="text-muted">Phone</dt>
+          <dd>{locked ? "Hidden because the lead has expired." : (phone ?? phoneHiddenReason(contact))}</dd>
+        </div>
+        <div>
+          <dt className="text-muted">LinkedIn</dt>
+          <dd>
+            {profileUrl ? (
+              <a className="text-copper underline-offset-2 hover:underline" href={profileUrl} target="_blank" rel="noreferrer">
+                Open profile
+              </a>
+            ) : (
+              "No profile link"
+            )}
+          </dd>
+        </div>
+      </dl>
+      {!contact.opted_out && contact.person_id ? (
+        <div className="mt-4 grid gap-3 border-t border-line pt-3">
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="danger"
+              disabled={readOnly || busy !== null}
+              onClick={() => {
+                if (window.confirm(`Record an opt-out for ${name}? This stops further contact.`)) {
+                  void run("opt-out", onOptOut);
+                }
+              }}
+            >
+              Record opt-out
+            </Button>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+            <Field label="Bad data">
+              <select className="select" value={reason} onChange={(event) => setReason(event.target.value)}>
+                {REASON_OPTIONS.bad_data.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Button
+              variant="secondary"
+              disabled={readOnly || busy !== null}
+              onClick={() => void run("bad-data", () => onBadData(reason, note.trim() || null))}
+            >
+              Report bad data
+            </Button>
+          </div>
+          {reason === "bounced" ? (
+            <p className="text-xs text-muted">Bounced suppresses that email address.</p>
+          ) : null}
+          <input
+            className="input"
+            placeholder="Optional note"
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+          />
+        </div>
+      ) : null}
+      {message ? <p className="mt-2 text-sm text-pine">{message}</p> : null}
+      {problem ? <p className="mt-2 text-sm text-danger">{problem}</p> : null}
+    </article>
+  );
+}
+
+function DraftCard({
+  draft,
+  lead,
+  readOnly,
+  onFeedback,
+  onMarkSent,
+}: {
+  draft: DraftView;
+  lead: LeadDetail;
+  readOnly: boolean;
+  onFeedback: (payload: {
+    rating: number | null;
+    thumbs: "up" | "down" | null;
+    categories: string[];
+    comment: string | null;
+    suggestedRewrite: string | null;
+    applyAsPreference: boolean;
+    preferenceText: string | null;
+  }) => Promise<boolean>;
+  onMarkSent?: () => Promise<unknown>;
+}) {
+  const contact = contactById(lead, draft.personId);
+  const email = contact && lead.email_permitted ? visibleEmail(true, contact) : null;
+  const prepared = draft.firstMessage ? ensureFirstMessageCompliance(draft.body) : { text: draft.body, appended: false };
+  const [senderId, setSenderId] = useState<SenderId>("own_mailbox");
+  const [sendMessage, setSendMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [rating, setRating] = useState<number | null>(null);
+  const [thumbs, setThumbs] = useState<"up" | "down" | null>(null);
+  const [categories, setCategories] = useState<string[]>([]);
+  const [comment, setComment] = useState("");
+  const [rewrite, setRewrite] = useState("");
+  const [remember, setRemember] = useState(false);
+  const [preference, setPreference] = useState("");
+  const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
+
+  async function copyText(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function openMailbox() {
+    setBusy(true);
+    setSendMessage(null);
+    try {
+      const sender = senderById(senderId);
+      const result = await sender.prepare({
+        to: email,
+        subject: draft.subject || `Hello${lead.company_name ? ` — ${lead.company_name}` : ""}`,
+        body: prepared.text,
+        publishedLeadId: lead.published_lead_id,
+        personId: draft.personId,
+      });
+      if (!result.ok) {
+        setSendMessage(result.error);
+        return;
+      }
+      if (result.href) window.location.href = result.href;
+      const bits = [
+        result.copied ? "Message copied." : "Clipboard was blocked. Select the message and copy it.",
+        email ? (result.bodyInHref ? "Your mail app is opening with the message." : "The message is long, so your mail app opens with the subject only. Paste the body.") : "The address is hidden, so the mail app was left closed.",
+      ];
+      setSendMessage(bits.join(" "));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyNote() {
+    const copied = await copyText(prepared.text);
+    setSendMessage(copied ? "Note copied. Paste it into LinkedIn yourself." : "Clipboard was blocked. Select the note and copy it.");
+  }
+
+  function toggleCategory(value: string) {
+    setCategories((current) => (current.includes(value) ? current.filter((item) => item !== value) : [...current, value]));
+  }
+
+  async function saveFeedback() {
+    if (!rating && !thumbs && categories.length === 0 && !comment.trim() && !rewrite.trim()) {
+      setFeedbackMessage("Add a rating, a thumbs vote, a category, or a comment.");
+      return;
+    }
+    if (remember && !preference.trim() && !comment.trim()) {
+      setFeedbackMessage("Write the preference you want remembered.");
+      return;
+    }
+    setBusy(true);
+    setFeedbackMessage(null);
+    try {
+      const review = await onFeedback({
+        rating,
+        thumbs,
+        categories,
+        comment: comment.trim() || null,
+        suggestedRewrite: rewrite.trim() || null,
+        applyAsPreference: remember,
+        preferenceText: remember ? preference.trim() || comment.trim() || null : null,
+      });
+      setFeedbackMessage(review ? "Saved, and flagged for ScoutDesk staff to review." : "Feedback saved.");
+    } catch (err) {
+      setFeedbackMessage(err instanceof Error ? err.message : "Feedback was not saved.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const staffReview = categories.some((category) => STAFF_REVIEW_CATEGORIES.has(category));
+
+  return (
+    <article className="card p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="font-semibold">
+          {draft.title}
+          {draft.personName ? <span className="font-normal text-muted"> · {draft.personName}</span> : null}
+        </h3>
+        <span className="text-xs uppercase tracking-wide text-muted">{draft.channel}</span>
+      </div>
+      <p className="mt-2 text-sm text-pine">A person reviews this and sends it. Nothing leaves ScoutDesk on its own.</p>
+      {draft.subject ? <p className="mt-3 text-sm"><span className="text-muted">Subject · </span>{draft.subject}</p> : null}
+      <pre className="mt-3 whitespace-pre-wrap rounded-xl bg-paper p-3 font-sans text-sm">{prepared.text}</pre>
+      {draft.firstMessage ? (
+        <p className="mt-2 text-xs text-muted">
+          {prepared.appended
+            ? "A transparency line and opt-out were added because the draft did not include one. Leave them in what you send."
+            : "This draft already includes an opt-out. Leave that line in what you send."}
+        </p>
+      ) : draft.channel === "call" ? (
+        <p className="mt-2 text-xs text-muted">Call brief for you. It is not a message to the contact.</p>
+      ) : null}
+      {draft.overLimit ? (
+        <p className="mt-2 text-xs text-warn">LinkedIn caps a connection note at 300 characters. Shorten it there, and keep the opt-out.</p>
+      ) : null}
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        {draft.channel === "email" ? (
+          <>
+            <label className="text-sm text-muted">
+              Sender
+              <select
+                className="select ml-2 w-auto"
+                value={senderId}
+                onChange={(event) => setSenderId(event.target.value as SenderId)}
+              >
+                {listSenders().map((sender) => (
+                  <option key={sender.id} value={sender.id}>
+                    {sender.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Button disabled={busy} onClick={() => void openMailbox()}>
+              {senderId === "own_mailbox" ? "Copy and open in my mailbox" : "Try mock sender"}
+            </Button>
+          </>
+        ) : null}
+        {draft.channel === "linkedin" ? (
+          <Button disabled={busy} onClick={() => void copyNote()}>
+            Copy note
+          </Button>
+        ) : null}
+        {draft.channel === "call" || draft.channel === "note" ? (
+          <Button variant="secondary" onClick={() => void copyNote()}>
+            Copy
+          </Button>
+        ) : null}
+        {onMarkSent ? (
+          <Button variant="secondary" disabled={readOnly || busy} onClick={() => void onMarkSent().catch((err: unknown) => setSendMessage(err instanceof Error ? err.message : "Not recorded."))}>
+            Mark sent
+          </Button>
+        ) : null}
+      </div>
+      {sendMessage ? <p className="mt-2 text-sm">{sendMessage}</p> : null}
+
+      <div className="mt-4 grid gap-3 border-t border-line pt-3">
+        <p className="text-sm font-semibold">Draft feedback</p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant={thumbs === "up" ? "primary" : "secondary"} onClick={() => setThumbs(thumbs === "up" ? null : "up")}>
+            Thumbs up
+          </Button>
+          <Button variant={thumbs === "down" ? "primary" : "secondary"} onClick={() => setThumbs(thumbs === "down" ? null : "down")}>
+            Thumbs down
+          </Button>
+          {[1, 2, 3, 4, 5].map((score) => (
+            <button
+              key={score}
+              className={cx("btn", rating === score ? "btn-primary" : "btn-secondary")}
+              onClick={() => setRating(rating === score ? null : score)}
+              aria-label={`Rating ${score}`}
+            >
+              {score}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {FEEDBACK_CATEGORIES.map((category) => (
+            <button
+              key={category.value}
+              className={cx("btn", categories.includes(category.value) ? "btn-primary" : "btn-secondary")}
+              onClick={() => toggleCategory(category.value)}
+              aria-pressed={categories.includes(category.value)}
+            >
+              {category.label}
+            </button>
+          ))}
+        </div>
+        {staffReview ? <p className="text-xs text-warn">Inaccurate, compliance, and wrong-contact notes are flagged for staff.</p> : null}
+        <textarea className="textarea" placeholder="Comment" value={comment} onChange={(event) => setComment(event.target.value)} />
+        <textarea className="textarea" placeholder="Suggested rewrite, optional" value={rewrite} onChange={(event) => setRewrite(event.target.value)} />
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />
+          Remember this as a preference
+        </label>
+        {remember ? (
+          <input
+            className="input"
+            placeholder="Preference text, if it differs from the comment"
+            value={preference}
+            onChange={(event) => setPreference(event.target.value)}
+          />
+        ) : null}
+        <Button variant="secondary" disabled={readOnly || busy} onClick={() => void saveFeedback()}>
+          Save feedback
+        </Button>
+        {feedbackMessage ? <p className="text-sm">{feedbackMessage}</p> : null}
+      </div>
+    </article>
+  );
+}
+
+function OutcomePanel({
+  state,
+  locked,
+  readOnly,
+  contacts,
+  onRecord,
+}: {
+  state: string;
+  locked: boolean;
+  readOnly: boolean;
+  contacts: Contact[];
+  onRecord: (input: {
+    event: OutcomeEvent;
+    reasonCode?: string | null;
+    note?: string | null;
+    dealValueGbp?: number | null;
+    occurredAt?: string | null;
+    personId?: string | null;
+  }) => Promise<unknown>;
+}) {
+  const actions = outcomeActionsFor(state, locked);
+  const [event, setEvent] = useState<OutcomeEvent | null>(actions[0]?.id ?? null);
+  const [reason, setReason] = useState("");
+  const [note, setNote] = useState("");
+  const [value, setValue] = useState("");
+  const [when, setWhen] = useState("");
+  const [personId, setPersonId] = useState(contacts[0]?.person_id ?? "");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const reasons = event ? REASON_OPTIONS[event] : undefined;
+
+  async function submit() {
+    if (!event) return;
+    if (value.trim() && (Number.isNaN(Number(value)) || Number(value) < 0)) {
+      setMessage("Deal value needs to be a number, zero or more.");
+      return;
+    }
+    if (reasons && !reason) {
+      setMessage("Choose a reason.");
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    try {
+      await onRecord({
+        event,
+        reasonCode: reason || null,
+        note: note.trim() || null,
+        dealValueGbp: value.trim() ? Number(value) : null,
+        occurredAt: when ? new Date(when).toISOString() : null,
+        personId: personId || null,
+      });
+      setMessage("Outcome recorded.");
+      setNote("");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "The outcome was not recorded.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card p-4">
+      <h2 className="font-serif text-2xl">Outcomes</h2>
+      {actions.length === 0 ? (
+        <p className="mt-2 text-sm text-muted">Stage changes are closed. Opt-out and bad data stay available on each contact.</p>
+      ) : (
+        <div className="mt-3 grid gap-3">
+          <div className="flex flex-wrap gap-2">
+            {actions.map((action) => (
+              <button
+                key={action.id}
+                className={cx("btn", event === action.id ? "btn-primary" : "btn-secondary")}
+                onClick={() => {
+                  setEvent(action.id);
+                  setReason("");
+                  setMessage(null);
+                }}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+          {event ? <p className="text-sm text-muted">{actions.find((action) => action.id === event)?.hint}</p> : null}
+          {reasons ? (
+            <Field label="Reason">
+              <select className="select" value={reason} onChange={(event) => setReason(event.target.value)}>
+                <option value="">Choose a reason</option>
+                {reasons.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : null}
+          {event === "sale_done" ? (
+            <Field label="Deal value (GBP)">
+              <input className="input" inputMode="decimal" value={value} onChange={(event) => setValue(event.target.value)} />
+            </Field>
+          ) : null}
+          {contacts.length > 0 ? (
+            <Field label="Contact, if this is about one person">
+              <select className="select" value={personId} onChange={(event) => setPersonId(event.target.value)}>
+                <option value="">Whole lead</option>
+                {contacts.map((contact) => (
+                  <option key={contact.person_id} value={contact.person_id}>
+                    {personName(contact.name)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : null}
+          <Field label="When" hint="Leave blank to use now.">
+            <input className="input" type="datetime-local" value={when} onChange={(event) => setWhen(event.target.value)} />
+          </Field>
+          <Field label="Note">
+            <textarea className="textarea" value={note} onChange={(event) => setNote(event.target.value)} maxLength={2000} />
+          </Field>
+          <Button disabled={readOnly || busy || !event} onClick={() => void submit()}>
+            {busy ? "Recording…" : "Record outcome"}
+          </Button>
+          {value && Number.isNaN(Number(value)) ? <p className="text-sm text-danger">Deal value needs to be a number.</p> : null}
+          {message ? <p className="text-sm">{message}</p> : null}
+          {value && !Number.isNaN(Number(value)) && event === "sale_done" ? (
+            <p className="text-xs text-muted">Will record {formatGbp(Number(value))}.</p>
+          ) : null}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function SeatPanel({
+  tasks,
+  notes,
+  onAddTask,
+  onToggleTask,
+  onAddNote,
+}: {
+  tasks: SeatTask[];
+  notes: SeatNote[];
+  readOnly: boolean;
+  onAddTask: (title: string, dueOn: string | null) => void;
+  onToggleTask: (taskId: string, done: boolean) => void;
+  onAddNote: (body: string) => void;
+}) {
+  const [title, setTitle] = useState("");
+  const [due, setDue] = useState("");
+  const [body, setBody] = useState("");
+
+  return (
+    <div className="card p-4">
+      <h2 className="font-serif text-2xl">Tasks and notes</h2>
+      <p className="mt-1 text-sm text-muted">
+        Kept in this browser. The seat database migration is in the repo and has not been applied, so these do not sync.
+      </p>
+      <form
+        className="mt-3 flex flex-wrap gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!title.trim()) return;
+          onAddTask(title.trim(), due || null);
+          setTitle("");
+          setDue("");
+        }}
+      >
+        <input className="input min-w-40 flex-1" placeholder="Task" value={title} onChange={(event) => setTitle(event.target.value)} />
+        <input className="input w-auto" type="date" value={due} onChange={(event) => setDue(event.target.value)} />
+        <Button type="submit">Add task</Button>
+      </form>
+      <ul className="mt-3 grid gap-2">
+        {tasks.map((task) => (
+          <li key={task.id} className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={Boolean(task.doneAt)}
+              onChange={(event) => onToggleTask(task.id, event.target.checked)}
+              aria-label={`Done: ${task.title}`}
+            />
+            <span className={task.doneAt ? "text-muted line-through" : ""}>
+              {task.title}
+              {task.dueOn ? <span className="text-muted"> · due {task.dueOn}</span> : null}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="mt-4 grid gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!body.trim()) return;
+          onAddNote(body.trim());
+          setBody("");
+        }}
+      >
+        <textarea className="textarea" placeholder="Note" value={body} onChange={(event) => setBody(event.target.value)} />
+        <Button type="submit" variant="secondary">
+          Add note
+        </Button>
+      </form>
+      <ul className="mt-3 grid gap-2">
+        {notes.map((note) => (
+          <li key={note.id} className="rounded-lg bg-paper px-3 py-2 text-sm">
+            <p className="whitespace-pre-wrap">{note.body}</p>
+            <p className="mt-1 text-xs text-muted">{formatWhen(note.createdAt)}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

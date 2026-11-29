@@ -1,0 +1,241 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  clearOnboardingSkip,
+  onboardingSkipped,
+  readActAsCookie,
+  writeActAsCookie,
+} from "@/lib/act-as";
+import { createSalesClient, SalesError, type SalesClient } from "@/lib/sales/rpc";
+import type { MyProfile } from "@/lib/sales/types";
+import { createClient } from "@/lib/supabase/client";
+import { Button, cx, LoadingScreen } from "@/components/ui";
+
+type DeskContextValue = {
+  profile: MyProfile;
+  sales: SalesClient;
+  supabase: SupabaseClient;
+  actAsSession: string | null;
+  readOnly: boolean;
+  reloadProfile: () => Promise<void>;
+  endActAs: () => Promise<void>;
+  ending: boolean;
+};
+
+const DeskContext = createContext<DeskContextValue | null>(null);
+
+export function useDesk() {
+  const value = useContext(DeskContext);
+  if (!value) throw new Error("useDesk must be used inside the sales seat.");
+  return value;
+}
+
+const NAV = [
+  { href: "/leads", label: "Leads" },
+  { href: "/queue", label: "LinkedIn queue" },
+  { href: "/profile", label: "Profile" },
+  { href: "/preferences", label: "Preferences" },
+  { href: "/admin/act-as", label: "Act as" },
+  { href: "/admin/act-as/history", label: "Act-as history" },
+];
+
+function ConfigMissing() {
+  return (
+    <div className="mx-auto max-w-lg px-6 py-20">
+      <p className="font-serif text-4xl">ScoutDesk</p>
+      <h1 className="mt-4 text-xl">This seat needs its public environment variables.</h1>
+      <p className="mt-3 text-muted">
+        Set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, and NEXT_PUBLIC_SITE_URL, then rebuild.
+        The anon key is the public client key. Do not put a service-role key in this app.
+      </p>
+    </div>
+  );
+}
+
+export function DeskProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const supabase = useMemo(() => createClient(), []);
+  const [actAsSession, setActAsSession] = useState<string | null>(null);
+  const [cookieReady, setCookieReady] = useState(false);
+  const [profile, setProfile] = useState<MyProfile | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [ending, setEnding] = useState(false);
+  const [bannerError, setBannerError] = useState<string | null>(null);
+
+  const sales = useMemo(
+    () => (supabase ? createSalesClient(supabase, actAsSession) : null),
+    [supabase, actAsSession],
+  );
+
+  useEffect(() => {
+    setActAsSession(readActAsCookie());
+    setCookieReady(true);
+  }, []);
+
+  const reloadProfile = useCallback(async () => {
+    if (!sales) return;
+    const next = await sales.getMyProfile();
+    setProfile(next);
+    setError(null);
+  }, [sales]);
+
+  useEffect(() => {
+    if (!cookieReady || !sales) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const next = await sales.getMyProfile();
+        if (cancelled) return;
+        setProfile(next);
+        setError(null);
+        if (next.onboarding_required && !onboardingSkipped()) {
+          router.replace("/onboarding");
+        }
+      } catch (err) {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : "Could not open the seat.";
+        if (err instanceof SalesError && /aal2|mfa/i.test(message)) {
+          router.replace("/mfa");
+          return;
+        }
+        if (/sign-in required/i.test(message)) {
+          router.replace("/login");
+          return;
+        }
+        setError(message);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [cookieReady, sales, router, pathname]);
+
+  async function endActAs() {
+    if (!sales || !actAsSession) {
+      writeActAsCookie(null);
+      setActAsSession(null);
+      return;
+    }
+    setEnding(true);
+    setBannerError(null);
+    try {
+      await sales.endActAs(actAsSession);
+      writeActAsCookie(null);
+      setActAsSession(null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Could not end the session.";
+      if (/ended|not found/i.test(message)) {
+        writeActAsCookie(null);
+        setActAsSession(null);
+      } else {
+        setBannerError(message);
+      }
+    } finally {
+      setEnding(false);
+    }
+  }
+
+  async function signOut() {
+    clearOnboardingSkip();
+    writeActAsCookie(null);
+    if (supabase) await supabase.auth.signOut();
+    window.location.href = "/login";
+  }
+
+  if (!supabase) return <ConfigMissing />;
+  if (!profile || !sales) {
+    return error ? (
+      <div className="mx-auto max-w-lg px-6 py-20">
+        <h1 className="font-serif text-3xl">The seat could not open</h1>
+        <p className="mt-3 text-muted">{error}</p>
+        <Button className="mt-6" onClick={() => void signOut()}>
+          Sign out
+        </Button>
+      </div>
+    ) : (
+      <LoadingScreen label="Opening the seat…" />
+    );
+  }
+
+  if (profile.onboarding_required && !onboardingSkipped()) {
+    return <LoadingScreen label="Your profile needs a few details…" />;
+  }
+
+  const actingName = profile.profile?.display_name || profile.email || "this user";
+  const readOnly = profile.acting_as?.mode === "read_only";
+  const showBanner = Boolean(profile.acting_as || actAsSession);
+
+  const value: DeskContextValue = {
+    profile,
+    sales,
+    supabase,
+    actAsSession,
+    readOnly,
+    reloadProfile,
+    endActAs,
+    ending,
+  };
+
+  return (
+    <DeskContext.Provider value={value}>
+      <div className="md:grid md:grid-cols-[15rem_1fr] md:min-h-screen">
+        <aside className="bg-rail text-paper md:min-h-screen">
+          <div className="flex items-end justify-between gap-3 px-4 py-4 md:block">
+            <div>
+              <p className="font-serif text-2xl leading-none">ScoutDesk</p>
+              <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">Sales seat</p>
+            </div>
+            <button className="btn btn-ghost text-sm text-paper md:mt-6 md:px-0" onClick={() => void signOut()}>
+              Sign out
+            </button>
+          </div>
+          <nav className="flex gap-1 overflow-x-auto px-2 pb-3 md:block md:px-2">
+            {NAV.map((item) => {
+              const active = pathname === item.href || (item.href !== "/admin/act-as" && pathname.startsWith(item.href));
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={cx(
+                    "block whitespace-nowrap rounded-lg px-3 py-2 text-sm",
+                    active ? "bg-rail-soft text-white" : "text-paper/80 hover:bg-rail-soft",
+                  )}
+                >
+                  {item.label}
+                </Link>
+              );
+            })}
+          </nav>
+          <div className="hidden px-4 pb-6 text-xs text-paper/60 md:block">
+            {(profile.memberships ?? []).map((membership) => (
+              <p key={membership.client_id} className="mt-2">
+                {membership.client_name}
+                <span className="block text-paper/40">{membership.role}</span>
+              </p>
+            ))}
+          </div>
+        </aside>
+        <div className="min-w-0">
+          {showBanner ? (
+            <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 bg-warn-bg px-4 py-3 text-warn">
+              <p className="font-semibold">
+                Acting as {actingName}
+                {readOnly ? " · read only" : ""}
+              </p>
+              <Button variant="danger" onClick={() => void endActAs()} disabled={ending}>
+                {ending ? "Ending…" : "End"}
+              </Button>
+              {bannerError ? <p className="w-full text-sm text-danger">{bannerError}</p> : null}
+            </div>
+          ) : null}
+          <main className="px-4 py-6 md:px-8 md:py-8">{children}</main>
+        </div>
+      </div>
+    </DeskContext.Provider>
+  );
+}

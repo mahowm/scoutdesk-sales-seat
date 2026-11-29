@@ -1,0 +1,10 @@
+node_modules
+.next
+out
+.vercel
+.netlify
+.env
+.env.local
+.env.*.local
+*.tsbuildinfo
+.DS_Store
