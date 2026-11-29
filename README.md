@@ -142,7 +142,7 @@ Every draft is reviewed and sent by a person.
 
 ## Tasks, notes, and the activity list
 
-`supabase/migrations/20261129194500_seat_tasks_and_notes.sql` creates a `seat` schema with tasks and notes, RLS forced, and policies so a signed-in user can only touch their own rows. **Do not run it from this app, and do not apply it to the sales project as part of the client.** Until someone applies it and exposes `seat` on the Data API, tasks and notes stay in the browser (`localStorage`).
+Tasks are `sales.list_tasks`, `create_task`, `update_task` and `delete_task` on `core.bdm_tasks`. There is no notes API, so the seat does not keep notes. LinkedIn "already sent" and the day's queue pin stay in this browser.
 
 The activity list shows the lead's current stage from `get_lead`, plus outcomes recorded in this browser. `record_outcome` does not return a history, and there is no sales function that lists past outcomes.
 

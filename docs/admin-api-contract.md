@@ -1,9 +1,13 @@
-# Staff admin API contract (migrations 0053 + 0054)
+# Staff admin API contract (migrations 0053 to 0056), plus the client glance counts and BDM tasks
 
 **Status:** live on `acfiaikhcinohretgtks` (opshand-leads) and staging `cwjfwoepwuqyusumwfqn`, 29 Nov 2026 about 22:00 UK.
 Smoke test `supabase/tests/smoke_test_0053_admin_api.sql` passed **33/33 on both**. It rolls back, so it leaves no rows behind.
 Migration: `supabase/migrations/0053_staff_admin_api.sql`.
 **0054** (`0054_admin_client_view_counts.sql`) is live and on staging from about 22:55 UK on 29 Nov. It adds `admin_preview_lead_as`, `admin_get_lead.client_view` and `contact_counts`, plus the contact counts on the queue and list. Smoke test `smoke_test_0054_admin_client_view.sql` passed 16/16 on both. The phase-0 (210) and 0050 (23) suites give identical results on staging before and after.
+**0055** (`0055_client_glance_counts.sql`) went live and onto staging at about 23:32 UK on 29 Nov. It adds the glance counts to the client endpoint `sales.list_leads` and `decision_makers` to the admin counts. Smoke test `smoke_test_0055_client_glance_counts.sql` passed 14/14 on both.
+**0056** (`0056_bdm_tasks.sql`) went live and onto staging at about 23:35 UK on 29 Nov. It adds the BDM tasks API, `record_outcome(p_follow_up_at)`, `list_leads.next_follow_up_at` and `admin_list_tasks`. Smoke test `smoke_test_0056_bdm_tasks.sql` passed 19/19 on both.
+**0057** is live. `contact.linkedin_context` is on `get_lead`, `admin_preview_lead_as`, `admin_get_lead.client_view` contacts and `admin_get_lead.contacts`. `has_career_history` is on `admin_list_leads` and `admin_review_queue`. It is not on `sales.list_leads` until 0058, where it will be the last column.
+After 0056, these all still pass: 0053 (33/33), 0054 (16/16) and 0055 (14/14) on both projects, and phase-0 (210/210) and 0050 (23/23) on staging. Phase-0's results are identical to before. 0050 differs only in the order of two preferences that share a timestamp, which was already non-deterministic. Phase-0's privilege check now names the new 9-argument `record_outcome`.
 
 ## Rules for every function
 - They all live in the `sales` schema, the one the portal already calls (`lib/sales/rpc.ts`). Call them with
@@ -191,6 +195,7 @@ These are counted over the lead's `core.lead_contacts`, then their people, then 
 | field | exact meaning |
 |---|---|
 | `contacts` | People attached to the lead. |
+| `decision_makers` (0055) | People attached to the lead who are **not opted out**. `contacts` counts every person attached. On `sales.list_leads` this is the decision-maker count. |
 | `emails` | Email contact points that are not opted out, **any verification status**, so unverified addresses count too. It is not what the BDM sees. |
 | `verified_emails` | Email contact points that are not opted out with `verification_status` `provider_verified` or `published`. These are the only emails a BDM can ever be shown. They are still hidden when `email_permitted` is not true (sole trader, partnership or unknown company type) or when the address or domain is suppressed. |
 | `callable_phones` | Phone contact points that pass `core.is_phone_callable`: TPS/CTPS status `clear`, a screen that hasn't expired (28 days), and not opted out. **This includes office switchboards and landlines.** |
@@ -269,6 +274,43 @@ Each row has: `id, at, actor_type, actor_id, actor_label, action, entity_type, e
 
 ---
 
+## 13. Client endpoint: glance counts on `sales.list_leads` (0055)
+`sales.list_leads({ p_since?, p_act_as_session? })` keeps the same arguments and the same first 20 columns. It adds these trailing columns: `decision_makers int, linkedin_profiles int, verified_emails int, callable_mobiles int, office_switchboard boolean, withheld_phones int`, then `next_follow_up_at timestamptz` (from 0056).
+
+The counts are computed from the published row after the same visibility rules as `sales.get_lead`. They never use the internal contact tables directly. On live, Andy's 2 published leads are Horticon (4 decision-makers, 3 LinkedIn, 4 emails, 1 mobile, switchboard, 0 withheld) and Munnings (3, 3, 0, 1, no switchboard, 0 withheld).
+
+| field | counts, over the cards the BDM sees |
+|---|---|
+| `decision_makers` | Cards not marked `opted_out`. |
+| `linkedin_profiles` | Cards that show a `linkedin_url`. |
+| `verified_emails` | Cards that show an `email`. Emails hidden by the company-type rule are not counted. |
+| `callable_mobiles` | Cards whose shown phone is a mobile and not a switchboard. |
+| `office_switchboard` | true when a shown phone is the company switchboard. |
+| `withheld_phones` | Cards that have a phone on file but show none. |
+
+Expired leads show only names, so `decision_makers` is the number of names and every other count is 0. `contacts_total` is unchanged and is not the decision-maker count.
+
+## 14. BDM tasks (0056)
+`sales.list_tasks`, `create_task`, `update_task` and `delete_task` need a signed-in client user at aal2. `p_act_as_session` is the last argument. Tasks live in `core.bdm_tasks`. Do not apply the old `seat` draft.
+
+`list_tasks({ p_due_before?, p_status?, p_act_as_session? })` accepts `p_status` of `open`, `done` or `snoozed`. `p_due_before` filters `effective_due_at`.
+
+`create_task({ p_lead_id?, p_title, p_due_at?, p_type? = 'other', p_note?, p_act_as_session? })`. `p_lead_id` accepts a published lead id or a core lead id. `p_type` is `call`, `email`, `linkedin`, `follow_up` or `other`.
+
+`update_task({ p_task_id, p_status?, p_due_at?, p_snoozed_until?, p_title?, p_note?, p_act_as_session? })`. A null or omitted argument is unchanged. `p_snoozed_until` on its own snoozes. `done` sets `done_at`. `open` clears `done_at` and the snooze. A read-only act-as session returns `{ applied: false, error: 'read_only act-as session: writes are refused' }`.
+
+`delete_task({ p_task_id, p_act_as_session? })` is a hard delete by the owner.
+
+`record_outcome` gains optional trailing `p_follow_up_at` after `p_act_as_session`. When set, it creates a `follow_up` task and returns `follow_up_task_id` and `next_follow_up_at`. `list_leads.next_follow_up_at` is the earliest effective due time of the caller's open or snoozed follow-up tasks on that lead.
+
+## 15. `admin_list_tasks({ p_client_id?, p_user_id?, p_lead_id?, p_status?, p_due_before?, p_limit? = 200, p_offset? = 0 })` → rows
+Staff only and read-only. `p_lead_id` accepts a lead id or a published lead id. `decision_makers` is also on `admin_list_leads`, `admin_review_queue` and `admin_get_lead.contact_counts`.
+
+## 16. LinkedIn context (0057, live shape)
+`contact.linkedin_context` is on `get_lead`, `admin_preview_lead_as`, `admin_get_lead.client_view` contacts and `admin_get_lead.contacts`. The key is absent when there is no profile, the person opted out, or the card is locked. Nulls are stripped, so a missing key inside the object is null.
+
+`{ headline, about_summary, current_title, current_company, current_title_since, seniority, previous_roles[{company,title,from,to}], skills[], education[{school,degree,to}], recent_posts[], sources{profile}, fetched_at{profile}, stale }`. There is no `posting_frequency`. `sources` and `fetched_at` have only `profile`. `recent_posts` is empty for now. Do not show reaction or comment counts. `has_career_history` is on `admin_list_leads` and `admin_review_queue`. It is not on `sales.list_leads` until 0058, where it will be the last column.
+
 ## Suggested admin menu
 | Menu item | Page | Functions |
 |---|---|---|
@@ -285,6 +327,7 @@ Each row has: `id, at, actor_type, actor_id, actor_label, action, entity_type, e
 | **Sequences** | Empty state for now | `admin_sequences` |
 | **Settings** | Caps and switches, each edit with a reason | `admin_settings_get`, `admin_settings_set` |
 | **Activity** | The audit log, filtered | `admin_audit_log` |
+| **Tasks** | Every BDM's tasks, by client, user or lead | `admin_list_tasks` |
 
 ## Gaps and notes
 - **No sequences yet.** There are no outreach sequence or cadence tables. `admin_sequences` returns an empty set until we design them.
@@ -292,4 +335,7 @@ Each row has: `id, at, actor_type, actor_id, actor_label, action, entity_type, e
 - **Pipeline stages are read-only.** Stage definitions can't be edited from the console on purpose.
 - **No invite emails.** `admin_preregister_user` only grants access. Compass sends invites himself.
 - **`admin_lead_action('requeue_phones')` costs money.** It spends FullEnrich credits within the caps.
-- **Publishing makes leads visible to the client's BDMs straight away.** As of 22:55 UK on 29 Nov, 2 leads are published on live (Munnings Construction at 22:22 and Horticon at 22:40) and 23 are ready.
+- **Publishing makes leads visible to the client's BDMs straight away.** As of 23:36 UK on 29 Nov, 2 leads are published on live (Munnings Construction at 22:22 and Horticon at 22:40) and 23 are ready. 0055 and 0056 published nothing, and `core.bdm_tasks` was empty on live at that time.
+- **`sales.list_leads` glance columns (0055, plus `next_follow_up_at` from 0056):** `decision_makers`, `linkedin_profiles`, `verified_emails`, `callable_mobiles`, `office_switchboard`, `withheld_phones`, `next_follow_up_at`. These are computed from the published cards the BDM sees. `contacts_total` is not the decision-maker count.
+- **BDM tasks (0056)** live in `core.bdm_tasks` and are reached only through `sales.list_tasks`, `create_task`, `update_task` and `delete_task`. `p_act_as_session` is the last argument. `p_lead_id` accepts a published lead id. `record_outcome` takes optional `p_follow_up_at` after `p_act_as_session`.
+- **LinkedIn context (0057, live shape).** Present on a contact only when a profile was fetched and the card is not opted out or locked. Null keys are omitted. `{ headline, about_summary, current_title, current_company, current_title_since, seniority, previous_roles[{company,title,from,to}], skills[], education[{school,degree,to}], recent_posts[], sources{profile}, fetched_at{profile}, stale }`. There is no `posting_frequency`. `recent_posts` is empty for now. Do not show reaction or comment counts. `has_career_history` is on the admin lists now and will be the last `sales.list_leads` column in 0058.

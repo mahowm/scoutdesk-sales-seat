@@ -65,6 +65,7 @@ test("the menu follows the contract and hides act-as from non-admins", () => {
     "Sequences",
     "Settings",
     "Activity",
+    "Tasks",
   ]);
   assert.equal(labels(operator, "operator").includes("Act as"), false);
   assert.equal(labels(qa, "qa").includes("Company checks"), true);

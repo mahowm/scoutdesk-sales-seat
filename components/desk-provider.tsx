@@ -14,8 +14,7 @@ import { viewingAsLabel, viewingPlace } from "@/lib/admin/act-as-quick";
 import { exitActAs } from "@/components/admin/act-as-now";
 import { createSalesClient, SalesError, type SalesClient } from "@/lib/sales/rpc";
 import { londonDate } from "@/lib/format";
-import { seatStore } from "@/lib/seat/store";
-import { todayTaskCount } from "@/lib/seat/tasks";
+import { dueTaskCount } from "@/lib/sales/task-due";
 import { PROFILE_BANNER, holdProfilePrompt, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
 import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
@@ -198,17 +197,22 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   }, [profile, unfilled, pathname, router]);
 
   useEffect(() => {
-    function refresh() {
-      if (!profile) {
-        setTodayCount(0);
-        return;
-      }
-      setTodayCount(todayTaskCount(seatStore.listTasksForUser(profile.user_id), londonDate()));
-    }
+    if (!sales || !profile) return;
+    let cancelled = false;
+    const refresh = () => {
+      void sales.listTasks().then((rows) => {
+        if (!cancelled) setTodayCount(dueTaskCount(rows ?? [], londonDate()));
+      }).catch(() => {
+        if (!cancelled) setTodayCount(0);
+      });
+    };
     refresh();
-    window.addEventListener("sd-seat-changed", refresh);
-    return () => window.removeEventListener("sd-seat-changed", refresh);
-  }, [profile]);
+    window.addEventListener("sd-tasks-changed", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("sd-tasks-changed", refresh);
+    };
+  }, [sales, profile]);
 
   useEffect(() => {
     if (historyChecked && !showHistory && profile && pathname.startsWith("/act-as/history")) {

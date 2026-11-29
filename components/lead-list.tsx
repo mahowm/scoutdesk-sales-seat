@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { GlanceIcons } from "@/components/admin/glance-icons";
+import { CareerMark } from "@/components/linkedin-background";
+import { hasCareerHistory, listLeadGlance } from "@/lib/sales/list-glance";
 import { formatDay, stageLabel } from "@/lib/format";
-import { listLeadGlance } from "@/lib/sales/list-glance";
 import {
   ALL_STAGES,
   allocationHint,
@@ -151,9 +152,12 @@ export function LeadList() {
                     const glance = listLeadGlance(lead as unknown as Record<string, unknown>);
                     return (
                       <article key={lead.published_lead_id} className="card p-3">
-                        <Link href={`/leads/${lead.published_lead_id}`} className="font-semibold hover:underline">
-                          {lead.company_name || "Unnamed company"}
-                        </Link>
+                        <p className="flex items-center gap-2">
+                          <Link href={`/leads/${lead.published_lead_id}`} className="font-semibold hover:underline">
+                            {lead.company_name || "Unnamed company"}
+                          </Link>
+                          <CareerMark show={hasCareerHistory(lead as unknown as Record<string, unknown>)} />
+                        </p>
                         {lead.headline ? <p className="mt-1 line-clamp-3 text-sm text-ink-soft">{lead.headline}</p> : null}
                         <div className="mt-3">
                           <AllocationBadge lead={lead} />
@@ -186,9 +190,12 @@ export function LeadList() {
               {visible.map((lead) => (
                 <tr key={lead.published_lead_id} className="border-b border-line last:border-0">
                   <td className="px-3 py-3">
-                    <Link href={`/leads/${lead.published_lead_id}`} className="font-semibold underline-offset-2 hover:underline">
-                      {lead.company_name || "Unnamed company"}
-                    </Link>
+                    <span className="inline-flex items-center gap-2">
+                      <Link href={`/leads/${lead.published_lead_id}`} className="font-semibold underline-offset-2 hover:underline">
+                        {lead.company_name || "Unnamed company"}
+                      </Link>
+                      <CareerMark show={hasCareerHistory(lead as unknown as Record<string, unknown>)} />
+                    </span>
                     {lead.headline ? <p className="mt-1 max-w-md text-muted">{lead.headline}</p> : null}
                   </td>
                   <td className="px-3 py-3">{stageLabel(lead.lead_state)}</td>

@@ -104,9 +104,10 @@ test("a client_view is the seat payload and an error is not mapped", () => {
   assert.deepEqual(readClientView({ error: "no branch", sqlstate: "22023" }), { error: "no branch" });
 });
 
-test("glance icons use the 0054 counts and ignore emails and callable_phones", () => {
+test("glance icons use decision_makers and ignore contacts, emails and callable_phones", () => {
   const row = glanceFromRow({
-    contacts: 4,
+    contacts: 9,
+    decision_makers: 4,
     emails: 9,
     callable_phones: 8,
     linkedin_profiles: 2,

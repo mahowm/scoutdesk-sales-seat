@@ -313,6 +313,33 @@ export function adminSettingsSet(supabase: SupabaseClient, input: { key: string;
   });
 }
 
+export function adminListTasks(
+  supabase: SupabaseClient,
+  input: {
+    clientId?: string | null;
+    userId?: string | null;
+    leadId?: string | null;
+    status?: string | null;
+    dueBefore?: string | null;
+    limit?: number;
+    offset?: number;
+  } = {},
+) {
+  return call<Record<string, unknown>[]>(
+    supabase,
+    "admin_list_tasks",
+    defined({
+      p_client_id: input.clientId || undefined,
+      p_user_id: input.userId || undefined,
+      p_lead_id: input.leadId || undefined,
+      p_status: input.status || undefined,
+      p_due_before: input.dueBefore || undefined,
+      p_limit: input.limit,
+      p_offset: input.offset,
+    }),
+  );
+}
+
 export function adminAuditLog(
   supabase: SupabaseClient,
   input: { entityType?: string | null; entityId?: string | null; action?: string | null; actorType?: string | null; limit?: number; offset?: number } = {},

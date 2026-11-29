@@ -107,7 +107,7 @@ export function emptyGlance(): GlanceCounts {
 export function glanceFromRow(row: Record<string, unknown>): { counts: GlanceCounts; filled: GlanceKey[] } {
   const counts = emptyGlance();
   const filled: GlanceKey[] = [];
-  const people = firstNumber(row, ["contacts"]);
+  const people = firstNumber(row, ["decision_makers"]);
   if (people != null) {
     counts.decisionMakers = people;
     filled.push("decisionMakers");

@@ -12,7 +12,7 @@ export type AdminMenuItem = {
   label: string;
 };
 
-/** The 13-item console menu, in contract order. */
+/** The console menu, in contract order. */
 export const ADMIN_MENU: AdminMenuItem[] = [
   { href: "/admin", label: "Overview" },
   { href: "/admin/review", label: "Review queue" },
@@ -27,6 +27,7 @@ export const ADMIN_MENU: AdminMenuItem[] = [
   { href: "/admin/sequences", label: "Sequences" },
   { href: "/admin/settings", label: "Settings" },
   { href: "/admin/audit", label: "Activity" },
+  { href: "/admin/tasks", label: "Tasks" },
 ];
 
 export function normalizeCan(value: unknown): AdminCan {

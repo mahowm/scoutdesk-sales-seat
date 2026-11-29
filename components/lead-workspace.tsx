@@ -8,7 +8,10 @@ import {
   safeHttpUrl,
   safeLinkedInProfileUrl,
 } from "@/lib/compliance";
-import { formatGbp, formatWhen, londonDate, stageLabel, titleCaseKey } from "@/lib/format";
+import { LinkedInBackground } from "@/components/linkedin-background";
+import { formatGbp, formatWhen, stageLabel, titleCaseKey } from "@/lib/format";
+import { dateInputToTimestamp, notifyTasksChanged } from "@/lib/sales/task-due";
+import type { BdmTask } from "@/lib/sales/types";
 import { FEEDBACK_CATEGORIES, outcomeActionsFor, REASON_OPTIONS, STAFF_REVIEW_CATEGORIES } from "@/lib/sales/outcomes";
 import { labelledHandsets, officeSwitchboards } from "@/lib/sales/phones";
 import {
@@ -30,7 +33,7 @@ import {
   type DraftView,
 } from "@/lib/sales/present";
 import type { Contact, LeadDetail, OutcomeEvent } from "@/lib/sales/types";
-import { seatStore, type SeatNote, type SeatOutcome, type SeatTask } from "@/lib/seat/store";
+import { seatStore, type SeatOutcome } from "@/lib/seat/store";
 import { listSenders, senderById } from "@/lib/sender";
 import type { SenderId } from "@/lib/sender/types";
 import { useDesk } from "@/components/desk-provider";
@@ -41,16 +44,16 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
   const [lead, setLead] = useState<LeadDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
-  const [tasks, setTasks] = useState<SeatTask[]>([]);
-  const [notes, setNotes] = useState<SeatNote[]>([]);
+  const [tasks, setTasks] = useState<BdmTask[]>([]);
   const [outcomes, setOutcomes] = useState<SeatOutcome[]>([]);
 
   function reloadSeat() {
     if (!profile) return;
     const userId = profile.user_id;
-    setTasks(seatStore.listTasks(userId, publishedLeadId));
-    setNotes(seatStore.listNotes(userId, publishedLeadId));
     setOutcomes(seatStore.listOutcomes(userId, publishedLeadId));
+    void sales.listTasks().then((rows) => {
+      setTasks((rows ?? []).filter((task) => task.published_lead_id === publishedLeadId));
+    }).catch(() => setTasks([]));
   }
 
   async function reloadLead() {
@@ -101,6 +104,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
     dealValueGbp?: number | null;
     occurredAt?: string | null;
     personId?: string | null;
+    followUpAt?: string | null;
   }) {
     const result = await sales.recordOutcome({ publishedLeadId, ...input });
     if (!result.applied) throw new Error(result.error || "The outcome was not recorded.");
@@ -214,22 +218,27 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
         </div>
         <SeatPanel
           tasks={tasks}
-          notes={notes}
           readOnly={readOnly}
-          onAddTask={(title, dueOn) => {
-            seatStore.addTask(userId, publishedLeadId, title, dueOn);
+          onAddTask={async (title, dueOn) => {
+            const result = await sales.createTask({
+              leadId: publishedLeadId,
+              title,
+              dueAt: dueOn ? dateInputToTimestamp(dueOn) : null,
+            });
+            if (!result.applied) throw new Error(result.error || "The task was not saved.");
+            notifyTasksChanged();
             reloadSeat();
           }}
-          onToggleTask={(taskId, done) => {
-            seatStore.setTaskDone(taskId, done);
+          onToggleTask={async (taskId, done) => {
+            const result = await sales.updateTask({ taskId, status: done ? "done" : "open" });
+            if (!result.applied) throw new Error(result.error || "The task was not updated.");
+            notifyTasksChanged();
             reloadSeat();
           }}
-          onSnooze={(taskId, until) => {
-            seatStore.snoozeTask(taskId, until);
-            reloadSeat();
-          }}
-          onAddNote={(body) => {
-            seatStore.addNote(userId, publishedLeadId, body);
+          onSnooze={async (taskId, until) => {
+            const result = await sales.updateTask({ taskId, snoozedUntil: dateInputToTimestamp(until) });
+            if (!result.applied) throw new Error(result.error || "The task was not snoozed.");
+            notifyTasksChanged();
             reloadSeat();
           }}
         />
@@ -509,9 +518,10 @@ function ContactCard({
                 No LinkedIn link
               </button>
             )}
-          </dd>
+            </dd>
         </div>
       </dl>
+      <LinkedInBackground value={contact.linkedin_context} />
       {interactive && onOptOut && onBadData && !contact.opted_out && contact.person_id ? (
         <div className="mt-4 grid gap-3 border-t border-line pt-3">
           <div className="flex flex-wrap gap-2">
@@ -819,6 +829,7 @@ function OutcomePanel({
     dealValueGbp?: number | null;
     occurredAt?: string | null;
     personId?: string | null;
+    followUpAt?: string | null;
   }) => Promise<unknown>;
 }) {
   const actions = outcomeActionsFor(state, locked);
@@ -828,6 +839,7 @@ function OutcomePanel({
   const [value, setValue] = useState("");
   const [when, setWhen] = useState("");
   const [personId, setPersonId] = useState(contacts[0]?.person_id ?? "");
+  const [followUp, setFollowUp] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -853,8 +865,10 @@ function OutcomePanel({
         dealValueGbp: value.trim() ? Number(value) : null,
         occurredAt: when ? new Date(when).toISOString() : null,
         personId: personId || null,
+        followUpAt: followUp ? `${followUp}T12:00:00.000Z` : null,
       });
-      setMessage("Outcome recorded.");
+      setMessage(followUp ? "Outcome recorded, with a follow-up." : "Outcome recorded.");
+      setFollowUp("");
       setNote("");
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "The outcome was not recorded.");
@@ -915,6 +929,9 @@ function OutcomePanel({
               </select>
             </Field>
           ) : null}
+          <Field label="Follow up on" hint="Optional. Saves a follow-up task on this lead.">
+            <input className="input" type="date" value={followUp} onChange={(event) => setFollowUp(event.target.value)} />
+          </Field>
           <Field label="When" hint="Leave blank to use now.">
             <input className="input" type="datetime-local" value={when} onChange={(event) => setWhen(event.target.value)} />
           </Field>
@@ -937,96 +954,72 @@ function OutcomePanel({
 
 function SeatPanel({
   tasks,
-  notes,
   readOnly,
   onAddTask,
   onToggleTask,
   onSnooze,
-  onAddNote,
 }: {
-  tasks: SeatTask[];
-  notes: SeatNote[];
+  tasks: BdmTask[];
   readOnly: boolean;
-  onAddTask: (title: string, dueOn: string | null) => void;
-  onToggleTask: (taskId: string, done: boolean) => void;
-  onSnooze: (taskId: string, until: string) => void;
-  onAddNote: (body: string) => void;
+  onAddTask: (title: string, dueOn: string | null) => Promise<void>;
+  onToggleTask: (taskId: string, done: boolean) => Promise<void>;
+  onSnooze: (taskId: string, until: string) => Promise<void>;
 }) {
   const [title, setTitle] = useState("");
   const [due, setDue] = useState("");
-  const [body, setBody] = useState("");
+  const [error, setError] = useState<string | null>(null);
 
   return (
     <div className="card p-4">
-      <h2 className="font-serif text-2xl">Tasks and notes</h2>
-      <p className="mt-1 text-sm text-muted">
-        Kept in this browser for this user. There is no tasks API, and the seat tables in the repo are not applied, so a task does not sync to another device or to Andy's own sign-in.
-      </p>
+      <h2 className="font-serif text-2xl">Tasks</h2>
+      <p className="mt-1 text-sm text-muted">Saved to your account. A read-only act-as session cannot change them.</p>
       <form
         className="mt-3 flex flex-wrap gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           if (!title.trim()) return;
-          onAddTask(title.trim(), due || null);
-          setTitle("");
-          setDue("");
+          setError(null);
+          void onAddTask(title.trim(), due || null).then(() => {
+            setTitle("");
+            setDue("");
+          }).catch((err: unknown) => setError(err instanceof Error ? err.message : "The task was not saved."));
         }}
       >
         <input className="input min-w-40 flex-1" placeholder="Task" value={title} onChange={(event) => setTitle(event.target.value)} />
         <input className="input w-auto" type="date" value={due} onChange={(event) => setDue(event.target.value)} />
         <Button type="submit" disabled={readOnly}>Add task</Button>
       </form>
+      {error ? <p className="mt-2 text-sm text-danger">{error}</p> : null}
       <ul className="mt-3 grid gap-2">
         {tasks.map((task) => (
-          <li key={task.id} className="flex items-start gap-2 text-sm">
+          <li key={task.task_id} className="flex flex-wrap items-start gap-2 text-sm">
             <input
               type="checkbox"
-              checked={Boolean(task.doneAt)}
-              disabled={readOnly}
-              onChange={(event) => onToggleTask(task.id, event.target.checked)}
+              checked={task.status === "done"}
+              disabled={readOnly || !task.can_edit}
+              onChange={(event) => void onToggleTask(task.task_id, event.target.checked).catch((err: unknown) => setError(err instanceof Error ? err.message : "The task was not updated."))}
               aria-label={`Done: ${task.title}`}
             />
-            <span className={task.doneAt ? "text-muted line-through" : ""}>
+            <span className={task.status === "done" ? "text-muted line-through" : ""}>
               {task.title}
-              {task.dueOn ? <span className="text-muted"> · due {task.dueOn}</span> : null}
-              {task.snoozedUntil ? <span className="text-muted"> · snoozed until {task.snoozedUntil}</span> : null}
+              {task.effective_due_at ? <span className="text-muted"> · due {task.effective_due_at.slice(0, 10)}</span> : null}
+              {task.status === "snoozed" ? <span className="text-muted"> · snoozed</span> : null}
             </span>
-            {!task.doneAt ? (
+            {task.status !== "done" && task.can_edit ? (
               <button
                 type="button"
                 className="btn btn-ghost px-2 text-xs"
                 disabled={readOnly}
                 onClick={() => {
                   const next = new Date();
-                  next.setDate(next.getDate() + 1);
-                  onSnooze(task.id, londonDate(next));
+                  next.setUTCDate(next.getUTCDate() + 1);
+                  const day = next.toISOString().slice(0, 10);
+                  void onSnooze(task.task_id, day).catch((err: unknown) => setError(err instanceof Error ? err.message : "The task was not snoozed."));
                 }}
               >
                 Snooze
               </button>
             ) : null}
-          </li>
-        ))}
-      </ul>
-      <form
-        className="mt-4 grid gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!body.trim()) return;
-          onAddNote(body.trim());
-          setBody("");
-        }}
-      >
-        <textarea className="textarea" placeholder="Note" value={body} onChange={(event) => setBody(event.target.value)} />
-        <Button type="submit" variant="secondary">
-          Add note
-        </Button>
-      </form>
-      <ul className="mt-3 grid gap-2">
-        {notes.map((note) => (
-          <li key={note.id} className="rounded-lg bg-paper px-3 py-2 text-sm">
-            <p className="whitespace-pre-wrap">{note.body}</p>
-            <p className="mt-1 text-xs text-muted">{formatWhen(note.createdAt)}</p>
           </li>
         ))}
       </ul>

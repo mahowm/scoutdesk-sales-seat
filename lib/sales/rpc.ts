@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { recordOutcomeArgs } from "@/lib/sales/outcome-args";
 import type {
   ActAsAuditRow,
   ActAsEndResult,
@@ -7,6 +8,7 @@ import type {
   ActAsStartResult,
   DraftFeedbackInput,
   DraftFeedbackResult,
+  BdmTask,
   LeadDetail,
   LeadSummary,
   MyProfile,
@@ -41,6 +43,10 @@ export const SALES_RPC = {
   endActAs: "end_act_as",
   listActAsSessions: "list_act_as_sessions",
   getActAsAudit: "get_act_as_audit",
+  listTasks: "list_tasks",
+  createTask: "create_task",
+  updateTask: "update_task",
+  deleteTask: "delete_task",
 } as const;
 
 export class SalesError extends Error {
@@ -92,14 +98,47 @@ export function createSalesClient(supabase: SupabaseClient, actAsSession: string
     },
 
     recordOutcome(input: OutcomeInput) {
-      return call<OutcomeResult>(supabase, SALES_RPC.recordOutcome, {
-        p_published_lead_id: input.publishedLeadId,
-        p_event: input.event,
-        p_reason_code: input.reasonCode ?? null,
-        p_note: input.note ?? null,
-        p_deal_value_gbp: input.dealValueGbp ?? null,
-        p_occurred_at: input.occurredAt ?? null,
-        p_person_id: input.personId ?? null,
+      return call<OutcomeResult>(supabase, SALES_RPC.recordOutcome, recordOutcomeArgs(input, session));
+    },
+
+    listTasks(input?: { dueBefore?: string | null; status?: "open" | "done" | "snoozed" | null }) {
+      const args: Record<string, unknown> = {};
+      if (input?.dueBefore) args.p_due_before = input.dueBefore;
+      if (input?.status) args.p_status = input.status;
+      args.p_act_as_session = session;
+      return call<BdmTask[]>(supabase, SALES_RPC.listTasks, args);
+    },
+
+    createTask(input: { leadId?: string | null; title: string; dueAt?: string | null; type?: BdmTask["type"]; note?: string | null }) {
+      const args: Record<string, unknown> = { p_title: input.title, p_type: input.type ?? "other" };
+      if (input.leadId) args.p_lead_id = input.leadId;
+      if (input.dueAt) args.p_due_at = input.dueAt;
+      if (input.note) args.p_note = input.note;
+      args.p_act_as_session = session;
+      return call<{ applied: boolean; error?: string; task?: BdmTask }>(supabase, SALES_RPC.createTask, args);
+    },
+
+    updateTask(input: {
+      taskId: string;
+      status?: "open" | "done" | "snoozed" | null;
+      dueAt?: string | null;
+      snoozedUntil?: string | null;
+      title?: string | null;
+      note?: string | null;
+    }) {
+      const args: Record<string, unknown> = { p_task_id: input.taskId };
+      if (input.status) args.p_status = input.status;
+      if (input.dueAt) args.p_due_at = input.dueAt;
+      if (input.snoozedUntil) args.p_snoozed_until = input.snoozedUntil;
+      if (input.title) args.p_title = input.title;
+      if (input.note != null) args.p_note = input.note;
+      args.p_act_as_session = session;
+      return call<{ applied: boolean; error?: string; task?: BdmTask }>(supabase, SALES_RPC.updateTask, args);
+    },
+
+    deleteTask(taskId: string) {
+      return call<{ applied: boolean; error?: string; deleted_task_id?: string }>(supabase, SALES_RPC.deleteTask, {
+        p_task_id: taskId,
         p_act_as_session: session,
       });
     },

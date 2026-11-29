@@ -5,6 +5,8 @@ import { useEffect, useState } from "react";
 import { adminListLeads, type AdminLeadListRow } from "@/lib/admin/api";
 import { glanceFromRow } from "@/lib/admin/bdm-lead";
 import { GlanceIcons } from "@/components/admin/glance-icons";
+import { CareerMark } from "@/components/linkedin-background";
+import { hasCareerHistory } from "@/lib/sales/list-glance";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
 import { Button, Field, Notice } from "@/components/ui";
@@ -87,9 +89,12 @@ export default function AdminLeadsPage() {
           const counts = glanceFromRow(row as unknown as Record<string, unknown>).counts;
           return (
             <article key={row.lead_id} className="card p-4">
-              <Link className="font-semibold underline-offset-2 hover:underline" href={`/admin/leads/${row.lead_id}`}>
-                {row.company_name || "Unnamed company"}
-              </Link>
+              <span className="inline-flex items-center gap-2">
+                <Link className="font-semibold underline-offset-2 hover:underline" href={`/admin/leads/${row.lead_id}`}>
+                  {row.company_name || "Unnamed company"}
+                </Link>
+                <CareerMark show={hasCareerHistory(row as unknown as Record<string, unknown>)} />
+              </span>
               <p className="text-sm text-muted">
                 {row.client_name || "Client"} · {stageLabel(row.state)} · {row.lead_type || "Lead"}
               </p>

@@ -106,6 +106,14 @@ export type LeadSummary = {
   contacts_total: number | null;
   contacts_with_email: number | null;
   contacts_with_phone: number | null;
+  decision_makers?: number | null;
+  linkedin_profiles?: number | null;
+  verified_emails?: number | null;
+  callable_mobiles?: number | null;
+  office_switchboard?: boolean | null;
+  withheld_phones?: number | null;
+  next_follow_up_at?: string | null;
+  has_career_history?: boolean | null;
 };
 
 export type Allocation = {
@@ -144,6 +152,7 @@ export type Contact = {
   is_switchboard?: boolean | null;
   phones_on_file?: number | null;
   linkedin_url?: string | null;
+  linkedin_context?: unknown;
   opted_out?: boolean | null;
   assets?: AssetBundle | null;
 };
@@ -190,6 +199,32 @@ export type LeadDetail = {
   } | null;
 };
 
+export type BdmTaskType = "call" | "email" | "linkedin" | "follow_up" | "other";
+
+export type BdmTask = {
+  task_id: string;
+  owner_user_id: string;
+  owner_name: string | null;
+  is_mine: boolean;
+  can_edit: boolean;
+  client_id: string;
+  branch_id: string | null;
+  lead_id: string | null;
+  published_lead_id: string | null;
+  company_name: string | null;
+  title: string;
+  type: BdmTaskType;
+  note: string | null;
+  status: "open" | "done" | "snoozed";
+  due_at: string | null;
+  snoozed_until: string | null;
+  effective_due_at: string | null;
+  done_at: string | null;
+  source: string | null;
+  created_at: string;
+  updated_at: string | null;
+};
+
 export type OutcomeInput = {
   publishedLeadId: string;
   event: OutcomeEvent;
@@ -198,6 +233,7 @@ export type OutcomeInput = {
   dealValueGbp?: number | null;
   occurredAt?: string | null;
   personId?: string | null;
+  followUpAt?: string | null;
 };
 
 export type OutcomeResult = {
@@ -207,6 +243,8 @@ export type OutcomeResult = {
   lead_state_before?: string;
   lead_state?: string;
   state_changed?: boolean;
+  follow_up_task_id?: string | null;
+  next_follow_up_at?: string | null;
   person_id?: string | null;
   allocation?: Allocation | null;
 };

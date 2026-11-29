@@ -7,6 +7,8 @@ import { cardContract, glanceFromRow } from "@/lib/admin/bdm-lead";
 import { signoffNoteError, signoffResultLabel, type SignoffDecision } from "@/lib/admin/signoff";
 import { useAdmin } from "@/components/admin/context";
 import { GlanceIcons } from "@/components/admin/glance-icons";
+import { CareerMark } from "@/components/linkedin-background";
+import { hasCareerHistory } from "@/lib/sales/list-glance";
 import { BdmPreview } from "@/components/admin/bdm-preview";
 import { LeadActions } from "@/components/admin/lead-actions";
 import { useActionConfirm } from "@/components/admin/confirm";
@@ -196,7 +198,10 @@ export function ReviewBoard() {
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-start justify-between gap-2">
-                    <h2 className="font-semibold">{asText(row.company_name) ?? "Unnamed company"}</h2>
+                    <h2 className="flex items-center gap-2 font-semibold">
+                    {asText(row.company_name) ?? "Unnamed company"}
+                    <CareerMark show={hasCareerHistory(row)} />
+                  </h2>
                     <Button variant="secondary" onClick={() => setOpenId(leadId)}>Open</Button>
                   </div>
                   <p className="text-sm text-muted">
