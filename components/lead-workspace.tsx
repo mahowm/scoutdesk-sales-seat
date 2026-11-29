@@ -10,7 +10,7 @@ import {
 } from "@/lib/compliance";
 import { formatGbp, formatWhen, stageLabel, titleCaseKey } from "@/lib/format";
 import { FEEDBACK_CATEGORIES, outcomeActionsFor, REASON_OPTIONS, STAFF_REVIEW_CATEGORIES } from "@/lib/sales/outcomes";
-import { officeSwitchboards } from "@/lib/sales/phones";
+import { labelledHandsets, officeSwitchboards } from "@/lib/sales/phones";
 import {
   allocationHint,
   allocationLabel,
@@ -23,6 +23,7 @@ import {
   emailHiddenReason,
   personName,
   phoneHiddenReason,
+  staffVerifiedEmail,
   unfilledPlaceholders,
   visibleEmail,
   visiblePhone,
@@ -90,13 +91,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
 
   const drafts = collectDrafts(lead);
   const placeholders = unfilledPlaceholders(lead, drafts);
-  const signals = collectSignals(lead);
-  const facts = companyFacts(lead.company_card);
-  const summary = companySummary(lead.company_card);
-  const switchboards = lead.locked ? [] : officeSwitchboards(lead);
-  const sources = sourceLinks(lead);
   const tone = allocationTone(lead.allocation?.days_left, Boolean(lead.allocation?.released_at));
-  const emailPermitted = Boolean(lead.email_permitted);
   const state = lead.lead_state ?? "published";
 
   async function record(input: {
@@ -168,106 +163,22 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
       ) : null}
       {readOnly ? <Notice>This act-as session is read only. Outcomes and feedback stay disabled.</Notice> : null}
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-        <section className="card p-4">
-          <h2 className="font-serif text-2xl">Company</h2>
-          {summary ? <p className="mt-3 text-ink-soft">{summary}</p> : null}
-          {facts.length > 0 ? (
-            <dl className="mt-3 grid gap-2">
-              {facts.map((fact) => (
-                <div key={fact.label}>
-                  <dt className="text-xs uppercase tracking-wide text-muted">{fact.label}</dt>
-                  <dd>{fact.value}</dd>
-                </div>
-              ))}
-            </dl>
-          ) : null}
-          {switchboards.length > 0 ? (
-            <div className="mt-4">
-              <h3 className="text-sm font-semibold">Office switchboard</h3>
-              <ul className="mt-1 grid gap-1 text-sm">
-                {switchboards.map((number) => (
-                  <li key={number}>{number}</li>
-                ))}
-              </ul>
-              <p className="mt-1 text-xs text-muted">Company number, not a personal direct line.</p>
-            </div>
-          ) : null}
-          <h3 className="mt-5 text-sm font-semibold">Signals</h3>
-          {signals.length === 0 ? <p className="mt-2 text-sm text-muted">No signals on this version.</p> : null}
-          <ul className="mt-2 grid gap-2">
-            {signals.map((signal) => (
-              <li key={`${signal.text}${signal.source ?? ""}`} className="rounded-lg bg-paper px-3 py-2 text-sm">
-                <p>{signal.text}</p>
-                {signal.source ? <SourceLink href={signal.source} /> : null}
-              </li>
-            ))}
-          </ul>
-          <h3 className="mt-5 text-sm font-semibold">Sources</h3>
-          {sources.length === 0 ? <p className="mt-2 text-sm text-muted">No public sources attached.</p> : null}
-          <ul className="mt-2 grid gap-1 text-sm">
-            {sources.map((source) => (
-              <li key={source.href}>
-                <a className="text-copper underline-offset-2 hover:underline" href={source.href} target="_blank" rel="noreferrer">
-                  {source.label}
-                </a>
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section className="grid gap-3">
-          <h2 className="font-serif text-2xl">Contacts</h2>
-          {(lead.contacts ?? []).length === 0 ? <p className="text-sm text-muted">No contacts on this lead.</p> : null}
-          {(lead.contacts ?? []).map((contact, index) => (
-            <ContactCard
-              key={contact.person_id ?? index}
-              contact={contact}
-              emailPermitted={emailPermitted}
-              locked={Boolean(lead.locked)}
-              readOnly={readOnly}
-              onOptOut={() => record({ event: "opted_out", personId: contact.person_id })}
-              onBadData={(reasonCode, note) =>
-                record({ event: "bad_data", personId: contact.person_id, reasonCode, note })
-              }
-            />
-          ))}
-        </section>
-      </div>
-
-      <section className="grid gap-3">
-        <div>
-          <h2 className="font-serif text-2xl">Drafts</h2>
-          <p className="mt-1 max-w-3xl text-sm text-muted">
-            You review every draft and send it yourself. Email opens in your own mailbox. LinkedIn notes are copied for you to paste. ScoutDesk does not send them, and it does not track opens.
-          </p>
-        </div>
-        {lead.locked ? <p className="text-sm text-muted">Drafts stay hidden on an expired lead.</p> : null}
-        {!lead.locked && drafts.length === 0 ? <p className="text-sm text-muted">No drafts on this version yet.</p> : null}
-        {drafts.map((draft) => (
-          <DraftCard
-            key={draft.id}
-            draft={draft}
-            lead={lead}
-            readOnly={readOnly}
-            onFeedback={async (payload) => {
-              const result = await sales.giveDraftFeedback({
-                publishedLeadId,
-                personId: draft.personId,
-                asset: draft.asset === "overall" ? "overall" : draft.asset,
-                ...payload,
-              });
-              if (!result.applied) throw new Error(result.error || result.detail || "Feedback was not saved.");
-              return result.needs_staff_review === true;
-            }}
-            onMarkSent={
-              draft.personId
-                ? () => record({ event: "contacted", personId: draft.personId, note: `${draft.title} sent by the seat holder.` })
-                : undefined
-            }
-          />
-        ))}
-      </section>
+      <LeadBrief
+        lead={lead}
+        interactive
+        readOnly={readOnly}
+        onRecord={record}
+        onFeedback={async (draft, payload) => {
+          const result = await sales.giveDraftFeedback({
+            publishedLeadId,
+            personId: draft.personId,
+            asset: draft.asset === "overall" ? "overall" : draft.asset,
+            ...payload,
+          });
+          if (!result.applied) throw new Error(result.error || result.detail || "Feedback was not saved.");
+          return result.needs_staff_review === true;
+        }}
+      />
 
       <OutcomePanel
         state={state}
@@ -323,6 +234,159 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
   );
 }
 
+type FeedbackPayload = {
+  rating: number | null;
+  thumbs: "up" | "down" | null;
+  categories: string[];
+  comment: string | null;
+  suggestedRewrite: string | null;
+  applyAsPreference: boolean;
+  preferenceText: string | null;
+};
+
+type RecordInput = {
+  event: OutcomeEvent;
+  reasonCode?: string | null;
+  note?: string | null;
+  dealValueGbp?: number | null;
+  occurredAt?: string | null;
+  personId?: string | null;
+};
+
+export function LeadBrief({
+  lead,
+  interactive = false,
+  readOnly = true,
+  showStaffNotes = false,
+  warnings = [],
+  onRecord,
+  onFeedback,
+}: {
+  lead: LeadDetail;
+  interactive?: boolean;
+  readOnly?: boolean;
+  showStaffNotes?: boolean;
+  warnings?: string[];
+  onRecord?: (input: RecordInput) => Promise<unknown>;
+  onFeedback?: (draft: DraftView, payload: FeedbackPayload) => Promise<boolean>;
+}) {
+  const drafts = collectDrafts(lead);
+  const placeholders = unfilledPlaceholders(lead, drafts);
+  const signals = collectSignals(lead);
+  const facts = companyFacts(lead.company_card);
+  const summary = companySummary(lead.company_card);
+  const switchboards = lead.locked ? [] : officeSwitchboards(lead);
+  const sources = sourceLinks(lead);
+  const emailPermitted = lead.email_permitted !== false;
+
+  return (
+    <div className="grid gap-6">
+      {warnings.length > 0 ? <Notice tone="warn">{warnings.join(" ")}</Notice> : null}
+      {placeholders.length > 0 ? (
+        <Notice tone="warn">These placeholders are still in the drafts: {placeholders.join(", ")}.</Notice>
+      ) : null}
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+        <section className="card p-4">
+          <h2 className="font-serif text-2xl">Company</h2>
+          <p className="mt-1 text-sm text-muted">{[lead.company_type, lead.branch_name, lead.companies_house_number].filter(Boolean).join(" · ")}</p>
+          {lead.headline ? <p className="mt-3 text-lg text-ink-soft">{lead.headline}</p> : null}
+          {summary ? <p className="mt-3 text-ink-soft">{summary}</p> : null}
+          {facts.length > 0 ? (
+            <dl className="mt-3 grid gap-2">
+              {facts.map((fact) => (
+                <div key={fact.label}>
+                  <dt className="text-xs uppercase tracking-wide text-muted">{fact.label}</dt>
+                  <dd>{fact.value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
+          {switchboards.length > 0 ? (
+            <div className="mt-4">
+              <h3 className="text-sm font-semibold">Office switchboard</h3>
+              <ul className="mt-1 grid gap-1 text-sm">
+                {switchboards.map((number) => (
+                  <li key={number}>{number}</li>
+                ))}
+              </ul>
+              <p className="mt-1 text-xs text-muted">Company number, not a personal direct line.</p>
+            </div>
+          ) : null}
+          <h3 className="mt-5 text-sm font-semibold">Signals</h3>
+          {signals.length === 0 ? <p className="mt-2 text-sm text-muted">No signals on this version.</p> : null}
+          <ul className="mt-2 grid gap-2">
+            {signals.map((signal) => (
+              <li key={`${signal.text}${signal.source ?? ""}`} className="rounded-lg bg-paper px-3 py-2 text-sm">
+                <p>{signal.text}</p>
+                {signal.source ? <SourceLink href={signal.source} /> : null}
+              </li>
+            ))}
+          </ul>
+          <h3 className="mt-5 text-sm font-semibold">Sources</h3>
+          {sources.length === 0 ? <p className="mt-2 text-sm text-muted">No public sources attached.</p> : null}
+          <ul className="mt-2 grid gap-1 text-sm">
+            {sources.map((source) => (
+              <li key={source.href}>
+                <a className="text-copper underline-offset-2 hover:underline" href={source.href} target="_blank" rel="noreferrer">
+                  {source.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section className="grid gap-3">
+          <h2 className="font-serif text-2xl">Contacts</h2>
+          {(lead.contacts ?? []).length === 0 ? <p className="text-sm text-muted">No contacts on this lead.</p> : null}
+          {(lead.contacts ?? []).map((contact, index) => (
+            <ContactCard
+              key={contact.person_id ?? index}
+              contact={contact}
+              emailPermitted={emailPermitted}
+              locked={Boolean(lead.locked)}
+              readOnly={readOnly}
+              interactive={interactive}
+              showStaffNotes={showStaffNotes}
+              onOptOut={onRecord ? () => onRecord({ event: "opted_out", personId: contact.person_id }) : undefined}
+              onBadData={
+                onRecord
+                  ? (reasonCode, note) => onRecord({ event: "bad_data", personId: contact.person_id, reasonCode, note })
+                  : undefined
+              }
+            />
+          ))}
+        </section>
+      </div>
+      <section className="grid gap-3">
+        <div>
+          <h2 className="font-serif text-2xl">Drafts</h2>
+          <p className="mt-1 max-w-3xl text-sm text-muted">
+            {interactive
+              ? "You review every draft and send it yourself. Email opens in your own mailbox. LinkedIn notes are copied for you to paste. ScoutDesk does not send them, and it does not track opens."
+              : "These are the drafts the client will see, including any placeholders the lead still contains."}
+          </p>
+        </div>
+        {lead.locked ? <p className="text-sm text-muted">Drafts stay hidden on an expired lead.</p> : null}
+        {!lead.locked && drafts.length === 0 ? <p className="text-sm text-muted">No drafts on this version yet.</p> : null}
+        {drafts.map((draft) => (
+          <DraftCard
+            key={draft.id}
+            draft={draft}
+            lead={lead}
+            readOnly={readOnly}
+            interactive={interactive}
+            onFeedback={onFeedback ? (payload) => onFeedback(draft, payload) : undefined}
+            onMarkSent={
+              interactive && onRecord && draft.personId
+                ? () => onRecord({ event: "contacted", personId: draft.personId, note: `${draft.title} sent by the seat holder.` })
+                : undefined
+            }
+          />
+        ))}
+      </section>
+    </div>
+  );
+}
+
 function sourceLinks(lead: LeadDetail): { href: string; label: string }[] {
   const links: { href: string; label: string }[] = [];
   for (const raw of lead.public_source_urls ?? []) {
@@ -349,6 +413,8 @@ function ContactCard({
   emailPermitted,
   locked,
   readOnly,
+  interactive = true,
+  showStaffNotes = false,
   onOptOut,
   onBadData,
 }: {
@@ -356,16 +422,20 @@ function ContactCard({
   emailPermitted: boolean;
   locked: boolean;
   readOnly: boolean;
-  onOptOut: () => Promise<unknown>;
-  onBadData: (reason: string, note: string | null) => Promise<unknown>;
+  interactive?: boolean;
+  showStaffNotes?: boolean;
+  onOptOut?: () => Promise<unknown>;
+  onBadData?: (reason: string, note: string | null) => Promise<unknown>;
 }) {
   const [reason, setReason] = useState("bounced");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const email = locked ? null : visibleEmail(emailPermitted, contact);
+  const seatEmail = locked ? null : visibleEmail(emailPermitted, contact);
+  const email = seatEmail ?? (showStaffNotes && !locked && emailPermitted ? staffVerifiedEmail(contact) : null);
   const phone = locked ? null : visiblePhone(contact);
+  const handsets = showStaffNotes && !locked ? labelledHandsets(contact) : [];
   const profileUrl = locked ? null : safeLinkedInProfileUrl(contact.linkedin_url);
   const name = personName(contact.name);
   const title = typeof contact.job_title === "string" ? contact.job_title : null;
@@ -396,18 +466,39 @@ function ContactCard({
       <dl className="mt-3 grid gap-2 text-sm">
         <div>
           <dt className="text-muted">Email</dt>
-          <dd>{email ?? (locked ? "Hidden because the lead has expired." : emailHiddenReason(emailPermitted, contact))}</dd>
+          <dd>
+            {email ?? (locked ? "Hidden because the lead has expired." : emailHiddenReason(emailPermitted, contact))}
+            {showStaffNotes && contact.email_status ? <span className="mt-1 block text-muted">Verification · {contact.email_status}</span> : null}
+          </dd>
         </div>
         <div>
           <dt className="text-muted">Phone</dt>
-          <dd>{locked ? "Hidden because the lead has expired." : (phone ?? phoneHiddenReason(contact))}</dd>
+          <dd>
+            {showStaffNotes && !locked ? (
+              handsets.length > 0 ? (
+                <ul className="grid gap-1">
+                  {handsets.map((item) => (
+                    <li key={`${item.label}-${item.text}`}>
+                      {item.label} · {item.text}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                phoneHiddenReason(contact) ?? "No direct line to show."
+              )
+            ) : locked ? (
+              "Hidden because the lead has expired."
+            ) : (
+              phone ?? phoneHiddenReason(contact)
+            )}
+          </dd>
         </div>
         <div>
           <dt className="text-muted">LinkedIn</dt>
           <dd>
             {profileUrl ? (
               <a className="text-copper underline-offset-2 hover:underline" href={profileUrl} target="_blank" rel="noreferrer">
-                Open profile
+                {showStaffNotes ? "LinkedIn profile" : "Open profile"}
               </a>
             ) : (
               "No profile link"
@@ -415,7 +506,7 @@ function ContactCard({
           </dd>
         </div>
       </dl>
-      {!contact.opted_out && contact.person_id ? (
+      {interactive && onOptOut && onBadData && !contact.opted_out && contact.person_id ? (
         <div className="mt-4 grid gap-3 border-t border-line pt-3">
           <div className="flex flex-wrap gap-2">
             <Button
@@ -469,13 +560,15 @@ function DraftCard({
   draft,
   lead,
   readOnly,
+  interactive = true,
   onFeedback,
   onMarkSent,
 }: {
   draft: DraftView;
   lead: LeadDetail;
   readOnly: boolean;
-  onFeedback: (payload: {
+  interactive?: boolean;
+  onFeedback?: (payload: {
     rating: number | null;
     thumbs: "up" | "down" | null;
     categories: string[];
@@ -555,6 +648,7 @@ function DraftCard({
       setFeedbackMessage("Write the preference you want remembered.");
       return;
     }
+    if (!onFeedback) return;
     setBusy(true);
     setFeedbackMessage(null);
     try {
@@ -601,6 +695,8 @@ function DraftCard({
       {draft.overLimit ? (
         <p className="mt-2 text-xs text-warn">LinkedIn caps a connection note at 300 characters. Shorten it there, and keep the opt-out.</p>
       ) : null}
+      {interactive ? (
+      <>
       <div className="mt-4 flex flex-wrap items-center gap-2">
         {draft.channel === "email" ? (
           <>
@@ -693,6 +789,8 @@ function DraftCard({
         </Button>
         {feedbackMessage ? <p className="text-sm">{feedbackMessage}</p> : null}
       </div>
+      </>
+      ) : null}
     </article>
   );
 }

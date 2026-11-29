@@ -2,9 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { adminListLeads, type AdminLeadListRow } from "@/lib/admin/api";
+import { adminGetLead, adminListLeads, type AdminLeadListRow } from "@/lib/admin/api";
+import { glanceFromRow, mergeGlance, projectAdminLead, type BdmProjection } from "@/lib/admin/bdm-lead";
+import { GlanceIcons } from "@/components/admin/glance-icons";
 import { useAdmin } from "@/components/admin/context";
-import { AdminFilters, AdminPage } from "@/components/admin/ui";
+import { AdminPage } from "@/components/admin/ui";
 import { Button, Field, Notice } from "@/components/ui";
 import { formatGbp, formatWhen, stageLabel } from "@/lib/format";
 
@@ -21,6 +23,7 @@ export default function AdminLeadsPage() {
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState<AdminLeadListRow[] | null>(null);
+  const [details, setDetails] = useState<Record<string, BdmProjection | null>>({});
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -47,12 +50,41 @@ export default function AdminLeadsPage() {
     };
   }, [supabase, states, clientId, source, leadType, from, to, search, offset]);
 
+  useEffect(() => {
+    if (!rows?.length) return;
+    let cancelled = false;
+    const ids = rows.map((row) => row.lead_id).filter(Boolean);
+    void (async () => {
+      for (let index = 0; index < ids.length; index += 4) {
+        const slice = ids.slice(index, index + 4);
+        const pairs = await Promise.all(
+          slice.map(async (id) => {
+            try {
+              return [id, projectAdminLead(await adminGetLead(supabase, id))] as const;
+            } catch {
+              return [id, null] as const;
+            }
+          }),
+        );
+        if (cancelled) return;
+        setDetails((current) => {
+          const next = { ...current };
+          for (const [id, projection] of pairs) next[id] = projection;
+          return next;
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [rows, supabase]);
+
   const total = rows?.[0]?.total_count ?? 0;
 
   return (
     <AdminPage title="Leads" description="Every lead, newest state change first. Open a row for research, contacts, drafts and actions.">
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      <AdminFilters label="Lead filters">
+      <form className="card grid gap-3 p-4 md:grid-cols-2 xl:grid-cols-3" aria-label="Lead filters" onSubmit={(event) => event.preventDefault()}>
         <Field label="States" hint="Comma-separated, for example ready_to_publish, on_hold">
           <input className="input" value={states} onChange={(event) => { setOffset(0); setStates(event.target.value); }} />
         </Field>
@@ -78,36 +110,31 @@ export default function AdminLeadsPage() {
         <Field label="Search" hint="Company, Companies House number, or lead id">
           <input className="input" value={search} onChange={(event) => { setOffset(0); setSearch(event.target.value); }} />
         </Field>
-      </AdminFilters>
+      </form>
       {rows && rows.length === 0 ? <p className="text-sm text-muted">No leads match these filters.</p> : null}
-      <div className="card overflow-x-auto">
-        <table className="w-full min-w-[52rem] text-left text-sm">
-          <caption className="sr-only">All leads</caption>
-          <thead className="border-b border-line text-muted">
-            <tr>
-              {["Company", "Client", "State", "Type", "Changed", "Cost"].map((column) => (
-                <th key={column} scope="col" className="px-3 py-2 font-medium">{column}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {(rows ?? []).map((row) => (
-              <tr key={row.lead_id} className="border-b border-line last:border-0">
-                <td className="px-3 py-3">
-                  <Link className="font-semibold underline-offset-2 hover:underline" href={`/admin/leads/${row.lead_id}`}>
-                    {row.company_name || "Unnamed company"}
-                  </Link>
-                  {row.headline ? <p className="text-muted">{row.headline}</p> : null}
-                </td>
-                <td className="px-3 py-3">{row.client_name || "—"}</td>
-                <td className="px-3 py-3">{stageLabel(row.state)}</td>
-                <td className="px-3 py-3">{row.lead_type || "—"}</td>
-                <td className="px-3 py-3">{formatWhen(row.state_changed_at)}</td>
-                <td className="px-3 py-3">{typeof row.cost_to_date_gbp === "number" ? formatGbp(row.cost_to_date_gbp) : "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="grid gap-3">
+        {(rows ?? []).map((row) => {
+          const projection = details[row.lead_id];
+          const counts = mergeGlance(glanceFromRow(row as unknown as Record<string, unknown>).counts, projection?.glance ?? null);
+          return (
+            <article key={row.lead_id} className="card p-4">
+              <Link className="font-semibold underline-offset-2 hover:underline" href={`/admin/leads/${row.lead_id}`}>
+                {row.company_name || "Unnamed company"}
+              </Link>
+              <p className="text-sm text-muted">
+                {row.client_name || "Client"} · {stageLabel(row.state)} · {row.lead_type || "Lead"}
+              </p>
+              {row.headline ? <p className="mt-1 text-sm">{row.headline}</p> : null}
+              <div className="mt-3">
+                <GlanceIcons counts={counts} profiles={projection?.profiles ?? []} />
+              </div>
+              <p className="mt-2 text-xs text-muted">
+                {formatWhen(row.state_changed_at)}
+                {typeof row.cost_to_date_gbp === "number" ? ` · ${formatGbp(row.cost_to_date_gbp)}` : ""}
+              </p>
+            </article>
+          );
+        })}
       </div>
       <div className="flex items-center gap-3 text-sm">
         <Button variant="secondary" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - LIMIT))}>

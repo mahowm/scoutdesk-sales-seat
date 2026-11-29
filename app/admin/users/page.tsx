@@ -2,13 +2,16 @@
 
 import { useEffect, useState } from "react";
 import { canManageUsers } from "@/lib/admin/access";
-import { adminListUsers, adminPreregisterUser, adminRevokeUser, type AdminUserRow } from "@/lib/admin/api";
+import { adminListClients, adminListUsers, adminRevokeUser, type AdminUserRow } from "@/lib/admin/api";
+import { clientChoices, type NamedId } from "@/lib/admin/preregister";
 import { ActAsNow } from "@/components/admin/act-as-now";
 import { useAdmin } from "@/components/admin/context";
 import { ConfirmDialog } from "@/components/admin/confirm";
+import { PreRegisterForm } from "@/components/admin/preregister-form";
+import { SearchBox } from "@/components/admin/search-box";
 import { AdminPage } from "@/components/admin/ui";
 import { actionConfirm } from "@/lib/admin/access";
-import { Button, Field, Notice } from "@/components/ui";
+import { Field, Notice } from "@/components/ui";
 import { formatWhen } from "@/lib/format";
 
 const TABS = [
@@ -21,59 +24,68 @@ export default function AdminUsersPage() {
   const { supabase, whoami } = useAdmin();
   const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("staff");
   const [search, setSearch] = useState("");
+  const [applied, setApplied] = useState("");
   const [clientId, setClientId] = useState("");
+  const [presetClient, setPresetClient] = useState("");
+  const [clients, setClients] = useState<NamedId[]>([]);
   const [includeRevoked, setIncludeRevoked] = useState(false);
   const [rows, setRows] = useState<AdminUserRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [nextStep, setNextStep] = useState<string | null>(null);
   const [revoke, setRevoke] = useState<AdminUserRow | null>(null);
   const [reason, setReason] = useState("");
   const [tick, setTick] = useState(0);
   const manage = canManageUsers(whoami.can);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const preset = params.get("client") ?? "";
+    if (preset) {
+      setPresetClient(preset);
+      setClientId(preset);
+    }
+    if (window.location.hash === "#preregister") {
+      document.getElementById("preregister")?.scrollIntoView();
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setApplied(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
     let cancelled = false;
-    const timer = setTimeout(() => {
-      void adminListUsers(supabase, { search, clientId, includeRevoked })
-        .then((next) => {
-          if (!cancelled) setRows(next ?? []);
-        })
-        .catch((err: unknown) => {
-          if (!cancelled) setError(err instanceof Error ? err.message : "Could not load users.");
-        });
-    }, 250);
+    void adminListClients(supabase)
+      .then((next) => {
+        if (!cancelled) setClients(clientChoices(next ?? []));
+      })
+      .catch(() => {
+        if (!cancelled) setClients([]);
+      });
     return () => {
       cancelled = true;
-      clearTimeout(timer);
     };
-  }, [supabase, search, clientId, includeRevoked, tick]);
+  }, [supabase]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void adminListUsers(supabase, { search: applied, clientId, includeRevoked })
+      .then((next) => {
+        if (!cancelled) {
+          setError(null);
+          setRows(next ?? []);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load users.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, applied, clientId, includeRevoked, tick]);
 
   const type = TABS.find((item) => item.id === tab)?.type;
   const visible = (rows ?? []).filter((row) => row.type === type);
-
-  async function preregister(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setError(null);
-    setNextStep(null);
-    try {
-      const result = await adminPreregisterUser(supabase, {
-        email: String(form.get("email") || ""),
-        kind: String(form.get("kind") || "client") as "staff" | "client",
-        role: String(form.get("role") || ""),
-        displayName: String(form.get("display_name") || ""),
-        clientId: String(form.get("client_id") || ""),
-        branchId: String(form.get("branch_id") || ""),
-        allBranches: form.get("all_branches") === "on",
-        note: String(form.get("note") || ""),
-      });
-      setNextStep(result.next_step || "Access was recorded. No email was sent.");
-      setTick((value) => value + 1);
-      event.currentTarget.reset();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "The user was not pre-registered.");
-    }
-  }
 
   async function confirmRevoke() {
     if (!revoke) return;
@@ -98,20 +110,25 @@ export default function AdminUsersPage() {
       description="Staff, client users and people waiting for an invite. Pre-register does not send email."
     >
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {nextStep ? (
-        <div className="card border-pine bg-moss p-4">
-          <p className="text-sm font-semibold text-pine">Next step for Compass</p>
-          <p className="mt-1">{nextStep}</p>
-        </div>
-      ) : null}
-      <div className="grid gap-3 md:grid-cols-2">
-        <Field label="Search" hint="Name or email">
-          <input className="input" value={search} onChange={(event) => setSearch(event.target.value)} />
-        </Field>
-        <Field label="Client id">
-          <input className="input" value={clientId} onChange={(event) => setClientId(event.target.value)} />
-        </Field>
-      </div>
+      <SearchBox
+        label="Search"
+        hint="Name or email. Results update as you type."
+        value={search}
+        onChange={setSearch}
+        onSearch={() => setApplied(search.trim())}
+        onClear={() => {
+          setSearch("");
+          setApplied("");
+        }}
+      />
+      <Field label="Client">
+        <select className="select" value={clientId} onChange={(event) => setClientId(event.target.value)}>
+          <option value="">All clients</option>
+          {clients.map((client) => (
+            <option key={client.id} value={client.id}>{client.name}</option>
+          ))}
+        </select>
+      </Field>
       <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={includeRevoked} onChange={(event) => setIncludeRevoked(event.target.checked)} />
         Include revoked
@@ -130,6 +147,7 @@ export default function AdminUsersPage() {
           </button>
         ))}
       </div>
+      <p className="text-sm text-muted">{rows ? `${visible.length} shown` : "Loading users…"}</p>
       <div className="card overflow-x-auto">
         <table className="w-full min-w-[48rem] text-left text-sm">
           <caption className="sr-only">{TABS.find((item) => item.id === tab)?.label}</caption>
@@ -142,7 +160,11 @@ export default function AdminUsersPage() {
           </thead>
           <tbody>
             {visible.length === 0 ? (
-              <tr><td colSpan={7} className="px-3 py-6 text-muted">No users in this view.</td></tr>
+              <tr>
+                <td colSpan={7} className="px-3 py-6 text-muted">
+                  {applied || clientId ? "No users match this search." : "No users in this view."}
+                </td>
+              </tr>
             ) : visible.map((row) => (
               <tr key={`${row.email}-${row.user_id ?? "pending"}`} className="border-b border-line last:border-0">
                 <td className="px-3 py-3">
@@ -180,26 +202,7 @@ export default function AdminUsersPage() {
         </table>
       </div>
       {manage ? (
-        <form onSubmit={(event) => void preregister(event)} className="card grid gap-3 p-4">
-          <h2 className="font-serif text-2xl">Pre-register</h2>
-          <p className="text-sm text-muted">This grants access only. Compass sends the invite from Supabase Auth.</p>
-          <Field label="Email"><input className="input" name="email" type="email" required /></Field>
-          <Field label="Kind">
-            <select className="select" name="kind" defaultValue="client">
-              <option value="staff">Staff</option>
-              <option value="client">Client</option>
-            </select>
-          </Field>
-          <Field label="Role" hint="Staff: admin, operator, qa. Client: admin, member, approver.">
-            <input className="input" name="role" required />
-          </Field>
-          <Field label="Display name"><input className="input" name="display_name" /></Field>
-          <Field label="Client id" hint="Required for a client user."><input className="input" name="client_id" /></Field>
-          <Field label="Branch id" hint="One branch, unless all branches is ticked."><input className="input" name="branch_id" /></Field>
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="all_branches" /> All branches</label>
-          <Field label="Note"><textarea className="textarea" name="note" /></Field>
-          <Button type="submit">Pre-register</Button>
-        </form>
+        <PreRegisterForm initialClientId={presetClient} onDone={() => setTick((value) => value + 1)} />
       ) : (
         <p className="text-sm text-muted">Pre-register and revoke are for staff admins.</p>
       )}

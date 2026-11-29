@@ -77,6 +77,17 @@ export function visiblePhone(contact: ChannelContact): string | null {
   return directLine(contact);
 }
 
+/** A verified address from a contact point. Does not apply the company-type email gate. */
+export function staffVerifiedEmail(contact: ChannelContact): string | null {
+  if (contact.opted_out) return null;
+  const email = contact.email?.trim();
+  if (!email) return null;
+  const status = contact.email_status ?? "";
+  if (/unverified|not_verified|withheld/i.test(status)) return null;
+  if (/verified|published|clear/i.test(status)) return email;
+  return null;
+}
+
 export function emailHiddenReason(emailPermitted: boolean, contact: ChannelContact): string | null {
   if (visibleEmail(emailPermitted, contact)) return null;
   if (contact.opted_out) return "Opted out. The address stays hidden.";

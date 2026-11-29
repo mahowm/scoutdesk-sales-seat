@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { adminListUsers, type AdminUserRow } from "@/lib/admin/api";
+import { actAsPickerMessage } from "@/lib/admin/act-as-picker";
 import { useAdmin } from "@/components/admin/context";
 import { ActAsNow, beginActAs } from "@/components/admin/act-as-now";
+import { SearchBox } from "@/components/admin/search-box";
 import { readRecentActAs, type RecentActAs } from "@/lib/act-as";
 import { formatWhen } from "@/lib/format";
 import { isActAsHistoryRefused } from "@/lib/sales/routing";
@@ -19,7 +21,9 @@ export function ActAsStart() {
   const { supabase } = useAdmin();
   const sales = useMemo(() => createSalesClient(supabase, null), [supabase]);
   const [search, setSearch] = useState("");
-  const [matches, setMatches] = useState<AdminUserRow[]>([]);
+  const [applied, setApplied] = useState("");
+  const [rows, setRows] = useState<AdminUserRow[] | null>(null);
+  const [directoryHasClients, setDirectoryHasClients] = useState(false);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const [showId, setShowId] = useState(false);
   const [target, setTarget] = useState("");
@@ -49,23 +53,26 @@ export function ActAsStart() {
   }, [sales]);
 
   useEffect(() => {
+    const timer = setTimeout(() => setApplied(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
     let cancelled = false;
-    const timer = setTimeout(() => {
-      void adminListUsers(supabase, { search: search.trim() || null })
-        .then((rows) => {
-          if (cancelled) return;
-          setPickerError(null);
-          setMatches(rows.filter((row) => row.type === "client_user" && row.user_id));
-        })
-        .catch((err: unknown) => {
-          if (!cancelled) setPickerError(err instanceof Error ? err.message : "Could not search users.");
-        });
-    }, 250);
+    void adminListUsers(supabase, { search: applied || null })
+      .then((next) => {
+        if (cancelled) return;
+        setPickerError(null);
+        setRows(next ?? []);
+        if (!applied) setDirectoryHasClients((next ?? []).some((row) => row.type === "client_user" && row.user_id));
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setPickerError(err instanceof Error ? err.message : "Could not search users.");
+      });
     return () => {
       cancelled = true;
-      clearTimeout(timer);
     };
-  }, [search, supabase]);
+  }, [applied, supabase]);
 
   async function openById(event: React.FormEvent) {
     event.preventDefault();
@@ -88,6 +95,12 @@ export function ActAsStart() {
   }
 
   const serverRecent = sessions ?? [];
+  const picker = actAsPickerMessage({
+    search: applied,
+    rows: rows ?? [],
+    directoryHasClientUsers: directoryHasClients,
+  });
+  const clientMatches = (rows ?? []).filter((row) => row.type === "client_user" && row.user_id);
 
   return (
     <div className="grid max-w-2xl gap-5">
@@ -96,21 +109,25 @@ export function ActAsStart() {
         <p className="mt-2 text-muted">Open a client seat in one click. Exit on the banner brings you back here.</p>
       </header>
       <div className="card grid gap-3 p-4">
-        <Field label="Find a user" hint="Name, email, client, or branch.">
-          <input
-            className="input"
-            role="combobox"
-            aria-expanded={matches.length > 0}
-            aria-controls="act-as-user-list"
-            aria-autocomplete="list"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-        </Field>
+        <SearchBox
+          label="Find a user"
+          hint="Name, email, client, or branch. Results update as you type."
+          value={search}
+          onChange={setSearch}
+          onSearch={() => setApplied(search.trim())}
+          onClear={() => {
+            setSearch("");
+            setApplied("");
+          }}
+        />
         {pickerError ? <p className="text-sm text-danger">{pickerError}</p> : null}
-        <ul id="act-as-user-list" role="listbox" aria-label="Matching users" className="grid max-h-80 gap-2 overflow-auto">
-          {matches.length === 0 ? <li className="text-sm text-muted">No matching client users.</li> : null}
-          {matches.map((user) => (
+        {rows === null ? <p className="text-sm text-muted">Loading users…</p> : null}
+        {rows !== null && picker.message ? <p className="text-sm">{picker.message}</p> : null}
+        {rows !== null && picker.offerPreregister ? (
+          <Link href="/admin/users#preregister" className="btn btn-primary w-fit">Pre-register</Link>
+        ) : null}
+        <ul id="act-as-user-list" aria-label="Matching users" className="grid max-h-80 gap-2 overflow-auto">
+          {clientMatches.map((user) => (
             <li key={user.user_id} className="flex items-center justify-between gap-3 rounded-lg px-2 py-1">
               <span>
                 <span className="font-semibold">{user.name || user.email}</span>

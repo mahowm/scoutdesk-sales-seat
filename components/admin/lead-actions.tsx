@@ -7,7 +7,17 @@ import { useAdmin } from "@/components/admin/context";
 import { useActionConfirm } from "@/components/admin/confirm";
 import { Button, Field, Notice } from "@/components/ui";
 
-export function LeadActions({ leadId, onDone }: { leadId: string; onDone?: () => void }) {
+export function LeadActions({
+  leadId,
+  onDone,
+  includeSignoff = true,
+  includePublish = true,
+}: {
+  leadId: string;
+  onDone?: () => void;
+  includeSignoff?: boolean;
+  includePublish?: boolean;
+}) {
   const { supabase, whoami } = useAdmin();
   const can: AdminCan = whoami.can;
   const { ask, dialog } = useActionConfirm();
@@ -59,28 +69,30 @@ export function LeadActions({ leadId, onDone }: { leadId: string; onDone?: () =>
   return (
     <div className="card grid gap-3 p-4">
       {dialog}
-      <h2 className="font-serif text-2xl">Actions</h2>
+      {includeSignoff || includePublish ? <h2 className="font-serif text-2xl">Actions</h2> : <h2 className="font-serif text-2xl">Other actions</h2>}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {message ? <Notice tone="good">{message}</Notice> : null}
       <Field label="Note">
         <textarea className="textarea" value={note} onChange={(event) => setNote(event.target.value)} />
       </Field>
-      {canSignoff(can) ? (
-        <div className="flex flex-wrap gap-2">
-          <Button disabled={busy} onClick={() => signoff("approve")}>
-            Approve
-          </Button>
-          <Button variant="secondary" disabled={busy} onClick={() => signoff("revise")}>
-            Send back
-          </Button>
-          <Button variant="danger" disabled={busy} onClick={() => signoff("reject")}>
-            Reject
-          </Button>
-        </div>
-      ) : (
-        <p className="text-sm text-muted">Sign-off is not available for your role.</p>
-      )}
-      {canPublish(can) ? (
+      {includeSignoff ? (
+        canSignoff(can) ? (
+          <div className="flex flex-wrap gap-2">
+            <Button disabled={busy} onClick={() => signoff("approve")}>
+              Approve
+            </Button>
+            <Button variant="secondary" disabled={busy} onClick={() => signoff("revise")}>
+              Send back
+            </Button>
+            <Button variant="danger" disabled={busy} onClick={() => signoff("reject")}>
+              Reject
+            </Button>
+          </div>
+        ) : (
+          <p className="text-sm text-muted">Sign-off is not available for your role.</p>
+        )
+      ) : null}
+      {includePublish && canPublish(can) ? (
         <Button
           disabled={busy}
           onClick={() => ask("publish", () => void run(() => adminPublishLead(supabase, leadId), "Published."))}

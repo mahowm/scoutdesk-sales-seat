@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { canEditClient } from "@/lib/admin/access";
+import { canEditClient, canManageUsers } from "@/lib/admin/access";
 import { adminGetClient, adminUpdateClient } from "@/lib/admin/api";
 import { ActAsNow } from "@/components/admin/act-as-now";
+import { PreRegisterForm } from "@/components/admin/preregister-form";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
 import { Button, Field, Notice } from "@/components/ui";
@@ -109,6 +110,7 @@ export default function AdminClientPage() {
       </div>
       <p className="text-sm">Spend this month {typeof data?.spend_this_month_gbp === "number" ? formatGbp(data.spend_this_month_gbp) : "—"}</p>
       <ClientUsers users={Array.isArray(data?.users) ? (data.users as Record<string, unknown>[]) : []} />
+      {canManageUsers(whoami.can) ? <PreRegisterForm initialClientId={params.id} onDone={load} /> : null}
       {canEditClient(whoami.can) ? (
         <form onSubmit={(event) => void save(event)} className="card grid gap-3 p-4">
           <h2 className="font-serif text-2xl">Client settings</h2>

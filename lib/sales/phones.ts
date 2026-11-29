@@ -167,6 +167,58 @@ export function officeSwitchboards(lead: PhoneLead): string[] {
   return out;
 }
 
+export type HandsetLabel = {
+  label: "Mobile" | "Office switchboard";
+  text: string;
+};
+
+function phoneEntries(contact: PhoneContact): { row: Record<string, unknown>; inheritSwitch: boolean }[] {
+  const entries: { row: Record<string, unknown>; inheritSwitch: boolean }[] = [];
+  const inherited = contactSwitchboard(contact);
+  if (Array.isArray(contact.phones)) {
+    for (const item of contact.phones) {
+      const row = asRecord(item);
+      if (row) entries.push({ row, inheritSwitch: false });
+      else if (typeof item === "string") entries.push({ row: { value: item }, inheritSwitch: false });
+    }
+  }
+  if (contact.phone && typeof contact.phone === "object") {
+    const row = asRecord(contact.phone);
+    if (row) entries.push({ row, inheritSwitch: inherited });
+  } else if (typeof contact.phone === "string") {
+    entries.push({ row: { value: contact.phone, phone_status: contact.phone_status }, inheritSwitch: inherited });
+  }
+  return entries;
+}
+
+function isLandline(row: Record<string, unknown>): boolean {
+  const kind = ["kind", "type", "phone_type", "line_type"].map((key) => text(row[key]) ?? "").join(" ").toLowerCase();
+  return /landline|fixed/.test(kind) && !/mobile|cell/.test(kind);
+}
+
+/** Callable mobiles and office switchboards, with withheld numbers replaced by the word Withheld. */
+export function labelledHandsets(contact: PhoneContact): HandsetLabel[] {
+  if (contact.locked || contact.opted_out) return [];
+  const seen = new Set<string>();
+  const out: HandsetLabel[] = [];
+  for (const entry of phoneEntries(contact)) {
+    const switchboard = rowIsSwitchboard(entry.row, entry.inheritSwitch);
+    if (!switchboard && isLandline(entry.row)) continue;
+    const withheld = entry.row.value_withheld === true;
+    const number = withheld ? null : diallableNumber(entry.row.value ?? entry.row.number ?? entry.row.e164);
+    const label: HandsetLabel["label"] = switchboard ? "Office switchboard" : "Mobile";
+    let textValue: string | null = null;
+    if (withheld) textValue = "Withheld";
+    else if (number && clearedAndCallable(entry.row)) textValue = number;
+    if (!textValue) continue;
+    const key = `${label}|${textValue}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ label, text: textValue });
+  }
+  return out;
+}
+
 export function directLineNote(contact: PhoneContact): string | null {
   if (directLine(contact)) return null;
   if (contact.opted_out) return "Opted out. No number is shown.";

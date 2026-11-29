@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { directLine, directLineNote, officeSwitchboards } from "./phones";
+import { directLine, directLineNote, labelledHandsets, officeSwitchboards } from "./phones";
 
 const SWITCH = "0161 496 0123";
 const MOBILE = "07700 900123";
@@ -53,6 +53,24 @@ test("a clear screen with callable false stays hidden", () => {
   const contact = { phone: { value: MOBILE, type: "mobile", tps_ctps_status: "clear", callable: false } };
   assert.equal(directLine(contact), null);
   assert.deepEqual(officeSwitchboards({ contacts: [contact] }), []);
+});
+
+test("handset labels separate callable mobiles, switchboards and withheld numbers", () => {
+  const contact = {
+    phones: [
+      { value: MOBILE, kind: "mobile", tps_ctps_status: "clear", callable: true },
+      { value: "0161 496 0999", kind: "landline", tps_ctps_status: "clear", callable: true },
+      { value: SWITCH, kind: "switchboard", is_switchboard: true, tps_ctps_status: "clear", callable: true },
+      { value: "07700 900777", kind: "mobile", value_withheld: true, callable: false },
+    ],
+  };
+  const labels = labelledHandsets(contact);
+  assert.deepEqual(labels, [
+    { label: "Mobile", text: MOBILE },
+    { label: "Office switchboard", text: SWITCH },
+    { label: "Mobile", text: "Withheld" },
+  ]);
+  assert.doesNotMatch(JSON.stringify(labels), /900777/);
 });
 
 test("locked leads show no numbers", () => {

@@ -1,0 +1,430 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { canPublish, canSignoff } from "@/lib/admin/access";
+import { adminGetLead, adminPublishLead, adminReviewQueue, adminSignoffLead } from "@/lib/admin/api";
+import {
+  cardContract,
+  emptyGlance,
+  glanceFromRow,
+  mergeGlance,
+  projectAdminLead,
+  type BdmProjection,
+  type GlanceCounts,
+} from "@/lib/admin/bdm-lead";
+import { signoffNoteError, signoffResultLabel, type SignoffDecision } from "@/lib/admin/signoff";
+import { useAdmin } from "@/components/admin/context";
+import { GlanceIcons } from "@/components/admin/glance-icons";
+import { LeadActions } from "@/components/admin/lead-actions";
+import { useActionConfirm } from "@/components/admin/confirm";
+import { LeadBrief } from "@/components/lead-workspace";
+import { Button, Field, Notice } from "@/components/ui";
+import { asText } from "@/lib/sales/present";
+
+type Result = { id: string; company: string; ok: boolean; message: string };
+
+export function ReviewBoard() {
+  const { supabase, whoami } = useAdmin();
+  const signoff = canSignoff(whoami.can);
+  const publish = canPublish(whoami.can);
+  const { ask, dialog } = useActionConfirm();
+  const [rows, setRows] = useState<Record<string, unknown>[] | null>(null);
+  const [details, setDetails] = useState<Record<string, BdmProjection | null>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [actionsId, setActionsId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [prompt, setPrompt] = useState<{ decision: "reject" | "revise"; ids: string[] } | null>(null);
+  const [reason, setReason] = useState("");
+  const [reasonError, setReasonError] = useState<string | null>(null);
+  const [results, setResults] = useState<Result[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [tick, setTick] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    void adminReviewQueue(supabase)
+      .then((next) => {
+        if (!cancelled) setRows(next ?? []);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load the queue.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, tick]);
+
+  useEffect(() => {
+    if (!rows?.length) return;
+    let cancelled = false;
+    const ids = rows.map((row) => String(row.lead_id ?? "")).filter(Boolean);
+    void (async () => {
+      for (let index = 0; index < ids.length; index += 4) {
+        const slice = ids.slice(index, index + 4);
+        const pairs = await Promise.all(
+          slice.map(async (id) => {
+            try {
+              return [id, projectAdminLead(await adminGetLead(supabase, id))] as const;
+            } catch {
+              return [id, null] as const;
+            }
+          }),
+        );
+        if (cancelled) return;
+        setDetails((current) => {
+          const next = { ...current };
+          for (const [id, projection] of pairs) next[id] = projection;
+          return next;
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [rows, supabase]);
+
+  useEffect(() => {
+    if (!openId) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [openId]);
+
+  const ids = useMemo(() => (rows ?? []).map((row) => String(row.lead_id ?? "")).filter(Boolean), [rows]);
+  const openIndex = openId ? ids.indexOf(openId) : -1;
+  const allSelected = ids.length > 0 && ids.every((id) => selected.includes(id));
+
+  function companyOf(id: string): string {
+    const row = rows?.find((item) => String(item.lead_id) === id);
+    return asText(row?.company_name) ?? "Lead";
+  }
+
+  function toggle(id: string) {
+    setSelected((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
+  }
+
+  async function runSignoff(decision: SignoffDecision, leadIds: string[], note: string) {
+    const problem = signoffNoteError(decision, note);
+    if (problem) {
+      setReasonError(problem);
+      return;
+    }
+    setPrompt(null);
+    setReason("");
+    setReasonError(null);
+    setBusy(true);
+    setResults([]);
+    const next: Result[] = [];
+    for (const id of leadIds) {
+      try {
+        await adminSignoffLead(supabase, { leadId: id, decision, note: note.trim() || undefined });
+        next.push({ id, company: companyOf(id), ok: true, message: signoffResultLabel(decision) });
+      } catch (err) {
+        next.push({ id, company: companyOf(id), ok: false, message: err instanceof Error ? err.message : "Not saved." });
+      }
+    }
+    setResults(next);
+    setBusy(false);
+    setSelected([]);
+    setTick((value) => value + 1);
+  }
+
+  function askSignoff(decision: SignoffDecision, leadIds: string[]) {
+    if (!leadIds.length) return;
+    if (decision === "approve") {
+      void runSignoff("approve", leadIds, "");
+      return;
+    }
+    setReason("");
+    setReasonError(null);
+    setPrompt({ decision, ids: leadIds });
+  }
+
+  function askPublish(leadIds: string[]) {
+    if (!leadIds.length) return;
+    ask("publish", () => {
+      void (async () => {
+        setBusy(true);
+        setResults([]);
+        const next: Result[] = [];
+        for (const id of leadIds) {
+          try {
+            await adminPublishLead(supabase, id);
+            next.push({ id, company: companyOf(id), ok: true, message: "Published." });
+          } catch (err) {
+            next.push({ id, company: companyOf(id), ok: false, message: err instanceof Error ? err.message : "Not published." });
+          }
+        }
+        setResults(next);
+        setBusy(false);
+        setSelected([]);
+        setTick((value) => value + 1);
+      })();
+    });
+  }
+
+  const openRow = rows?.find((row) => String(row.lead_id) === openId) ?? null;
+  const openProjection = openId && Object.prototype.hasOwnProperty.call(details, openId) ? details[openId] : undefined;
+
+  return (
+    <div className="grid gap-4">
+      {dialog}
+      {error ? <Notice tone="danger">{error}</Notice> : null}
+      {results.length > 0 ? (
+        <ul className="card grid gap-1 p-3 text-sm">
+          {results.map((result) => (
+            <li key={`${result.id}-${result.message}`}>
+              <span className={result.ok ? "text-pine" : "text-danger"}>{result.ok ? "Done" : "Failed"}</span>
+              {" · "}
+              {result.company}: {result.message}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {rows && rows.length === 0 ? <p className="text-sm text-muted">Nothing is waiting.</p> : null}
+      {rows && rows.length > 0 ? (
+        <div className="sticky top-0 z-10 -mx-4 border-b border-line bg-paper/95 px-4 py-3 backdrop-blur md:-mx-8 md:px-8">
+          <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
+            <input
+              type="checkbox"
+              className="h-5 w-5"
+              checked={allSelected}
+              onChange={() => setSelected(allSelected ? [] : ids)}
+            />
+            Select all
+          </label>
+          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {signoff ? (
+              <>
+                <Button disabled={busy || selected.length === 0} onClick={() => askSignoff("approve", selected)}>Approve selected ({selected.length})</Button>
+                <Button variant="secondary" disabled={busy || selected.length === 0} onClick={() => askSignoff("revise", selected)}>Send back selected ({selected.length})</Button>
+                <Button variant="danger" disabled={busy || selected.length === 0} onClick={() => askSignoff("reject", selected)}>Reject selected ({selected.length})</Button>
+              </>
+            ) : null}
+            {publish ? (
+              <Button variant="secondary" disabled={busy || selected.length === 0} onClick={() => askPublish(selected)}>Publish selected ({selected.length})</Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      <div className="grid gap-3">
+        {(rows ?? []).map((row) => {
+          const leadId = String(row.lead_id ?? "");
+          const projection = details[leadId] ?? null;
+          const counts = mergeGlance(glanceFromRow(row).counts, projection?.glance ?? null);
+          const contract = cardContract(row, projection);
+          return (
+            <article
+              key={leadId}
+              className="card p-4"
+              onClick={(event) => {
+                const target = event.target as HTMLElement;
+                if (target.closest("button, a, input, textarea, select, label")) return;
+                setOpenId(leadId);
+              }}
+            >
+              <div className="flex items-start gap-3">
+                <input
+                  type="checkbox"
+                  className="mt-1 h-5 w-5 shrink-0"
+                  checked={selected.includes(leadId)}
+                  aria-label={`Select ${asText(row.company_name) ?? "lead"}`}
+                  onChange={() => toggle(leadId)}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <h2 className="font-semibold">{asText(row.company_name) ?? "Unnamed company"}</h2>
+                    <Button variant="secondary" onClick={() => setOpenId(leadId)}>Open</Button>
+                  </div>
+                  <p className="text-sm text-muted">
+                    {asText(row.client_name) ?? "Client"} · {queueLabel(asText(row.queue))}
+                  </p>
+                  <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+                    <Fact label="Buyer" value={contract.buyer} />
+                    <Fact label="Contract" value={contract.contract} />
+                    <Fact label="Value" value={contract.value} />
+                    <Fact label="Start date" value={contract.startDate} />
+                    <Fact label="Duration" value={contract.duration} />
+                    <Fact label="Location" value={contract.location} />
+                    <Fact label="Matched" value={matched(row)} />
+                  </dl>
+                  {projection?.topContact ? (
+                    <p className="mt-2 text-sm">
+                      <span className="text-muted">Top contact · </span>
+                      {projection.topContact.name}
+                      {projection.topContact.title ? ` · ${projection.topContact.title}` : ""}
+                    </p>
+                  ) : null}
+                  <div className="mt-3">
+                    <GlanceIcons counts={counts} profiles={projection?.profiles ?? []} />
+                  </div>
+                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                    {signoff ? (
+                      <>
+                        <Button disabled={busy} onClick={() => askSignoff("approve", [leadId])}>Approve</Button>
+                        <Button variant="secondary" disabled={busy} onClick={() => askSignoff("revise", [leadId])}>Send back</Button>
+                        <Button variant="danger" disabled={busy} onClick={() => askSignoff("reject", [leadId])}>Reject</Button>
+                      </>
+                    ) : null}
+                  </div>
+                  {publish ? (
+                    <Button className="mt-2" variant="secondary" disabled={busy} onClick={() => askPublish([leadId])}>Publish</Button>
+                  ) : null}
+                  <button type="button" className="btn btn-ghost mt-2 px-0" onClick={() => setActionsId(actionsId === leadId ? null : leadId)}>
+                    {actionsId === leadId ? "Hide actions" : "Actions"}
+                  </button>
+                  {actionsId === leadId ? (
+                    <div className="mt-2">
+                      <LeadActions leadId={leadId} includeSignoff={false} includePublish={false} onDone={() => setTick((value) => value + 1)} />
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+      {openId && openRow ? (
+        <BdmSheet
+          title={asText(openRow.company_name) ?? "Lead"}
+          projection={openProjection}
+          index={openIndex}
+          total={ids.length}
+          busy={busy}
+          signoff={signoff}
+          publish={publish}
+          onClose={() => setOpenId(null)}
+          onPrevious={() => openIndex > 0 && setOpenId(ids[openIndex - 1])}
+          onNext={() => openIndex >= 0 && openIndex < ids.length - 1 && setOpenId(ids[openIndex + 1])}
+          onApprove={() => askSignoff("approve", [openId])}
+          onRevise={() => askSignoff("revise", [openId])}
+          onReject={() => askSignoff("reject", [openId])}
+          onPublish={() => askPublish([openId])}
+        />
+      ) : null}
+      {prompt ? (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-ink/40 p-4" role="presentation">
+          <form
+            role="dialog"
+            aria-labelledby="signoff-reason-title"
+            className="card w-full max-w-md p-5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void runSignoff(prompt.decision, prompt.ids, reason);
+            }}
+          >
+            <h2 id="signoff-reason-title" className="font-serif text-2xl">{prompt.decision === "reject" ? "Reject" : "Send back"}</h2>
+            <p className="mt-2 text-sm text-muted">
+              This reason is saved on {prompt.ids.length === 1 ? "this lead" : `all ${prompt.ids.length} leads`}.
+            </p>
+            <div className="mt-3">
+              <Field label="Reason" hint="At least 5 characters." error={reasonError}>
+                <textarea className="textarea" value={reason} onChange={(event) => setReason(event.target.value)} />
+              </Field>
+            </div>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button type="submit" disabled={busy}>{prompt.decision === "reject" ? "Reject" : "Send back"}</Button>
+              <Button type="button" variant="secondary" onClick={() => setPrompt(null)}>Cancel</Button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function BdmSheet({
+  title,
+  projection,
+  index,
+  total,
+  busy,
+  signoff,
+  publish,
+  onClose,
+  onPrevious,
+  onNext,
+  onApprove,
+  onRevise,
+  onReject,
+  onPublish,
+}: {
+  title: string;
+  projection: BdmProjection | null | undefined;
+  index: number;
+  total: number;
+  busy: boolean;
+  signoff: boolean;
+  publish: boolean;
+  onClose: () => void;
+  onPrevious: () => void;
+  onNext: () => void;
+  onApprove: () => void;
+  onRevise: () => void;
+  onReject: () => void;
+  onPublish: () => void;
+}) {
+  const counts: GlanceCounts = projection?.glance ?? emptyGlance();
+  return (
+    <div className="fixed inset-0 z-40 flex flex-col bg-paper">
+      <header className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
+        <button type="button" className="btn btn-secondary" onClick={onClose}>Close</button>
+        <p className="min-w-0 truncate font-semibold">{title}</p>
+        <p className="text-sm text-muted">{index >= 0 ? `${index + 1} / ${total}` : ""}</p>
+      </header>
+      <div className="flex gap-2 border-b border-line px-4 py-2">
+        <Button variant="secondary" disabled={index <= 0} onClick={onPrevious}>Previous</Button>
+        <Button variant="secondary" disabled={index < 0 || index >= total - 1} onClick={onNext}>Next</Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-40">
+        <GlanceIcons counts={counts} profiles={projection?.profiles ?? []} />
+        {projection === undefined ? <p className="mt-4 text-muted">Loading the lead…</p> : null}
+        {projection === null ? <p className="mt-4 text-danger">The full lead could not be loaded.</p> : null}
+        {projection ? (
+          <div className="mt-4">
+            <LeadBrief lead={projection.lead} showStaffNotes warnings={projection.warnings} />
+          </div>
+        ) : null}
+      </div>
+      <footer className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-card px-4 py-3">
+        <div className="mx-auto grid max-w-3xl grid-cols-2 gap-2">
+          {signoff ? (
+            <>
+              <Button disabled={busy} onClick={onApprove}>Approve</Button>
+              <Button variant="secondary" disabled={busy} onClick={onRevise}>Send back</Button>
+              <Button variant="danger" disabled={busy} onClick={onReject}>Reject</Button>
+            </>
+          ) : null}
+          {publish ? <Button variant="secondary" disabled={busy} onClick={onPublish}>Publish</Button> : null}
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+function Fact({ label, value }: { label: string; value: string | null }) {
+  if (!value) return null;
+  return (
+    <div>
+      <dt className="text-xs uppercase tracking-wide text-muted">{label}</dt>
+      <dd>{value}</dd>
+    </div>
+  );
+}
+
+function queueLabel(queue: string | null): string {
+  if (queue === "awaiting_signoff") return "Awaiting sign-off";
+  if (queue === "approved_awaiting_publish") return "Approved, not published";
+  if (queue === "on_hold") return "On hold";
+  return queue?.replaceAll("_", " ") || "In review";
+}
+
+function matched(row: Record<string, unknown>): string | null {
+  const reason = asText(row.qa_verdict) ?? asText(row.match_reason);
+  const score = row.qa_confidence ?? row.match_score ?? row.score;
+  const scoreText = typeof score === "number" ? (score >= 0 && score <= 1 ? `${Math.round(score * 100)}%` : String(score)) : asText(score);
+  return [reason, scoreText].filter(Boolean).join(" · ") || null;
+}

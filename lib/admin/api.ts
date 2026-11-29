@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { friendlyAdminMessage, type AdminCan } from "@/lib/admin/access";
+import { preregisterRpcArgs } from "@/lib/admin/preregister";
 
 /**
  * Staff admin calls. Every name is from docs/admin-api-contract.md.
@@ -128,16 +129,7 @@ export function adminPreregisterUser(
   return call<{ ok?: boolean; email?: string; linked?: boolean; next_step?: string }>(
     supabase,
     "admin_preregister_user",
-    defined({
-      p_email: input.email,
-      p_kind: input.kind,
-      p_role: input.role,
-      p_display_name: input.displayName || undefined,
-      p_client_id: input.kind === "client" ? input.clientId : undefined,
-      p_branch_id: input.kind === "client" && !input.allBranches ? input.branchId : undefined,
-      p_all_branches: input.kind === "client" ? Boolean(input.allBranches) : undefined,
-      p_note: input.note || undefined,
-    }),
+    preregisterRpcArgs(input),
   );
 }
 
