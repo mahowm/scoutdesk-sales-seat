@@ -1,0 +1,1 @@
+# scoutdesk-sales-seat
