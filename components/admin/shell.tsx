@@ -4,24 +4,11 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { clearOnboardingSkip, writeActAsCookie } from "@/lib/act-as";
-import { isNotAClientUser } from "@/lib/sales/routing";
-import { createSalesClient } from "@/lib/sales/rpc";
+import { menuFor, normalizeCan } from "@/lib/admin/access";
+import { adminWhoami, type AdminWhoami } from "@/lib/admin/api";
+import { AdminProvider } from "@/components/admin/context";
 import { createClient } from "@/lib/supabase/client";
 import { cx, LoadingScreen } from "@/components/ui";
-
-const NAV = [
-  { href: "/admin", label: "Dashboard" },
-  { href: "/admin/leads", label: "Leads" },
-  { href: "/admin/review", label: "Review queue" },
-  { href: "/admin/clients", label: "Clients" },
-  { href: "/admin/users", label: "Users" },
-  { href: "/admin/pipeline", label: "Pipeline stages" },
-  { href: "/admin/sequences", label: "Sequences" },
-  { href: "/admin/connections", label: "Connections" },
-  { href: "/admin/spend", label: "Spend" },
-  { href: "/admin/settings", label: "Settings" },
-  { href: "/admin/act-as", label: "Act as user" },
-] as const;
 
 function navActive(pathname: string, href: string): boolean {
   if (href === "/admin") return pathname === "/admin";
@@ -32,43 +19,37 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const supabase = useMemo(() => createClient(), []);
-  const [ready, setReady] = useState<"loading" | "staff" | "forbidden" | "error">("loading");
+  const [whoami, setWhoami] = useState<AdminWhoami | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
   useEffect(() => {
     if (!supabase) {
       setError("Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, then rebuild.");
-      setReady("error");
       return;
     }
-    // Identify the signed-in user, not an act-as target. Staff have no client row.
-    const sales = createSalesClient(supabase, null);
     let cancelled = false;
-    void sales
-      .getMyProfile()
-      .then(() => {
+    void adminWhoami(supabase)
+      .then((identity) => {
         if (cancelled) return;
-        setReady("forbidden");
-        router.replace("/leads");
+        setWhoami({ ...identity, can: normalizeCan(identity.can) });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not open the admin console.";
-        if (isNotAClientUser(message)) {
-          setReady("staff");
+        if (/ScoutDesk staff|Opshand staff/i.test(message)) {
+          router.replace("/leads");
           return;
         }
-        if (/aal2|mfa/i.test(message)) {
+        if (/authenticator|aal2|mfa/i.test(message)) {
           router.replace("/mfa");
           return;
         }
-        if (/sign-in required/i.test(message)) {
+        if (/sign in to continue/i.test(message)) {
           router.replace("/login");
           return;
         }
         setError(message);
-        setReady("error");
       });
     return () => {
       cancelled = true;
@@ -86,9 +67,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     window.location.href = "/login";
   }
 
-  if (ready === "loading") return <LoadingScreen label="Opening the admin console…" />;
-  if (ready === "forbidden") return <LoadingScreen label="Returning to your leads…" />;
-  if (ready === "error" || !supabase) {
+  if (error || !supabase) {
     return (
       <main className="mx-auto max-w-lg px-6 py-20">
         <h1 className="font-serif text-3xl">The admin console could not open</h1>
@@ -96,11 +75,13 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       </main>
     );
   }
+  if (!whoami) return <LoadingScreen label="Opening the admin console…" />;
 
+  const items = menuFor(whoami.can, whoami.role);
   const nav = (
     <nav id="admin-nav" aria-label="Admin" className={cx("px-2 pb-4", menuOpen ? "block" : "hidden md:block")}>
       <ul className="grid gap-1">
-        {NAV.map((item) => {
+        {items.map((item) => {
           const active = navActive(pathname, item.href);
           return (
             <li key={item.href}>
@@ -122,38 +103,35 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="md:grid md:grid-cols-[16rem_1fr] md:min-h-screen">
-      <aside className="bg-rail text-paper md:min-h-screen" aria-label="Admin">
-        <div className="flex items-center justify-between gap-3 px-4 py-4">
-          <div>
-            <p className="font-serif text-2xl leading-none">ScoutDesk</p>
-            <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">Admin</p>
+    <AdminProvider value={{ supabase, whoami }}>
+      <div className="md:grid md:grid-cols-[16rem_1fr] md:min-h-screen">
+        <aside className="bg-rail text-paper md:min-h-screen" aria-label="Admin">
+          <div className="flex items-center justify-between gap-3 px-4 py-4">
+            <div>
+              <p className="font-serif text-2xl leading-none">ScoutDesk</p>
+              <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">
+                Admin · {whoami.role}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost text-sm text-paper md:hidden"
+              aria-expanded={menuOpen}
+              aria-controls="admin-nav"
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              {menuOpen ? "Close" : "Menu"}
+            </button>
           </div>
-          <button
-            type="button"
-            className="btn btn-ghost text-sm text-paper md:hidden"
-            aria-expanded={menuOpen}
-            aria-controls="admin-nav"
-            onClick={() => setMenuOpen((open) => !open)}
-          >
-            {menuOpen ? "Close" : "Menu"}
-          </button>
-        </div>
-        {nav}
-        <div className="hidden px-4 pb-6 md:block">
-          <button type="button" className="btn btn-ghost px-0 text-sm text-paper" onClick={() => void signOut()}>
-            Sign out
-          </button>
-        </div>
-        {menuOpen ? (
-          <div className="px-4 pb-4 md:hidden">
+          {nav}
+          <div className={cx("px-4 pb-6", menuOpen ? "block" : "hidden md:block")}>
             <button type="button" className="btn btn-ghost px-0 text-sm text-paper" onClick={() => void signOut()}>
               Sign out
             </button>
           </div>
-        ) : null}
-      </aside>
-      <main className="min-w-0 px-4 py-6 md:px-8 md:py-8">{children}</main>
-    </div>
+        </aside>
+        <main className="min-w-0 px-4 py-6 md:px-8 md:py-8">{children}</main>
+      </div>
+    </AdminProvider>
   );
 }

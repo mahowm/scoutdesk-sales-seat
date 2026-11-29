@@ -107,9 +107,7 @@ export default function MfaPage() {
         <p className="font-serif text-3xl">ScoutDesk</p>
         <h1 className="mt-3 font-serif text-4xl">{enroll ? "Set up your authenticator" : "Authenticator code"}</h1>
         <p className="mt-2 text-muted">
-          {enroll
-            ? "Scan the code with an authenticator app, then enter the six-digit code. The sales seat stays closed until this is done."
-            : "Enter the six-digit code from your authenticator app."}
+          {enroll ? "Scan the code, then enter the six digits from your app." : "Enter the six-digit code from your authenticator app."}
         </p>
         {!ready && !error ? <p className="mt-6 text-muted">Checking your sign-in…</p> : null}
         {error ? (
@@ -121,7 +119,7 @@ export default function MfaPage() {
           <div className="mt-6">
             {/* The QR is a data URL from Supabase Auth, not a remote image. */}
             <img src={enroll.qr} alt="Authenticator QR code" className="h-48 w-48 rounded-xl bg-white p-2" />
-            <p className="mt-3 text-xs text-muted">If you cannot scan, enter this secret in the app. Keep it in the authenticator, not in a shared note.</p>
+            <p className="mt-3 text-xs text-muted">Or enter this setup key in your authenticator app.</p>
             <code className="mt-1 block break-all rounded-lg bg-white px-3 py-2 text-sm">{enroll.secret}</code>
           </div>
         ) : null}

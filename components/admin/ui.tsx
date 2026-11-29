@@ -21,11 +21,7 @@ export function AdminPage({
 }
 
 export function ContractNote() {
-  return (
-    <p className="text-sm text-muted">
-      Coming soon. This screen is waiting for the admin contract. No records are loaded.
-    </p>
-  );
+  return <p className="text-sm text-muted">Nothing to show.</p>;
 }
 
 export function AdminFilters({ children, label }: { children: ReactNode; label: string }) {

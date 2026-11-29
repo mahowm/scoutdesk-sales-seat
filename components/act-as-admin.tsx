@@ -2,25 +2,25 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { listActAsUsers, type ActAsUserOption } from "@/lib/admin/api";
+import { adminListUsers, type AdminUserRow } from "@/lib/admin/api";
+import { useAdmin } from "@/components/admin/context";
 import { writeActAsCookie } from "@/lib/act-as";
 import { formatWhen } from "@/lib/format";
 import { isActAsHistoryRefused } from "@/lib/sales/routing";
 import { createSalesClient } from "@/lib/sales/rpc";
 import type { ActAsAuditRow, ActAsSessionRow } from "@/lib/sales/types";
-import { createClient } from "@/lib/supabase/client";
 import { useDesk } from "@/components/desk-provider";
 import { Button, Field, Notice } from "@/components/ui";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function ActAsStart() {
-  const supabase = useMemo(() => createClient(), []);
-  const sales = useMemo(() => (supabase ? createSalesClient(supabase, null) : null), [supabase]);
+  const { supabase } = useAdmin();
+  const sales = useMemo(() => createSalesClient(supabase, null), [supabase]);
   const [target, setTarget] = useState("");
   const [search, setSearch] = useState("");
-  const [matches, setMatches] = useState<ActAsUserOption[]>([]);
-  const [pickerComingSoon, setPickerComingSoon] = useState(true);
+  const [matches, setMatches] = useState<AdminUserRow[]>([]);
+  const [pickerError, setPickerError] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [mode, setMode] = useState<"full" | "read_only">("full");
   const [clientId, setClientId] = useState("");
@@ -30,15 +30,22 @@ export function ActAsStart() {
 
   useEffect(() => {
     let cancelled = false;
-    void listActAsUsers(search).then((result) => {
-      if (cancelled) return;
-      setMatches(result.rows);
-      setPickerComingSoon(result.comingSoon);
-    });
+    const timer = setTimeout(() => {
+      void adminListUsers(supabase, { search: search.trim() || null })
+        .then((rows) => {
+          if (cancelled) return;
+          setPickerError(null);
+          setMatches(rows.filter((row) => row.type === "client_user" && row.user_id));
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) setPickerError(err instanceof Error ? err.message : "Could not search users.");
+        });
+    }, 250);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [search]);
+  }, [search, supabase]);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -102,31 +109,28 @@ export function ActAsStart() {
             onChange={(event) => setSearch(event.target.value)}
           />
         </Field>
-        {pickerComingSoon ? (
-          <p className="text-sm text-muted">User search is not connected yet. Enter the user id below until the directory is available.</p>
-        ) : (
-          <ul id="act-as-user-list" role="listbox" aria-label="Matching users" className="grid gap-1">
-            {matches.length === 0 ? <li className="text-sm text-muted">No matching users.</li> : null}
-            {matches.map((user) => (
-              <li key={user.userId}>
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={target === user.userId}
-                  className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-paper"
-                  onClick={() => setTarget(user.userId)}
-                >
-                  <span className="font-semibold">{user.name}</span>
-                  <span className="block text-muted">
-                    {user.email} · {user.clientName}
-                    {user.branchName ? ` · ${user.branchName}` : ""}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <Field label="User id" hint="Fallback until search is connected. Paste the user's id.">
+        {pickerError ? <p className="text-sm text-danger">{pickerError}</p> : null}
+        <ul id="act-as-user-list" role="listbox" aria-label="Matching users" className="grid max-h-64 gap-1 overflow-auto">
+          {matches.length === 0 ? <li className="text-sm text-muted">No matching client users.</li> : null}
+          {matches.map((user) => (
+            <li key={user.user_id}>
+              <button
+                type="button"
+                role="option"
+                aria-selected={target === user.user_id}
+                className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-paper"
+                onClick={() => setTarget(user.user_id ?? "")}
+              >
+                <span className="font-semibold">{user.name || user.email}</span>
+                <span className="block text-muted">
+                  {user.email} · {user.client_name || "Client"}
+                  {user.branch_name ? ` · ${user.branch_name}` : user.all_branches ? " · All branches" : ""}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <Field label="User id" hint="Paste an id if the person is not in the list.">
           <input className="input" value={target} onChange={(event) => setTarget(event.target.value)} required />
         </Field>
         <Field label="Reason" hint="Required. This is stored on the session.">

@@ -1,249 +1,332 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { friendlyAdminMessage, type AdminCan } from "@/lib/admin/access";
+
 /**
- * Staff admin console data access.
- *
- * TODO(0053): each function below is a stub. When the engine contract arrives,
- * implement it with supabase.schema("sales").rpc(<name from the contract>, args).
- * That call POSTs. The session must already be aal2. If a function takes
- * p_act_as_session, it is the last argument. Do not invent RPC names here,
- * and do not call a function that the contract has not named.
- *
- * Stubs return no rows and comingSoon, so the screens stay empty rather than
- * showing made-up leads, users, or spend.
+ * Staff admin calls. Every name is from docs/admin-api-contract.md.
+ * They POST through schema `sales` on the signed-in aal2 session.
+ * None of them take p_act_as_session, so this module never sends one.
  */
 
-export type ComingSoon<T> = {
-  rows: T[];
-  comingSoon: true;
+export class AdminApiError extends Error {
+  code: string | null;
+  constructor(message: string, code?: string | null) {
+    super(message);
+    this.name = "AdminApiError";
+    this.code = code ?? null;
+  }
+}
+
+export type AdminWhoami = {
+  user_id: string;
+  email: string | null;
+  display_name: string | null;
+  role: string;
+  can: AdminCan;
 };
 
-export type AdminLeadFilters = {
-  clientId: string | null;
-  branchId: string | null;
-  stage: string | null;
+function defined(input: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+async function call<T>(supabase: SupabaseClient, name: string, params?: Record<string, unknown>): Promise<T> {
+  const { data, error } = await supabase.schema("sales").rpc(name, params ?? {});
+  if (error) throw new AdminApiError(friendlyAdminMessage(error.code, error.message), error.code);
+  return data as T;
+}
+
+export function adminWhoami(supabase: SupabaseClient) {
+  return call<AdminWhoami>(supabase, "admin_whoami");
+}
+
+export function adminDashboard(supabase: SupabaseClient) {
+  return call<Record<string, unknown>>(supabase, "admin_dashboard");
+}
+
+export function adminListClients(supabase: SupabaseClient) {
+  return call<Record<string, unknown>[]>(supabase, "admin_list_clients");
+}
+
+export function adminGetClient(supabase: SupabaseClient, clientId: string) {
+  return call<Record<string, unknown>>(supabase, "admin_get_client", { p_client_id: clientId });
+}
+
+export function adminUpdateClient(
+  supabase: SupabaseClient,
+  input: {
+    clientId: string;
+    reason: string;
+    status?: string;
+    monthlyLeadTarget?: number;
+    costCapPerLeadGbp?: number;
+  },
+) {
+  return call<{ ok: boolean; client?: unknown }>(
+    supabase,
+    "admin_update_client",
+    defined({
+      p_client_id: input.clientId,
+      p_reason: input.reason,
+      p_status: input.status,
+      p_monthly_lead_target: input.monthlyLeadTarget,
+      p_cost_cap_per_lead_gbp: input.costCapPerLeadGbp,
+    }),
+  );
+}
+
+export type AdminUserRow = {
+  user_id: string | null;
+  name: string | null;
+  email: string | null;
+  type: string | null;
   status: string | null;
-  from: string | null;
-  to: string | null;
-  search: string | null;
+  role: string | null;
+  client_id: string | null;
+  client_name: string | null;
+  branch_id: string | null;
+  branch_name: string | null;
+  all_branches: boolean | null;
+  last_sign_in_at: string | null;
+  mfa_enrolled: boolean | null;
+  invited_at: string | null;
+  created_at: string | null;
+  note: string | null;
 };
 
-export type AdminLeadRow = {
-  publishedLeadId: string;
-  companyName: string;
-  clientName: string;
-  branchName: string | null;
-  stage: string;
-  status: string;
-  updatedAt: string;
-};
-
-export type ReviewQueueRow = {
-  publishedLeadId: string;
-  companyName: string;
-  clientName: string;
-  submittedAt: string;
-  waitingOn: string;
-};
-
-export type AdminClientRow = {
-  clientId: string;
-  name: string;
-  branchCount: number;
-  userCount: number;
-  status: string;
-};
-
-export type AdminBranchRow = {
-  branchId: string;
-  name: string;
-  region: string | null;
-  userCount: number;
-};
-
-export type AdminClientDetail = {
-  client: { clientId: string; name: string | null } | null;
-  branches: ComingSoon<AdminBranchRow>;
-};
-
-export type StaffUserRow = {
-  userId: string;
-  name: string;
-  email: string;
-  role: string;
-  mfa: string;
-};
-
-export type ClientUserRow = {
-  userId: string;
-  name: string;
-  email: string;
-  clientName: string;
-  branchName: string | null;
-  role: string;
-};
-
-export type PendingInviteRow = {
-  inviteId: string;
-  email: string;
-  clientName: string;
-  invitedAt: string;
-  expiresAt: string | null;
-};
-
-export type PipelineStageRow = {
-  stageId: string;
-  name: string;
-  position: number;
-  terminal: boolean;
-  leadCount: number;
-};
-
-export type SequenceRow = {
-  sequenceId: string;
-  name: string;
-  stepCount: number;
-  status: string;
-};
-
-export type ScoutConnectionRow = {
-  scoutId: string;
-  name: string;
-  status: string;
-  lastRunAt: string | null;
-};
-
-export type ProviderConnectionRow = {
-  providerId: string;
-  name: string;
-  status: string;
-  lastSuccessAt: string | null;
-};
-
-export type JobRow = {
-  jobId: string;
-  name: string;
-  providerName: string;
-  status: string;
-  startedAt: string | null;
-};
-
-export type SpendFilters = {
-  providerId: string | null;
-  clientId: string | null;
-  leadId: string | null;
-};
-
-export type SpendRow = {
-  providerName: string;
-  clientName: string;
-  leadLabel: string | null;
-  credits: number;
-  amountGbp: number;
-  period: string;
-};
-
-export type CapRow = {
-  capId: string;
-  name: string;
-  scope: string;
-  limit: string;
-  used: string;
-};
-
-export type ActAsUserOption = {
-  userId: string;
-  name: string;
-  email: string;
-  clientName: string;
-  branchName: string | null;
-};
-
-export type DashboardSummary = {
-  comingSoon: true;
-};
-
-function empty<T>(): ComingSoon<T> {
-  return { rows: [], comingSoon: true };
+export function adminListUsers(
+  supabase: SupabaseClient,
+  input: { search?: string | null; clientId?: string | null; includeRevoked?: boolean; includeUnlinked?: boolean } = {},
+) {
+  return call<AdminUserRow[]>(
+    supabase,
+    "admin_list_users",
+    defined({
+      p_search: input.search || undefined,
+      p_client_id: input.clientId || undefined,
+      p_include_revoked: input.includeRevoked ? true : undefined,
+      p_include_unlinked: input.includeUnlinked ? true : undefined,
+    }),
+  );
 }
 
-export function dashboardSummary(): Promise<DashboardSummary> {
-  // TODO(0053): wire the contract's dashboard read.
-  return Promise.resolve({ comingSoon: true });
+export function adminPreregisterUser(
+  supabase: SupabaseClient,
+  input: {
+    email: string;
+    kind: "staff" | "client";
+    role: string;
+    displayName?: string;
+    clientId?: string;
+    branchId?: string;
+    allBranches?: boolean;
+    note?: string;
+  },
+) {
+  return call<{ ok?: boolean; email?: string; linked?: boolean; next_step?: string }>(
+    supabase,
+    "admin_preregister_user",
+    defined({
+      p_email: input.email,
+      p_kind: input.kind,
+      p_role: input.role,
+      p_display_name: input.displayName || undefined,
+      p_client_id: input.kind === "client" ? input.clientId : undefined,
+      p_branch_id: input.kind === "client" && !input.allBranches ? input.branchId : undefined,
+      p_all_branches: input.kind === "client" ? Boolean(input.allBranches) : undefined,
+      p_note: input.note || undefined,
+    }),
+  );
 }
 
-export function listAdminLeads(_filters: AdminLeadFilters): Promise<ComingSoon<AdminLeadRow>> {
-  // TODO(0053): wire the contract's all-leads read. Pass the filter fields it defines.
-  return Promise.resolve(empty());
+export function adminRevokeUser(supabase: SupabaseClient, input: { reason: string; userId?: string | null; email?: string | null }) {
+  return call<Record<string, unknown>>(
+    supabase,
+    "admin_revoke_user",
+    defined({
+      p_reason: input.reason,
+      p_user_id: input.userId || undefined,
+      p_email: input.userId ? undefined : input.email || undefined,
+    }),
+  );
 }
 
-export function listReviewQueue(): Promise<ComingSoon<ReviewQueueRow>> {
-  // TODO(0053): wire the contract's sign-off queue read.
-  return Promise.resolve(empty());
+export type AdminLeadListRow = {
+  lead_id: string;
+  client_name: string | null;
+  company_name: string | null;
+  state: string | null;
+  lead_type: string | null;
+  state_changed_at: string | null;
+  headline: string | null;
+  cost_to_date_gbp: number | null;
+  total_count: number | null;
+};
+
+export function adminListLeads(
+  supabase: SupabaseClient,
+  input: {
+    states?: string[];
+    clientId?: string | null;
+    source?: string | null;
+    leadType?: string | null;
+    from?: string | null;
+    to?: string | null;
+    search?: string | null;
+    reviewOnly?: boolean;
+    limit?: number;
+    offset?: number;
+  },
+) {
+  return call<AdminLeadListRow[]>(
+    supabase,
+    "admin_list_leads",
+    defined({
+      p_states: input.states && input.states.length ? input.states : undefined,
+      p_client_id: input.clientId || undefined,
+      p_source: input.source || undefined,
+      p_lead_type: input.leadType || undefined,
+      p_from: input.from || undefined,
+      p_to: input.to || undefined,
+      p_search: input.search || undefined,
+      p_review_only: input.reviewOnly ? true : undefined,
+      p_limit: input.limit,
+      p_offset: input.offset,
+    }),
+  );
 }
 
-export function listAdminClients(): Promise<ComingSoon<AdminClientRow>> {
-  // TODO(0053): wire the contract's client list.
-  return Promise.resolve(empty());
+export function adminGetLead(supabase: SupabaseClient, leadId: string) {
+  return call<Record<string, unknown>>(supabase, "admin_get_lead", { p_lead_id: leadId });
 }
 
-export function getAdminClient(clientId: string): Promise<AdminClientDetail> {
-  // TODO(0053): wire the contract's client detail, including its branches.
-  return Promise.resolve({
-    client: { clientId, name: null },
-    branches: empty(),
+export function adminReviewQueue(supabase: SupabaseClient, clientId?: string | null) {
+  return call<Record<string, unknown>[]>(
+    supabase,
+    "admin_review_queue",
+    defined({ p_client_id: clientId || undefined }),
+  );
+}
+
+export function adminSignoffLead(
+  supabase: SupabaseClient,
+  input: { leadId: string; decision: "approve" | "revise" | "reject"; note?: string; reworkStage?: string },
+) {
+  return call<Record<string, unknown>>(
+    supabase,
+    "admin_signoff_lead",
+    defined({
+      p_lead_id: input.leadId,
+      p_decision: input.decision,
+      p_note: input.note || undefined,
+      p_rework_stage: input.decision === "revise" ? input.reworkStage || "draft_card" : undefined,
+    }),
+  );
+}
+
+export function adminPublishLead(supabase: SupabaseClient, leadId: string) {
+  return call<Record<string, unknown>>(supabase, "admin_publish_lead", { p_lead_id: leadId });
+}
+
+export function adminLeadAction(
+  supabase: SupabaseClient,
+  input: { leadId: string; action: "stop" | "reopen" | "undo_rejection" | "requeue_phones"; note: string },
+) {
+  return call<Record<string, unknown>>(supabase, "admin_lead_action", {
+    p_lead_id: input.leadId,
+    p_action: input.action,
+    p_note: input.note,
   });
 }
 
-export function listStaffUsers(): Promise<ComingSoon<StaffUserRow>> {
-  // TODO(0053): wire the contract's staff directory.
-  return Promise.resolve(empty());
+export function adminCompanyReviews(supabase: SupabaseClient, status: "open" | "all") {
+  return call<Record<string, unknown>[]>(
+    supabase,
+    "admin_company_reviews",
+    status === "all" ? { p_status: null } : {},
+  );
 }
 
-export function listClientUsers(): Promise<ComingSoon<ClientUserRow>> {
-  // TODO(0053): wire the contract's client-user directory.
-  return Promise.resolve(empty());
+export function adminResolveCompanyReview(
+  supabase: SupabaseClient,
+  input: { reviewId: string; decision: "match" | "not_found" | "not_a_company"; chNumber?: string; note?: string },
+) {
+  return call<Record<string, unknown>>(
+    supabase,
+    "admin_resolve_company_review",
+    defined({
+      p_review_id: input.reviewId,
+      p_decision: input.decision,
+      p_ch_number: input.decision === "match" ? input.chNumber : undefined,
+      p_note: input.note || undefined,
+    }),
+  );
 }
 
-export function listPendingInvites(): Promise<ComingSoon<PendingInviteRow>> {
-  // TODO(0053): wire the contract's pending-invite list.
-  return Promise.resolve(empty());
+export function adminPipelineStages(supabase: SupabaseClient) {
+  return call<Record<string, unknown>>(supabase, "admin_pipeline_stages");
 }
 
-export function listPipelineStages(): Promise<ComingSoon<PipelineStageRow>> {
-  // TODO(0053): wire the contract's pipeline-stage list.
-  return Promise.resolve(empty());
+export function adminSpend(supabase: SupabaseClient, input: { from?: string | null; to?: string | null; clientId?: string | null } = {}) {
+  return call<Record<string, unknown>>(
+    supabase,
+    "admin_spend",
+    defined({
+      p_from: input.from || undefined,
+      p_to: input.to || undefined,
+      p_client_id: input.clientId || undefined,
+    }),
+  );
 }
 
-export function listSequences(): Promise<ComingSoon<SequenceRow>> {
-  // TODO(0053): wire the contract's sequence list.
-  return Promise.resolve(empty());
+export function adminConnections(supabase: SupabaseClient) {
+  return call<Record<string, unknown>>(supabase, "admin_connections");
 }
 
-export function listScouts(): Promise<ComingSoon<ScoutConnectionRow>> {
-  // TODO(0053): wire the contract's scout connections.
-  return Promise.resolve(empty());
+export function adminSequences(supabase: SupabaseClient) {
+  return call<{ available?: boolean; sequences?: unknown[]; note?: string }>(supabase, "admin_sequences");
 }
 
-export function listProviders(): Promise<ComingSoon<ProviderConnectionRow>> {
-  // TODO(0053): wire the contract's provider connections.
-  return Promise.resolve(empty());
+export type AdminSettingRow = {
+  key: string;
+  value: unknown;
+  updated_at: string | null;
+  editable: boolean;
+  kind: string | null;
+  min_value: number | null;
+  max_value: number | null;
+  allowed: string[] | null;
+  description: string | null;
+};
+
+export function adminSettingsGet(supabase: SupabaseClient) {
+  return call<AdminSettingRow[]>(supabase, "admin_settings_get");
 }
 
-export function listJobs(): Promise<ComingSoon<JobRow>> {
-  // TODO(0053): wire the contract's jobs list.
-  return Promise.resolve(empty());
+export function adminSettingsSet(supabase: SupabaseClient, input: { key: string; value: unknown; reason: string }) {
+  return call<{ ok?: boolean; warning?: string; value?: unknown }>(supabase, "admin_settings_set", {
+    p_key: input.key,
+    p_value: input.value,
+    p_reason: input.reason,
+  });
 }
 
-export function listSpend(_filters: SpendFilters): Promise<ComingSoon<SpendRow>> {
-  // TODO(0053): wire the contract's spend read (credits and GBP by provider, client, and lead).
-  return Promise.resolve(empty());
-}
-
-export function listCaps(): Promise<ComingSoon<CapRow>> {
-  // TODO(0053): wire the contract's cap settings.
-  return Promise.resolve(empty());
-}
-
-export function listActAsUsers(_search: string): Promise<ComingSoon<ActAsUserOption>> {
-  // TODO(0053): wire the contract's user search for the act-as picker (name, email, client, branch).
-  return Promise.resolve(empty());
+export function adminAuditLog(
+  supabase: SupabaseClient,
+  input: { entityType?: string | null; entityId?: string | null; action?: string | null; actorType?: string | null; limit?: number; offset?: number } = {},
+) {
+  return call<Record<string, unknown>[]>(
+    supabase,
+    "admin_audit_log",
+    defined({
+      p_entity_type: input.entityType || undefined,
+      p_entity_id: input.entityId || undefined,
+      p_action: input.action || undefined,
+      p_actor_type: input.actorType || undefined,
+      p_limit: input.limit,
+      p_offset: input.offset,
+    }),
+  );
 }

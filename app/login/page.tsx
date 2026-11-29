@@ -47,7 +47,7 @@ function LoginForm() {
       return;
     }
     setCodeSent(true);
-    setMessage("If this email is on the seat, a sign-in link and a code are on their way. The link brings you back here for the authenticator step.");
+    setMessage("A sign-in link and a code are on their way.");
   }
 
   async function verifyCode(event: React.FormEvent) {
@@ -75,10 +75,7 @@ function LoginForm() {
       <section className="bg-rail px-8 py-12 text-paper md:px-12">
         <p className="font-serif text-4xl">ScoutDesk</p>
         <h1 className="mt-8 font-serif text-5xl leading-tight">The sales seat.</h1>
-        <p className="mt-4 max-w-md text-paper/80">
-          Leads, drafts, and outcomes for your allocation. You send every email and LinkedIn note yourself.
-          Sign in with the email on your account, then confirm with an authenticator app.
-        </p>
+        <p className="mt-4 max-w-md text-paper/80">Leads, drafts, and outcomes for your allocation.</p>
       </section>
       <section className="flex items-center px-6 py-12 md:px-12">
         <div className="mx-auto grid w-full max-w-md gap-4">

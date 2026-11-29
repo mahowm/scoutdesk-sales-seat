@@ -1,42 +1,134 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { getAdminClient } from "@/lib/admin/api";
-import { AdminPage, AdminTable, ContractNote } from "@/components/admin/ui";
+import { canEditClient } from "@/lib/admin/access";
+import { adminGetClient, adminUpdateClient } from "@/lib/admin/api";
+import { useAdmin } from "@/components/admin/context";
+import { AdminPage } from "@/components/admin/ui";
+import { Button, Field, Notice } from "@/components/ui";
+import { formatGbp } from "@/lib/format";
+
+const STATUSES = ["onboarding", "active", "paused", "churned"];
 
 export default function AdminClientPage() {
   const params = useParams<{ id: string }>();
-  const [name, setName] = useState<string | null>(null);
-  const [comingSoon, setComingSoon] = useState(true);
+  const { supabase, whoami } = useAdmin();
+  const [data, setData] = useState<Record<string, unknown> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState("active");
+  const [target, setTarget] = useState("");
+  const [cap, setCap] = useState("");
+  const [reason, setReason] = useState("");
+  const [message, setMessage] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    void adminGetClient(supabase, params.id)
+      .then((next) => {
+        setData(next);
+        const client = (next.client ?? {}) as Record<string, unknown>;
+        if (typeof client.status === "string") setStatus(client.status);
+        if (typeof client.monthly_lead_target === "number") setTarget(String(client.monthly_lead_target));
+        if (typeof client.cost_cap_per_lead_gbp === "number") setCap(String(client.cost_cap_per_lead_gbp));
+      })
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load this client."));
+  }, [supabase, params.id]);
 
   useEffect(() => {
-    let cancelled = false;
-    void getAdminClient(params.id).then((result) => {
-      if (cancelled) return;
-      setName(result.client?.name ?? null);
-      setComingSoon(result.branches.comingSoon);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [params.id]);
+    load();
+  }, [load]);
+
+  const client = (data?.client ?? {}) as Record<string, unknown>;
+  const branches = Array.isArray(data?.branches) ? (data.branches as Record<string, unknown>[]) : [];
+  const name = typeof client.name === "string" ? client.name : "Client";
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setMessage(null);
+    const monthly = target === "" ? undefined : Number(target);
+    const cost = cap === "" ? undefined : Number(cap);
+    if (reason.trim().length < 3) {
+      setError("A reason of at least 3 characters is required.");
+      return;
+    }
+    if (monthly != null && (!Number.isInteger(monthly) || monthly < 0 || monthly > 10000)) {
+      setError("The monthly target must be a whole number from 0 to 10,000.");
+      return;
+    }
+    if (cost != null && (Number.isNaN(cost) || cost < 0 || cost > 50)) {
+      setError("The per-lead cap must be from £0 to £50.");
+      return;
+    }
+    try {
+      await adminUpdateClient(supabase, {
+        clientId: params.id,
+        reason: reason.trim(),
+        status,
+        monthlyLeadTarget: monthly,
+        costCapPerLeadGbp: cost,
+      });
+      setMessage("Client settings saved.");
+      setReason("");
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The client was not updated.");
+    }
+  }
 
   return (
-    <AdminPage
-      title={name ?? "Client"}
-      description={
-        name
-          ? "Branches for this client."
-          : `Branches for client ${params.id}. The name appears when the admin contract is connected.`
-      }
-    >
-      <Link href="/admin/clients" className="text-sm text-muted hover:text-ink">
-        All clients
-      </Link>
-      {comingSoon ? <ContractNote /> : null}
-      <AdminTable caption="Branches" columns={["Branch", "Region", "Users"]} />
+    <AdminPage title={name} description="Branches, users and the settings an admin can change.">
+      <Link href="/admin/clients" className="text-sm text-muted hover:text-ink">All clients</Link>
+      {error ? <Notice tone="danger">{error}</Notice> : null}
+      {message ? <Notice tone="good">{message}</Notice> : null}
+      <div className="card overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <caption className="sr-only">Branches</caption>
+          <thead className="border-b border-line text-muted">
+            <tr>
+              {["Branch", "Postcode", "Users", "Published"].map((column) => (
+                <th key={column} scope="col" className="px-3 py-2 font-medium">{column}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {branches.length === 0 ? (
+              <tr><td colSpan={4} className="px-3 py-6 text-muted">No branches yet.</td></tr>
+            ) : branches.map((branch) => (
+              <tr key={String(branch.branch_id)} className="border-b border-line last:border-0">
+                <td className="px-3 py-3">{String(branch.name || "Branch")}</td>
+                <td className="px-3 py-3">{String(branch.postcode || "—")}</td>
+                <td className="px-3 py-3">{String(branch.users ?? "—")}</td>
+                <td className="px-3 py-3">{String(branch.published_current ?? "—")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-sm">Spend this month {typeof data?.spend_this_month_gbp === "number" ? formatGbp(data.spend_this_month_gbp) : "—"}</p>
+      {canEditClient(whoami.can) ? (
+        <form onSubmit={(event) => void save(event)} className="card grid gap-3 p-4">
+          <h2 className="font-serif text-2xl">Client settings</h2>
+          <Field label="Status">
+            <select className="select" value={status} onChange={(event) => setStatus(event.target.value)}>
+              {STATUSES.map((item) => <option key={item} value={item}>{item}</option>)}
+            </select>
+          </Field>
+          <Field label="Monthly lead target" hint="0 to 10,000">
+            <input className="input" inputMode="numeric" value={target} onChange={(event) => setTarget(event.target.value)} />
+          </Field>
+          <Field label="Cost cap per lead (£)" hint="£0 to £50">
+            <input className="input" inputMode="decimal" value={cap} onChange={(event) => setCap(event.target.value)} />
+          </Field>
+          <Field label="Reason" hint="Required. At least 3 characters.">
+            <textarea className="textarea" value={reason} onChange={(event) => setReason(event.target.value)} required />
+          </Field>
+          <Button type="submit">Save settings</Button>
+        </form>
+      ) : (
+        <p className="text-sm text-muted">Client settings are read-only for your role.</p>
+      )}
     </AdminPage>
   );
 }

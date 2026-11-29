@@ -50,11 +50,8 @@ export default function OnboardingPage() {
   return (
     <main className="mx-auto max-w-2xl px-6 py-12">
       <p className="font-serif text-3xl">ScoutDesk</p>
-      <h1 className="mt-3 font-serif text-4xl">Introduce yourself</h1>
-      <p className="mt-2 text-muted">
-        Name, job title, the area you cover, and your LinkedIn profile are required before drafts can use your details.
-        You can skip this and we will ask again the next time you sign in.
-      </p>
+      <h1 className="mt-3 font-serif text-4xl">Your profile</h1>
+      <p className="mt-2 text-muted">So drafts can sound like you.</p>
       {!profile && error ? <p className="mt-4 text-sm text-danger">{error}</p> : null}
       {!profile && !error ? <p className="mt-6 text-muted">Loading your profile…</p> : null}
       {profile ? (

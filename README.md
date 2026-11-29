@@ -94,16 +94,19 @@ Do not add a service-role key, a database password, or any secret to this projec
 | `/profile` | Profile fields used to fill draft placeholders |
 | `/preferences` | Personal and client preferences |
 | `/admin` | Staff console. Staff land here after MFA. Client users are sent back to their leads |
-| `/admin/leads` | All leads, with filters. Empty until the admin contract |
-| `/admin/review` | Leads pending sign-off |
-| `/admin/clients` and `/admin/clients/[id]` | Clients and their branches |
-| `/admin/users` | Staff, client users, and pending invites |
-| `/admin/pipeline` | Pipeline stages |
-| `/admin/sequences` | Sequences |
-| `/admin/connections` | Scouts, providers, and jobs |
-| `/admin/spend` | Credits and pounds by provider, client, and lead |
-| `/admin/settings` | Caps |
-| `/admin/act-as` | Staff act-as. Search is stubbed; the user id field remains the fallback. Ending a session returns here |
+| `/admin` | Staff overview from `admin_dashboard`. Menu follows `admin_whoami.can` |
+| `/admin/review` | Sign-off queue. Publish asks for confirmation |
+| `/admin/leads` and `/admin/leads/[id]` | All leads, filters, paging, and detail |
+| `/admin/company-checks` | Companies House match reviews |
+| `/admin/pipeline` | Read-only stages and pathways |
+| `/admin/clients` and `/admin/clients/[id]` | Clients, branches, and admin-only settings |
+| `/admin/users` | Staff, client users, and pending invites. Pre-register does not email |
+| `/admin/act-as` | Act-as picker from client users, with a user id fallback. Ending a session returns here |
+| `/admin/spend` | Credits and pounds |
+| `/admin/connections` | Scouts, providers, vault key presence. Values are not shown |
+| `/admin/sequences` | Empty until sequences exist |
+| `/admin/settings` | Caps and switches. Edits need a reason |
+| `/admin/audit` | Staff audit log |
 | `/act-as/history` and `/act-as/history/[sessionId]` | Client admins see act-as sessions on their client. Hidden when the call is refused |
 
 While a staff admin is acting as someone, a banner reads **Acting as {name}** with **End**. The session id is stored in the `sd_act_as` cookie and sent as `p_act_as_session` on every sales call. Read-only sessions disable writes.
@@ -126,7 +129,7 @@ Every draft is reviewed and sent by a person.
 
 - Email uses the own-mailbox sender: copy the body, then a `mailto:` link. Open tracking is not part of this seat.
 - `lib/sender` is the plug-in point. Warmed mailbox and Instantly are mock adapters. They report that nothing was sent.
-- The LinkedIn queue copies a note and links to the profile. The seat holder pastes and sends it in LinkedIn. There is no LinkedIn login and no automation.
+- The LinkedIn queue is the day's notes, ready to review and send from the seat holder's own LinkedIn.
 - **Mark sent** records `contacted`.
 
 ## What the screen shows

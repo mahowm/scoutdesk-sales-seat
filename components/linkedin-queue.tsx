@@ -109,10 +109,7 @@ export function LinkedInQueue() {
     <div className="grid gap-5">
       <header>
         <h1 className="font-serif text-4xl">LinkedIn queue</h1>
-        <p className="mt-2 max-w-2xl text-muted">
-          Up to {DAILY_CAP} people for {today}. Copy the note, open their profile, and send it yourself in LinkedIn.
-          ScoutDesk does not log in to LinkedIn and does not send the note.
-        </p>
+        <p className="mt-2 max-w-2xl text-muted">Your {DAILY_CAP} LinkedIn messages for today, ready to review and send.</p>
       </header>
       {note ? <Notice>{note}</Notice> : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
@@ -120,8 +117,8 @@ export function LinkedInQueue() {
       {people === null && !error ? <p className="text-muted">Building today's queue…</p> : null}
       {people && people.length === 0 ? (
         <EmptyState
-          title="The queue is clear"
-          body="No unsent LinkedIn notes turned up in the open leads checked today. Mark sent only after you have pasted the note in LinkedIn."
+          title="You're clear for today"
+          body="New notes will show up here when they're ready to review and send."
         />
       ) : null}
       <ol className="grid gap-3">
@@ -152,7 +149,7 @@ export function LinkedInQueue() {
                   onClick={() => {
                     void navigator.clipboard
                       .writeText(prepared.text)
-                      .then(() => setNote("Note copied. Paste it into LinkedIn yourself."))
+                      .then(() => setNote("Copied. Open their profile and send when you're ready."))
                       .catch(() => setError("Clipboard was blocked. Select the note and copy it."));
                   }}
                 >
