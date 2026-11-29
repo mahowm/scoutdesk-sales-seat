@@ -160,7 +160,9 @@ export function LinkedInQueue() {
                     Open profile
                   </a>
                 ) : (
-                  <span className="text-sm text-muted">No LinkedIn profile link on this contact.</span>
+                  <button type="button" className="btn btn-secondary text-muted" disabled>
+                    No LinkedIn link
+                  </button>
                 )}
                 <Button variant="secondary" disabled={readOnly || busyId === person.personId} onClick={() => void markSent(person)}>
                   {busyId === person.personId ? "Recording…" : "Mark sent"}

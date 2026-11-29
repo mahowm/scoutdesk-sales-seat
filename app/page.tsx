@@ -44,7 +44,7 @@ export default function HomePage() {
               profileError: message,
               onboardingRequired: false,
               onboardingSkipped: false,
-              actAsActive: false,
+              actAsActive,
             }),
           );
           return;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { collectDrafts, staffVerifiedEmail } from "../sales/present";
 import { labelledHandsets } from "../sales/phones";
-import { ADMIN_LEAD_GAPS, GLANCE_SUMMARY_GAPS, glanceFromRow, mergeGlance, projectAdminLead } from "./bdm-lead";
+import { ADMIN_LEAD_GAPS, glanceFromRow, projectAdminLead, readClientView } from "./bdm-lead";
 
 const payload = {
   lead: {
@@ -85,17 +85,42 @@ test("admin_get_lead projects the seat lead and records the fields it does not h
   assert.match(JSON.stringify(projected.lead.public_source_urls), /contractsfinder/);
 });
 
-test("list rows supply decision-makers only, and the other glance counts stay unresolved", () => {
-  const row = glanceFromRow({ contacts: 4, emails: 2, callable_phones: 3, company_name: "Northwind" });
-  assert.deepEqual(row.filled, ["decisionMakers"]);
+test("a client_view is the seat payload and an error is not mapped", () => {
+  const view = readClientView({
+    company_name: "Northwind",
+    email_permitted: true,
+    locked: false,
+    company_card: { sector: "Vans" },
+    talking_points: ["Fleet age"],
+    sender: { unfilled_placeholders: ["[BDM name]"] },
+    contacts: [],
+    preview: { viewer: { email: "andybrevo@icloud.com", role: "member" }, visible_to_viewer: true, note: "Final after sign-off" },
+  });
+  assert.ok(view && "lead" in view);
+  if (!view || !("lead" in view)) return;
+  assert.equal(view.lead.company_name, "Northwind");
+  assert.equal(view.lead.email_permitted, true);
+  assert.equal(view.preview.viewer?.email, "andybrevo@icloud.com");
+  assert.deepEqual(readClientView({ error: "no branch", sqlstate: "22023" }), { error: "no branch" });
+});
+
+test("glance icons use the 0054 counts and ignore emails and callable_phones", () => {
+  const row = glanceFromRow({
+    contacts: 4,
+    emails: 9,
+    callable_phones: 8,
+    linkedin_profiles: 2,
+    verified_emails: 1,
+    callable_mobiles: 3,
+    office_switchboard: true,
+    withheld_phones: 5,
+  });
   assert.equal(row.counts.decisionMakers, 4);
-  assert.equal(row.counts.linkedin, null);
-  assert.equal(row.counts.verifiedEmails, null);
-  const detail = projectAdminLead(payload).glance;
-  const merged = mergeGlance(row.counts, detail);
-  assert.equal(merged.decisionMakers, 4);
-  assert.equal(merged.linkedin, 1);
-  assert.ok(GLANCE_SUMMARY_GAPS.includes("linkedin_profiles"));
-  assert.ok(GLANCE_SUMMARY_GAPS.includes("callable_mobiles"));
-  assert.ok(GLANCE_SUMMARY_GAPS.includes("withheld_phones"));
+  assert.equal(row.counts.linkedin, 2);
+  assert.equal(row.counts.verifiedEmails, 1);
+  assert.equal(row.counts.callableMobiles, 3);
+  assert.equal(row.counts.switchboards, 1);
+  assert.equal(row.counts.withheldPhones, 5);
+  assert.equal(glanceFromRow({ emails: 9, callable_phones: 8, office_switchboard: false }).counts.verifiedEmails, null);
+  assert.equal(glanceFromRow({ office_switchboard: false }).counts.switchboards, 0);
 });

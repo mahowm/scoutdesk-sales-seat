@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adminAccess, isActAsHistoryRefused, postAuthDestination, staffMayOpen } from "./routing";
+import {
+  CLIENT_NAV,
+  adminAccess,
+  clientCopyOmitsSpend,
+  clientHomeDuringActAs,
+  isInternalSpendLabel,
+  isActAsHistoryRefused,
+  postAuthDestination,
+  seatHeaderLine,
+  shellFor,
+  staffMayOpen,
+} from "./routing";
 
 test("staff with no client row land on the admin console, not onboarding or leads", () => {
   assert.equal(
@@ -98,6 +109,35 @@ test("the admin console refuses anyone who is not staff", () => {
   assert.equal(adminAccess({ isStaff: false, pathname: "/admin/act-as/history" }), "forbidden");
   assert.equal(adminAccess({ isStaff: false, pathname: "/leads" }), "allow");
   assert.equal(adminAccess({ isStaff: false, pathname: "/act-as/history" }), "allow");
+});
+
+test("act-as never renders the admin layout", () => {
+  assert.equal(shellFor({ actAsActive: true, pathname: "/admin", isStaff: true }), "client");
+  assert.equal(shellFor({ actAsActive: true, pathname: "/admin/spend", isStaff: true }), "client");
+  assert.equal(shellFor({ actAsActive: true, pathname: "/leads", isStaff: true }), "client");
+  assert.equal(shellFor({ actAsActive: false, pathname: "/admin", isStaff: true }), "admin");
+  assert.equal(clientHomeDuringActAs("/admin", true), "/leads");
+  assert.equal(clientHomeDuringActAs("/admin/overview", true), "/leads");
+  assert.equal(clientHomeDuringActAs("/leads", true), null);
+  assert.equal(
+    postAuthDestination({
+      profileError: "not a client user",
+      onboardingRequired: false,
+      onboardingSkipped: false,
+      actAsActive: true,
+    }),
+    "/leads",
+  );
+  assert.equal(seatHeaderLine("member", "Dawsongroup Vans"), "Member · Dawsongroup Vans");
+  assert.equal(seatHeaderLine("member", "Dawsongroup Vans").includes("ADMIN"), false);
+  assert.equal(CLIENT_NAV.some((item) => item.href.startsWith("/admin")), false);
+});
+
+test("no spend appears in client views", () => {
+  const labels = CLIENT_NAV.map((item) => item.label);
+  assert.equal(clientCopyOmitsSpend(labels), true);
+  assert.equal(clientCopyOmitsSpend(["Leads", "Spend today", "Credits"]), false);
+  assert.equal(isInternalSpendLabel("Deal value"), false);
 });
 
 test("act-as history is hidden when the call is refused", () => {

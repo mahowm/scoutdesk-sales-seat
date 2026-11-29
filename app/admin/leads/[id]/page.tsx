@@ -4,19 +4,18 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { adminGetLead } from "@/lib/admin/api";
-import { projectAdminLead, type BdmProjection } from "@/lib/admin/bdm-lead";
+import { BdmPreview } from "@/components/admin/bdm-preview";
 import { LeadActions } from "@/components/admin/lead-actions";
-import { GlanceIcons } from "@/components/admin/glance-icons";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
-import { LeadBrief } from "@/components/lead-workspace";
 import { Notice } from "@/components/ui";
 import { formatGbp, formatWhen, stageLabel } from "@/lib/format";
 
 export default function AdminLeadPage() {
   const params = useParams<{ id: string }>();
   const { supabase } = useAdmin();
-  const [projection, setProjection] = useState<BdmProjection | null>(null);
+  const [clientId, setClientId] = useState<string | null>(null);
+  const [name, setName] = useState("Lead");
   const [history, setHistory] = useState<Record<string, unknown>[]>([]);
   const [cost, setCost] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -25,9 +24,12 @@ export default function AdminLeadPage() {
   const load = useCallback(() => {
     void adminGetLead(supabase, params.id)
       .then((data) => {
-        setProjection(projectAdminLead(data));
-        const timeline = Array.isArray(data.state_history) ? (data.state_history as Record<string, unknown>[]) : [];
-        setHistory(timeline);
+        const lead = (data.lead ?? {}) as Record<string, unknown>;
+        const company = (data.company ?? {}) as Record<string, unknown>;
+        const client = (data.client ?? {}) as Record<string, unknown>;
+        setName(text(company.name) || text(lead.company_name) || "Lead");
+        setClientId(text(lead.client_id) || text(client.client_id));
+        setHistory(Array.isArray(data.state_history) ? (data.state_history as Record<string, unknown>[]) : []);
         const costs = (data.costs ?? {}) as Record<string, unknown>;
         setCost(typeof costs.total_gbp === "number" ? costs.total_gbp : null);
       })
@@ -38,32 +40,24 @@ export default function AdminLeadPage() {
     load();
   }, [load, tick]);
 
-  const name = projection?.lead.company_name || "Lead";
-
   return (
     <AdminPage title={name} description="This is the lead the client's BDM will see. Approving it does not publish it.">
       <Link href="/admin/leads" className="text-sm text-muted hover:text-ink">All leads</Link>
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {!projection && !error ? <p className="text-muted">Loading the lead…</p> : null}
-      {projection ? (
-        <>
-          <GlanceIcons counts={projection.glance} profiles={projection.profiles} />
-          <LeadBrief lead={projection.lead} showStaffNotes warnings={projection.warnings} />
-          <section>
-            <h2 className="font-serif text-2xl">Timeline</h2>
-            <ol className="mt-2 grid gap-2 text-sm">
-              {history.length === 0 ? <li className="text-muted">No timeline on this lead.</li> : null}
-              {history.map((item, index) => (
-                <li key={index}>
-                  {stageLabel(text(item.to_state) || text(item.state))} · {formatWhen(text(item.at) || text(item.changed_at))}
-                </li>
-              ))}
-            </ol>
-          </section>
-          <p className="text-sm">Cost to date {cost != null ? formatGbp(cost) : "—"}</p>
-          <LeadActions leadId={params.id} onDone={() => setTick((value) => value + 1)} />
-        </>
-      ) : null}
+      <BdmPreview leadId={params.id} clientId={clientId} />
+      <section>
+        <h2 className="font-serif text-2xl">Timeline</h2>
+        <ol className="mt-2 grid gap-2 text-sm">
+          {history.length === 0 ? <li className="text-muted">No timeline on this lead.</li> : null}
+          {history.map((item, index) => (
+            <li key={index}>
+              {stageLabel(text(item.to_state) || text(item.state))} · {formatWhen(text(item.at) || text(item.changed_at))}
+            </li>
+          ))}
+        </ol>
+      </section>
+      <p className="text-sm">Cost to date {cost != null ? formatGbp(cost) : "—"}</p>
+      <LeadActions leadId={params.id} onDone={() => setTick((value) => value + 1)} />
     </AdminPage>
   );
 }

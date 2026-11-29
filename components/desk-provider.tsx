@@ -13,7 +13,8 @@ import {
 import { viewingAsLabel, viewingPlace } from "@/lib/admin/act-as-quick";
 import { exitActAs } from "@/components/admin/act-as-now";
 import { createSalesClient, SalesError, type SalesClient } from "@/lib/sales/rpc";
-import { isActAsHistoryRefused, isNotAClientUser, postAuthDestination, staffMayOpen } from "@/lib/sales/routing";
+import { PROFILE_BANNER, holdProfilePrompt, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
+import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { Button, cx, LoadingScreen } from "@/components/ui";
@@ -37,13 +38,7 @@ export function useDesk() {
   return value;
 }
 
-const NAV = [
-  { href: "/leads", label: "Leads" },
-  { href: "/queue", label: "LinkedIn queue" },
-  { href: "/profile", label: "Profile" },
-  { href: "/preferences", label: "Preferences" },
-  { href: "/act-as/history", label: "Act-as history" },
-];
+const NAV = [...CLIENT_NAV, { href: "/act-as/history", label: "Act-as history" }];
 
 function ConfigMissing() {
   return (
@@ -71,6 +66,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [ending, setEnding] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
+  const [unfilled, setUnfilled] = useState<string[]>([]);
 
   const sales = useMemo(
     () => (supabase ? createSalesClient(supabase, actAsSession) : null),
@@ -110,6 +106,12 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not open the seat.";
         if (isNotAClientUser(message)) {
+          if (actAsSession) {
+            setProfile(null);
+            setStaffWithoutClient(false);
+            setError("This act-as session could not open the client seat.");
+            return;
+          }
           setProfile(null);
           setStaffWithoutClient(true);
           setShowHistory(false);
@@ -158,6 +160,38 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
     };
   }, [sales, staffWithoutClient, profile]);
+
+  useEffect(() => {
+    if (!sales || !profile) return;
+    let cancelled = false;
+    void sales.listLeads().then(async (leads) => {
+      const first = (leads ?? []).find((lead) => lead.published_lead_id);
+      if (!first || cancelled) return;
+      try {
+        const detail = await sales.getLead(first.published_lead_id);
+        if (cancelled) return;
+        setUnfilled(placeholderPrompt(detail.sender?.unfilled_placeholders));
+      } catch {
+        if (!cancelled) setUnfilled([]);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sales, profile, actAsSession]);
+
+  useEffect(() => {
+    if (!profile) return;
+    const gate = profileGate({
+      onboardingRequired: profile.onboarding_required,
+      skipped: onboardingSkipped(),
+      unfilled,
+    });
+    if (gate === "prompt" && pathname !== "/onboarding") {
+      holdProfilePrompt();
+      router.replace("/onboarding");
+    }
+  }, [profile, unfilled, pathname, router]);
 
   useEffect(() => {
     if (historyChecked && !showHistory && profile && pathname.startsWith("/act-as/history")) {
@@ -215,16 +249,17 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     actingName,
     viewingPlace(membership?.client_name ?? null, membership?.branch_name ?? null, Boolean(membership?.all_branches)),
   );
+  const headerLine = seatHeaderLine(membership?.role, membership?.client_name);
   const readOnly = profile?.acting_as?.mode === "read_only";
   const showBanner = Boolean(profile?.acting_as || (actAsSession && profile));
-  const nav = [
-    ...(profile?.acting_as ? [{ href: "/admin", label: "Admin console" }] : []),
-    ...NAV.filter((item) => {
-      if (staffWithoutClient) return false;
-      if (item.href === "/act-as/history") return showHistory;
-      return true;
-    }),
-  ];
+  const profileBanner = profile
+    ? profileGate({
+        onboardingRequired: profile.onboarding_required,
+        skipped: onboardingSkipped(),
+        unfilled,
+      }) === "banner"
+    : false;
+  const nav = NAV.filter((item) => (item.href === "/act-as/history" ? showHistory && !staffWithoutClient : true));
 
   const value: DeskContextValue = {
     profile,
@@ -244,7 +279,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
           <div className="flex items-end justify-between gap-3 px-4 py-4 md:block">
             <div>
               <p className="font-serif text-2xl leading-none">ScoutDesk</p>
-              <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">Sales seat</p>
+              <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">{headerLine}</p>
             </div>
             <button className="btn btn-ghost text-sm text-paper md:mt-6 md:px-0" onClick={() => void signOut()}>
               Sign out
@@ -252,7 +287,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
           </div>
           <nav className="flex gap-1 overflow-x-auto px-2 pb-3 md:block md:px-2">
             {nav.map((item) => {
-              const active = pathname === item.href || (item.href !== "/admin" && pathname.startsWith(item.href));
+              const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
               return (
                 <Link
                   key={item.href}
@@ -277,6 +312,15 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
           </div>
         </aside>
         <div className="min-w-0">
+          {profileBanner ? (
+            <div className="sticky top-0 z-20 bg-warn-bg px-4 py-3 text-sm text-warn">
+              <p className="font-semibold">Complete your profile</p>
+              <p className="mt-1">{PROFILE_BANNER}</p>
+              <Link href="/profile" className="mt-2 inline-block font-semibold underline-offset-2 hover:underline">
+                Complete your profile
+              </Link>
+            </div>
+          ) : null}
           {showBanner ? (
             <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 bg-warn-bg px-4 py-3 text-warn">
               <p className="font-semibold">{viewingLabel}</p>

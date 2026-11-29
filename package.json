@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "tsx --test lib/sales/present.test.ts lib/sales/phones.test.ts lib/sales/routing.test.ts lib/admin/access.test.ts lib/admin/act-as-quick.test.ts lib/admin/bdm-lead.test.ts lib/admin/preregister.test.ts"
+    "test": "tsx --test lib/sales/present.test.ts lib/sales/phones.test.ts lib/sales/routing.test.ts lib/sales/profile-gate.test.ts lib/admin/access.test.ts lib/admin/act-as-quick.test.ts lib/admin/bdm-lead.test.ts lib/admin/preregister.test.ts"
   },
   "engines": {
     "node": ">=22"

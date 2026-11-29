@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { adminGetLead, adminListLeads, type AdminLeadListRow } from "@/lib/admin/api";
-import { glanceFromRow, mergeGlance, projectAdminLead, type BdmProjection } from "@/lib/admin/bdm-lead";
+import { adminListLeads, type AdminLeadListRow } from "@/lib/admin/api";
+import { glanceFromRow } from "@/lib/admin/bdm-lead";
 import { GlanceIcons } from "@/components/admin/glance-icons";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
@@ -23,7 +23,6 @@ export default function AdminLeadsPage() {
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState<AdminLeadListRow[] | null>(null);
-  const [details, setDetails] = useState<Record<string, BdmProjection | null>>({});
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -49,35 +48,6 @@ export default function AdminLeadsPage() {
       cancelled = true;
     };
   }, [supabase, states, clientId, source, leadType, from, to, search, offset]);
-
-  useEffect(() => {
-    if (!rows?.length) return;
-    let cancelled = false;
-    const ids = rows.map((row) => row.lead_id).filter(Boolean);
-    void (async () => {
-      for (let index = 0; index < ids.length; index += 4) {
-        const slice = ids.slice(index, index + 4);
-        const pairs = await Promise.all(
-          slice.map(async (id) => {
-            try {
-              return [id, projectAdminLead(await adminGetLead(supabase, id))] as const;
-            } catch {
-              return [id, null] as const;
-            }
-          }),
-        );
-        if (cancelled) return;
-        setDetails((current) => {
-          const next = { ...current };
-          for (const [id, projection] of pairs) next[id] = projection;
-          return next;
-        });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [rows, supabase]);
 
   const total = rows?.[0]?.total_count ?? 0;
 
@@ -114,8 +84,7 @@ export default function AdminLeadsPage() {
       {rows && rows.length === 0 ? <p className="text-sm text-muted">No leads match these filters.</p> : null}
       <div className="grid gap-3">
         {(rows ?? []).map((row) => {
-          const projection = details[row.lead_id];
-          const counts = mergeGlance(glanceFromRow(row as unknown as Record<string, unknown>).counts, projection?.glance ?? null);
+          const counts = glanceFromRow(row as unknown as Record<string, unknown>).counts;
           return (
             <article key={row.lead_id} className="card p-4">
               <Link className="font-semibold underline-offset-2 hover:underline" href={`/admin/leads/${row.lead_id}`}>
@@ -126,7 +95,7 @@ export default function AdminLeadsPage() {
               </p>
               {row.headline ? <p className="mt-1 text-sm">{row.headline}</p> : null}
               <div className="mt-3">
-                <GlanceIcons counts={counts} profiles={projection?.profiles ?? []} />
+                <GlanceIcons counts={counts} profiles={[]} />
               </div>
               <p className="mt-2 text-xs text-muted">
                 {formatWhen(row.state_changed_at)}

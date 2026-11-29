@@ -2,22 +2,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { canPublish, canSignoff } from "@/lib/admin/access";
-import { adminGetLead, adminPublishLead, adminReviewQueue, adminSignoffLead } from "@/lib/admin/api";
-import {
-  cardContract,
-  emptyGlance,
-  glanceFromRow,
-  mergeGlance,
-  projectAdminLead,
-  type BdmProjection,
-  type GlanceCounts,
-} from "@/lib/admin/bdm-lead";
+import { adminPublishLead, adminReviewQueue, adminSignoffLead } from "@/lib/admin/api";
+import { cardContract, glanceFromRow } from "@/lib/admin/bdm-lead";
 import { signoffNoteError, signoffResultLabel, type SignoffDecision } from "@/lib/admin/signoff";
 import { useAdmin } from "@/components/admin/context";
 import { GlanceIcons } from "@/components/admin/glance-icons";
+import { BdmPreview } from "@/components/admin/bdm-preview";
 import { LeadActions } from "@/components/admin/lead-actions";
 import { useActionConfirm } from "@/components/admin/confirm";
-import { LeadBrief } from "@/components/lead-workspace";
 import { Button, Field, Notice } from "@/components/ui";
 import { asText } from "@/lib/sales/present";
 
@@ -29,7 +21,6 @@ export function ReviewBoard() {
   const publish = canPublish(whoami.can);
   const { ask, dialog } = useActionConfirm();
   const [rows, setRows] = useState<Record<string, unknown>[] | null>(null);
-  const [details, setDetails] = useState<Record<string, BdmProjection | null>>({});
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [actionsId, setActionsId] = useState<string | null>(null);
@@ -54,35 +45,6 @@ export function ReviewBoard() {
       cancelled = true;
     };
   }, [supabase, tick]);
-
-  useEffect(() => {
-    if (!rows?.length) return;
-    let cancelled = false;
-    const ids = rows.map((row) => String(row.lead_id ?? "")).filter(Boolean);
-    void (async () => {
-      for (let index = 0; index < ids.length; index += 4) {
-        const slice = ids.slice(index, index + 4);
-        const pairs = await Promise.all(
-          slice.map(async (id) => {
-            try {
-              return [id, projectAdminLead(await adminGetLead(supabase, id))] as const;
-            } catch {
-              return [id, null] as const;
-            }
-          }),
-        );
-        if (cancelled) return;
-        setDetails((current) => {
-          const next = { ...current };
-          for (const [id, projection] of pairs) next[id] = projection;
-          return next;
-        });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [rows, supabase]);
 
   useEffect(() => {
     if (!openId) return;
@@ -167,7 +129,6 @@ export function ReviewBoard() {
   }
 
   const openRow = rows?.find((row) => String(row.lead_id) === openId) ?? null;
-  const openProjection = openId && Object.prototype.hasOwnProperty.call(details, openId) ? details[openId] : undefined;
 
   return (
     <div className="grid gap-4">
@@ -213,9 +174,8 @@ export function ReviewBoard() {
       <div className="grid gap-3">
         {(rows ?? []).map((row) => {
           const leadId = String(row.lead_id ?? "");
-          const projection = details[leadId] ?? null;
-          const counts = mergeGlance(glanceFromRow(row).counts, projection?.glance ?? null);
-          const contract = cardContract(row, projection);
+          const counts = glanceFromRow(row).counts;
+          const contract = cardContract(row, null);
           return (
             <article
               key={leadId}
@@ -251,15 +211,8 @@ export function ReviewBoard() {
                     <Fact label="Location" value={contract.location} />
                     <Fact label="Matched" value={matched(row)} />
                   </dl>
-                  {projection?.topContact ? (
-                    <p className="mt-2 text-sm">
-                      <span className="text-muted">Top contact · </span>
-                      {projection.topContact.name}
-                      {projection.topContact.title ? ` · ${projection.topContact.title}` : ""}
-                    </p>
-                  ) : null}
                   <div className="mt-3">
-                    <GlanceIcons counts={counts} profiles={projection?.profiles ?? []} />
+                    <GlanceIcons counts={counts} profiles={[]} />
                   </div>
                   <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {signoff ? (
@@ -289,8 +242,9 @@ export function ReviewBoard() {
       </div>
       {openId && openRow ? (
         <BdmSheet
+          leadId={openId}
+          clientId={asText(openRow.client_id)}
           title={asText(openRow.company_name) ?? "Lead"}
-          projection={openProjection}
           index={openIndex}
           total={ids.length}
           busy={busy}
@@ -337,8 +291,9 @@ export function ReviewBoard() {
 }
 
 function BdmSheet({
+  leadId,
+  clientId,
   title,
-  projection,
   index,
   total,
   busy,
@@ -352,8 +307,9 @@ function BdmSheet({
   onReject,
   onPublish,
 }: {
+  leadId: string;
+  clientId: string | null;
   title: string;
-  projection: BdmProjection | null | undefined;
   index: number;
   total: number;
   busy: boolean;
@@ -367,7 +323,6 @@ function BdmSheet({
   onReject: () => void;
   onPublish: () => void;
 }) {
-  const counts: GlanceCounts = projection?.glance ?? emptyGlance();
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-paper">
       <header className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
@@ -380,14 +335,7 @@ function BdmSheet({
         <Button variant="secondary" disabled={index < 0 || index >= total - 1} onClick={onNext}>Next</Button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-40">
-        <GlanceIcons counts={counts} profiles={projection?.profiles ?? []} />
-        {projection === undefined ? <p className="mt-4 text-muted">Loading the lead…</p> : null}
-        {projection === null ? <p className="mt-4 text-danger">The full lead could not be loaded.</p> : null}
-        {projection ? (
-          <div className="mt-4">
-            <LeadBrief lead={projection.lead} showStaffNotes warnings={projection.warnings} />
-          </div>
-        ) : null}
+        <BdmPreview leadId={leadId} clientId={clientId} />
       </div>
       <footer className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-card px-4 py-3">
         <div className="mx-auto grid max-w-3xl grid-cols-2 gap-2">

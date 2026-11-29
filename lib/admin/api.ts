@@ -194,6 +194,14 @@ export function adminGetLead(supabase: SupabaseClient, leadId: string) {
   return call<Record<string, unknown>>(supabase, "admin_get_lead", { p_lead_id: leadId });
 }
 
+export function adminPreviewLeadAs(supabase: SupabaseClient, leadId: string, userId?: string | null) {
+  return call<Record<string, unknown>>(
+    supabase,
+    "admin_preview_lead_as",
+    defined({ p_lead_id: leadId, p_user_id: userId || undefined }),
+  );
+}
+
 export function adminReviewQueue(supabase: SupabaseClient, clientId?: string | null) {
   return call<Record<string, unknown>[]>(
     supabase,

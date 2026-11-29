@@ -28,10 +28,11 @@ export function postAuthDestination(input: {
   onboardingSkipped: boolean;
   actAsActive: boolean;
 }): SeatDestination {
+  if (input.actAsActive) {
+    if (input.onboardingRequired && !input.onboardingSkipped) return "/onboarding";
+    return "/leads";
+  }
   if (isNotAClientUser(input.profileError)) return "/admin";
-  // actAsActive is recorded by callers. A successful profile is the target's
-  // when a session is on, and that profile follows the client onboarding rules.
-  void input.actAsActive;
   if (input.onboardingRequired && !input.onboardingSkipped) return "/onboarding";
   return "/leads";
 }
@@ -49,4 +50,45 @@ export function staffMayOpen(pathname: string, staffWithoutClient: boolean): boo
 export function adminAccess(input: { isStaff: boolean; pathname: string }): AdminAccess {
   if (!isAdminConsolePath(input.pathname)) return "allow";
   return input.isStaff ? "allow" : "forbidden";
+}
+
+/** The client seat links. No admin page and no internal spend. */
+export const CLIENT_NAV = [
+  { href: "/leads", label: "Leads" },
+  { href: "/queue", label: "LinkedIn queue" },
+  { href: "/profile", label: "Profile" },
+  { href: "/preferences", label: "Preferences" },
+] as const;
+
+export type AppShell = "admin" | "client";
+
+/** An act-as session always uses the client seat, even on an /admin URL. */
+export function shellFor(input: { actAsActive: boolean; pathname: string; isStaff: boolean }): AppShell {
+  if (input.actAsActive) return "client";
+  if (input.isStaff && isAdminConsolePath(input.pathname)) return "admin";
+  return "client";
+}
+
+/** While acting as a client user, any admin URL goes to their leads. */
+export function clientHomeDuringActAs(pathname: string, actAsActive: boolean): "/leads" | null {
+  if (actAsActive && isAdminConsolePath(pathname)) return "/leads";
+  return null;
+}
+
+export function seatHeaderLine(role: string | null | undefined, client: string | null | undefined): string {
+  const clientName = client?.trim() || "";
+  const raw = role?.trim() || "";
+  if (!raw && !clientName) return "Sales seat";
+  const label = raw.toLowerCase() === "qa" ? "QA" : raw ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase() : "";
+  return [label, clientName].filter(Boolean).join(" · ");
+}
+
+const INTERNAL_SPEND = /spend|credit|fullenrich|provider cost|cost to date|cost_to_date/i;
+
+export function isInternalSpendLabel(label: string): boolean {
+  return INTERNAL_SPEND.test(label);
+}
+
+export function clientCopyOmitsSpend(labels: readonly string[]): boolean {
+  return labels.every((label) => !isInternalSpendLabel(label));
 }

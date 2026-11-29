@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { readActAsCookie, skipOnboarding } from "@/lib/act-as";
+import { PROFILE_BANNER, clearProfilePrompt, profilePromptHeld } from "@/lib/sales/profile-gate";
 import { createSalesClient } from "@/lib/sales/rpc";
 import { isNotAClientUser } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
@@ -27,7 +28,7 @@ export default function OnboardingPage() {
       .getMyProfile()
       .then((next) => {
         if (cancelled) return;
-        if (!next.onboarding_required) {
+        if (!next.onboarding_required && !profilePromptHeld()) {
           router.replace("/leads");
           return;
         }
@@ -37,7 +38,7 @@ export default function OnboardingPage() {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not load your profile.";
         if (isNotAClientUser(message)) {
-          router.replace("/admin");
+          router.replace(readActAsCookie() ? "/leads" : "/admin");
           return;
         }
         setError(message);
@@ -51,7 +52,7 @@ export default function OnboardingPage() {
     <main className="mx-auto max-w-2xl px-6 py-12">
       <p className="font-serif text-3xl">ScoutDesk</p>
       <h1 className="mt-3 font-serif text-4xl">Your profile</h1>
-      <p className="mt-2 text-muted">So drafts can sound like you.</p>
+      <p className="mt-2 text-muted">{PROFILE_BANNER}</p>
       {!profile && error ? <p className="mt-4 text-sm text-danger">{error}</p> : null}
       {!profile && !error ? <p className="mt-6 text-muted">Loading your profile…</p> : null}
       {profile ? (
@@ -80,6 +81,7 @@ export default function OnboardingPage() {
                   setError(result.errors?.join(" ") || result.error || "The profile was not saved.");
                   return;
                 }
+                clearProfilePrompt();
                 router.replace("/leads");
               } catch (err) {
                 setError(err instanceof Error ? err.message : "The profile was not saved.");

@@ -497,11 +497,13 @@ function ContactCard({
           <dt className="text-muted">LinkedIn</dt>
           <dd>
             {profileUrl ? (
-              <a className="text-copper underline-offset-2 hover:underline" href={profileUrl} target="_blank" rel="noreferrer">
-                {showStaffNotes ? "LinkedIn profile" : "Open profile"}
+              <a className="btn btn-secondary" href={profileUrl} target="_blank" rel="noreferrer">
+                Open profile
               </a>
             ) : (
-              "No profile link"
+              <button type="button" className="btn btn-secondary text-muted" disabled>
+                No LinkedIn link
+              </button>
             )}
           </dd>
         </div>

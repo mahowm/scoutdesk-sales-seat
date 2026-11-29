@@ -20,19 +20,7 @@ export const ADMIN_LEAD_GAPS = [
   "contact.email_withheld_reason",
 ] as const;
 
-/**
- * Counts the review queue and leads list do not document.
- * `contacts` is used for decision-makers when it is a number.
- * `emails` and `callable_phones` are not used: they are not documented as
- * verified-only or as mobiles excluding the office switchboard.
- */
-export const GLANCE_SUMMARY_GAPS = [
-  "linkedin_profiles",
-  "verified_emails",
-  "callable_mobiles",
-  "office_switchboard",
-  "withheld_phones",
-] as const;
+/** `emails` and `callable_phones` are not the BDM counts. The 0054 fields are. */
 
 export type GlanceKey =
   | "decisionMakers"
@@ -119,35 +107,31 @@ export function emptyGlance(): GlanceCounts {
 export function glanceFromRow(row: Record<string, unknown>): { counts: GlanceCounts; filled: GlanceKey[] } {
   const counts = emptyGlance();
   const filled: GlanceKey[] = [];
-  const people = firstNumber(row, ["decision_makers", "contacts"]);
+  const people = firstNumber(row, ["contacts"]);
   if (people != null) {
     counts.decisionMakers = people;
     filled.push("decisionMakers");
   }
-  const linkedin = firstNumber(row, ["linkedin_profiles", "linkedin_count", "profiles_found"]);
+  const linkedin = firstNumber(row, ["linkedin_profiles"]);
   if (linkedin != null) {
     counts.linkedin = linkedin;
     filled.push("linkedin");
   }
-  const emails = firstNumber(row, ["verified_emails", "emails_verified"]);
+  const emails = firstNumber(row, ["verified_emails"]);
   if (emails != null) {
     counts.verifiedEmails = emails;
     filled.push("verifiedEmails");
   }
-  const mobiles = firstNumber(row, ["callable_mobiles", "mobile_phones", "callable_mobile_phones"]);
+  const mobiles = firstNumber(row, ["callable_mobiles"]);
   if (mobiles != null) {
     counts.callableMobiles = mobiles;
     filled.push("callableMobiles");
   }
-  const boards = firstNumber(row, ["switchboards", "office_switchboards", "switchboard_count"]);
-  if (boards != null) {
-    counts.switchboards = boards;
-    filled.push("switchboards");
-  } else if (typeof row.has_switchboard === "boolean" || typeof row.office_switchboard === "boolean") {
-    counts.switchboards = row.has_switchboard === true || row.office_switchboard === true ? 1 : 0;
+  if (typeof row.office_switchboard === "boolean") {
+    counts.switchboards = row.office_switchboard ? 1 : 0;
     filled.push("switchboards");
   }
-  const withheld = firstNumber(row, ["withheld_phones", "phones_withheld"]);
+  const withheld = firstNumber(row, ["withheld_phones"]);
   if (withheld != null) {
     counts.withheldPhones = withheld;
     filled.push("withheldPhones");
@@ -479,6 +463,32 @@ export function projectAdminLead(payload: Record<string, unknown>): BdmProjectio
     topContact: top ? { name: personName(top.name), title: text(top.job_title) } : null,
     warnings,
   };
+}
+
+export type LeadPreview = {
+  source?: string | null;
+  viewer?: {
+    user_id?: string | null;
+    email?: string | null;
+    role?: string | null;
+    all_branches?: boolean | null;
+    branch_id?: string | null;
+    branch_name?: string | null;
+    defaulted?: boolean | null;
+  } | null;
+  visible_to_viewer?: boolean | null;
+  headline_missing?: boolean | null;
+  note?: string | null;
+};
+
+/** The client_view or admin_preview_lead_as payload. An error object is not mapped. */
+export function readClientView(value: unknown): { lead: LeadDetail; preview: LeadPreview } | { error: string } | null {
+  const row = record(value);
+  if (!row) return null;
+  const preview = record(row.preview);
+  const failed = typeof row.error === "string" && !preview && !row.contacts && !row.company_name && !row.company_card;
+  if (failed) return { error: row.error as string };
+  return { lead: row as unknown as LeadDetail, preview: (preview as LeadPreview | null) ?? {} };
 }
 
 export function cardContract(row: Record<string, unknown>, projection: BdmProjection | null): ContractFacts {

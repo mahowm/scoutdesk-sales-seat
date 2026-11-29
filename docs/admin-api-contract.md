@@ -1,8 +1,9 @@
-# Staff admin API contract (migration 0053)
+# Staff admin API contract (migrations 0053 + 0054)
 
 **Status:** live on `acfiaikhcinohretgtks` (opshand-leads) and staging `cwjfwoepwuqyusumwfqn`, 29 Nov 2026 about 22:00 UK.
 Smoke test `supabase/tests/smoke_test_0053_admin_api.sql` passed **33/33 on both**. It rolls back, so it leaves no rows behind.
 Migration: `supabase/migrations/0053_staff_admin_api.sql`.
+**0054** (`0054_admin_client_view_counts.sql`) is live and on staging from about 22:55 UK on 29 Nov. It adds `admin_preview_lead_as`, `admin_get_lead.client_view` and `contact_counts`, plus the contact counts on the queue and list. Smoke test `smoke_test_0054_admin_client_view.sql` passed 16/16 on both. The phase-0 (210) and 0050 (23) suites give identical results on staging before and after.
 
 ## Rules for every function
 - They all live in the `sales` schema, the one the portal already calls (`lib/sales/rpc.ts`). Call them with
@@ -125,10 +126,12 @@ Args:
 - `p_review_only` limits the list to ready_to_publish and on_hold.
 - `p_limit` can be at most 500.
 
-Rows are sorted newest state change first. Each row has: `lead_id, client_id, client_name, company_id, company_name, companies_house_number, lead_type, state, state_changed_at, created_at, source_codes[], nearest_branch, headline, draft_version, qa_verdict, qa_confidence, signoff_decision, published_lead_id, contacts, emails, callable_phones, cost_to_date_gbp, rework_count, hold_reason, total_count`. `total_count` is the total before paging, for the pager.
+Rows are sorted newest state change first. Each row has: `lead_id, client_id, client_name, company_id, company_name, companies_house_number, lead_type, state, state_changed_at, created_at, source_codes[], nearest_branch, headline, draft_version, qa_verdict, qa_confidence, signoff_decision, published_lead_id, contacts, emails, callable_phones, cost_to_date_gbp, rework_count, hold_reason, linkedin_profiles, verified_emails, callable_mobiles, office_switchboard, withheld_phones, total_count`. The contact counts are defined in [Contact counts](#contact-counts-0054). `total_count` is the total before paging, for the pager.
 
 ### `admin_get_lead({ p_lead_id })` → jsonb
-Returns everything about one lead: `{ lead (row incl. attributes.research / contacts_summary / nearest_branch / signoff), client, company, pathway, signals[{source, payload, procurement_award}], contacts[{person_id,name,job_title,persona,rank,linkedin_url, contact_points[{kind,value,value_withheld,callable,is_switchboard,verification_status,tps_ctps_status,tps_checked_at,tps_expires_at,opted_out_at}]}], drafts[all versions, newest first, with layer_a_warnings], qa_reviews[], signoffs[], state_history[] (the timeline), work_items[], provider_jobs[] (no request bodies), costs{total_gbp,budget_cap_gbp,by_provider}, published[], feedback[], allocation, company_reviews[], evidence[], audit[last 100] }`.
+Returns everything about one lead: `{ lead (row incl. attributes.research / contacts_summary / nearest_branch / signoff), client, company, pathway, signals[{source, payload, procurement_award}], contacts[{person_id,name,job_title,persona,rank,linkedin_url, contact_points[{kind,value,value_withheld,callable,is_switchboard,verification_status,tps_ctps_status,tps_checked_at,tps_expires_at,opted_out_at}]}], drafts[all versions, newest first, with layer_a_warnings], qa_reviews[], signoffs[], state_history[] (the timeline), work_items[], provider_jobs[] (no request bodies), costs{total_gbp,budget_cap_gbp,by_provider}, published[], feedback[], allocation, company_reviews[], evidence[], audit[last 100], client_view, contact_counts }`.
+- `client_view` (0054) is exactly what `admin_preview_lead_as(p_lead_id)` returns for the default viewer; see below. If it can't be built it holds `{ error, sqlstate }`, and the rest of the response still comes back.
+- `contact_counts` is the same object as the counts in the list and queue rows.
 - A phone that isn't cleared to call comes back masked (`value_withheld: true`).
 - Switchboards have `is_switchboard: true`. Label them "Office switchboard".
 
@@ -136,7 +139,7 @@ Returns everything about one lead: `{ lead (row incl. attributes.research / cont
 ### `admin_review_queue({ p_client_id? })` → rows
 Lists every `ready_to_publish` and `on_hold` lead, oldest first, with on_hold leads last.
 `queue` is `awaiting_signoff`, `approved_awaiting_publish` or `on_hold`.
-Each row also has: `lead_id, client_id, client_name, company_name, state, headline, qa_verdict, qa_confidence, draft_version, layer_a_warnings[], signoff_decision, signed_off_by, signed_off_at, hold_reason, contacts, callable_phones, emails, cost_to_date_gbp, nearest_branch, ready_since`.
+Each row also has: `lead_id, client_id, client_name, company_name, state, headline, qa_verdict, qa_confidence, draft_version, layer_a_warnings[], signoff_decision, signed_off_by, signed_off_at, hold_reason, contacts, callable_phones, emails, cost_to_date_gbp, nearest_branch, ready_since, linkedin_profiles, verified_emails, callable_mobiles, office_switchboard, withheld_phones`. The counts are defined in [Contact counts](#contact-counts-0054).
 
 ### `admin_signoff_lead({ p_lead_id, p_decision, p_note?, p_rework_stage? = 'draft_card' })` → jsonb
 This wraps `core.signoff_lead`. `p_decision` is one of three values:
@@ -162,6 +165,41 @@ Lists Companies House match reviews, the SD-6 screen: `[{ review_id, company_id,
 
 ### `admin_resolve_company_review({ p_review_id, p_decision, p_ch_number?, p_note? })` → jsonb
 `p_decision` is `match` (needs `p_ch_number`), `not_found` or `not_a_company`. It wraps `core.resolve_company_review`, and `resolved_by` is the signed-in staff member.
+
+### `admin_preview_lead_as({ p_lead_id, p_user_id? })` → jsonb (0054)
+This returns **the `sales.get_lead` payload a client user would see**, for any lead, published or not. It has the same keys and values: `company_card, headline, why_now, talking_points, suggested_message, public_source_urls, email_permitted` (the PECR hide by company type), `pack, allocation, locked, contacts[]` (with `email_withheld_reason`, `phone_status`, `phones_on_file`, and assets filled with that user's sender details), `sender{display_name, job_title, onboarding_required, filled[], unfilled_placeholders[]}` and `my_redraft`. It adds one key, `preview`:
+```jsonc
+"preview": { "source": "published" | "would_publish",
+             "viewer": { "user_id", "email", "role", "all_branches", "branch_id", "branch_name", "defaulted" },
+             "visible_to_viewer": true,      // core.user_can_see_as: would this user see it in their own desk?
+             "headline_missing": false,      // true = publish would refuse ("headline required")
+             "note": "…" }
+```
+- **Published lead:** it uses the current stored `published_leads` row, so the output is identical to `sales.get_lead` for that user, apart from `computed_at` and `preview`.
+- **Unpublished lead:** it builds the row `core.publish_lead` would insert right now, using the same function publish uses (`core.build_published_row`). Fields that only exist once a lead is published come back null or with their pre-publish value: `published_lead_id`, `version`, `is_current`, `current_version`, `published_at`, `lead_state`, `state_changed_at`. `pack.signoff` reflects the sign-off as it stands, so preview after approving to see the final pack.
+- **Viewer:**
+  - Pass `p_user_id` to preview as a specific user. It must be a client user of the lead's client, otherwise you get `22023`.
+  - Without it, the default viewer is a client user who can see the lead's branch. The order of preference is: that branch's BDM, then whole-client (`all_branches`) members, then approvers and admins. If none of those can see it, the client's first user is used. Leads have no per-BDM assignment yet, so there is no "allocated BDM" to choose; for Dawsongroup today the default is Andy.
+- **It writes nothing.** No publish, no state change, no act-as session, no audit row. Any active staff role can call it.
+```ts
+const { data } = await supabase.schema('sales').rpc('admin_preview_lead_as', { p_lead_id: leadId }); // as the default BDM
+```
+
+### Contact counts (0054)
+These are counted over the lead's `core.lead_contacts`, then their people, then their `contact_points`. The same numbers appear in `admin_list_leads`, `admin_review_queue` and `admin_get_lead.contact_counts`.
+
+| field | exact meaning |
+|---|---|
+| `contacts` | People attached to the lead. |
+| `emails` | Email contact points that are not opted out, **any verification status**, so unverified addresses count too. It is not what the BDM sees. |
+| `verified_emails` | Email contact points that are not opted out with `verification_status` `provider_verified` or `published`. These are the only emails a BDM can ever be shown. They are still hidden when `email_permitted` is not true (sole trader, partnership or unknown company type) or when the address or domain is suppressed. |
+| `callable_phones` | Phone contact points that pass `core.is_phone_callable`: TPS/CTPS status `clear`, a screen that hasn't expired (28 days), and not opted out. **This includes office switchboards and landlines.** |
+| `callable_mobiles` | Callable phones that are mobiles (`+447…`, or provider-labelled `found_mobile`), **switchboards excluded**. |
+| `office_switchboard` | true when a company switchboard (`found_switchboard`) is on file and not opted out, whatever its TPS state. It is stored on the top-ranked contact. |
+| `withheld_phones` | Phone contact points that are not opted out and **not** callable: TPS/CTPS-listed, not yet screened, an error, or an expired screen. They are never shown to a BDM. |
+| `linkedin_profiles` | People with a LinkedIn URL who are not opted out. |
+
+The BDM view shows **at most one email and one phone per person**: the best verified email, and the most recently screened callable phone, which can be a switchboard. So the counts can be higher than what one contact card shows.
 
 ## 7. `admin_pipeline_stages()` → jsonb
 ```jsonc
@@ -235,7 +273,7 @@ Each row has: `id, at, actor_type, actor_id, actor_label, action, entity_type, e
 | Menu item | Page | Functions |
 |---|---|---|
 | **Overview** | KPI tiles, review counts, spend today and this month, provider health, failures, switches | `admin_dashboard`, `admin_whoami` |
-| **Review queue** | A table of awaiting sign-off, approved awaiting publish and on hold. A detail drawer with Approve, Send back, Reject and Publish | `admin_review_queue`, `admin_get_lead`, `admin_signoff_lead`, `admin_publish_lead` |
+| **Review queue** | A table of awaiting sign-off, approved awaiting publish and on hold, with contact-count chips. A detail drawer with an "As the BDM sees it" tab and Approve, Send back, Reject and Publish | `admin_review_queue`, `admin_get_lead` (`client_view`), `admin_preview_lead_as`, `admin_signoff_lead`, `admin_publish_lead` |
 | **Leads** | All leads, with filters for stage, client, source, date and search, plus paging. The detail page shows research, contacts with TPS flags, drafts, QA, the timeline, costs and actions | `admin_list_leads`, `admin_get_lead`, `admin_lead_action` |
 | **Company checks** | Companies House match reviews | `admin_company_reviews`, `admin_resolve_company_review` |
 | **Pipeline** | Lead states with counts, and pathway stages with queue depth and dispatch | `admin_pipeline_stages` |
@@ -254,4 +292,4 @@ Each row has: `id, at, actor_type, actor_id, actor_label, action, entity_type, e
 - **Pipeline stages are read-only.** Stage definitions can't be edited from the console on purpose.
 - **No invite emails.** `admin_preregister_user` only grants access. Compass sends invites himself.
 - **`admin_lead_action('requeue_phones')` costs money.** It spends FullEnrich credits within the caps.
-- **Publishing makes leads visible to the client's BDMs straight away.** None have been published on live yet; 25 are awaiting sign-off.
+- **Publishing makes leads visible to the client's BDMs straight away.** As of 22:55 UK on 29 Nov, 2 leads are published on live (Munnings Construction at 22:22 and Horticon at 22:40) and 23 are ready.
