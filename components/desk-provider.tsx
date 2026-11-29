@@ -40,8 +40,7 @@ const NAV = [
   { href: "/queue", label: "LinkedIn queue" },
   { href: "/profile", label: "Profile" },
   { href: "/preferences", label: "Preferences" },
-  { href: "/admin/act-as", label: "Act as" },
-  { href: "/admin/act-as/history", label: "Act-as history" },
+  { href: "/act-as/history", label: "Act-as history" },
 ];
 
 function ConfigMissing() {
@@ -113,7 +112,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
           setStaffWithoutClient(true);
           setShowHistory(false);
           setError(null);
-          if (!staffMayOpen(pathname, true)) router.replace("/admin/act-as");
+          if (!staffMayOpen(pathname, true)) router.replace("/admin");
           return;
         }
         if (err instanceof SalesError && /aal2|mfa/i.test(message)) {
@@ -159,7 +158,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   }, [sales, staffWithoutClient, profile]);
 
   useEffect(() => {
-    if (historyChecked && !showHistory && profile && pathname.startsWith("/admin/act-as/history")) {
+    if (historyChecked && !showHistory && profile && pathname.startsWith("/act-as/history")) {
       router.replace("/leads");
     }
   }, [historyChecked, showHistory, profile, pathname, router]);
@@ -207,7 +206,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     return <LoadingScreen label="Opening the seat…" />;
   }
   if (staffWithoutClient && !staffMayOpen(pathname, true)) {
-    return <LoadingScreen label="Opening act-as…" />;
+    return <LoadingScreen label="Opening the admin console…" />;
   }
   if (!profile && !staffWithoutClient) {
     return error ? (
@@ -230,11 +229,14 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const actingName = profile?.profile?.display_name || profile?.email || "this user";
   const readOnly = profile?.acting_as?.mode === "read_only";
   const showBanner = Boolean(profile?.acting_as || (actAsSession && profile));
-  const nav = NAV.filter((item) => {
-    if (staffWithoutClient) return item.href === "/admin/act-as";
-    if (item.href === "/admin/act-as/history") return showHistory;
-    return true;
-  });
+  const nav = [
+    ...(profile?.acting_as ? [{ href: "/admin", label: "Admin console" }] : []),
+    ...NAV.filter((item) => {
+      if (staffWithoutClient) return false;
+      if (item.href === "/act-as/history") return showHistory;
+      return true;
+    }),
+  ];
 
   const value: DeskContextValue = {
     profile,
@@ -262,7 +264,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
           </div>
           <nav className="flex gap-1 overflow-x-auto px-2 pb-3 md:block md:px-2">
             {nav.map((item) => {
-              const active = pathname === item.href || (item.href !== "/admin/act-as" && pathname.startsWith(item.href));
+              const active = pathname === item.href || (item.href !== "/admin" && pathname.startsWith(item.href));
               return (
                 <Link
                   key={item.href}

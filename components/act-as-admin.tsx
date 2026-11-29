@@ -1,19 +1,26 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { listActAsUsers, type ActAsUserOption } from "@/lib/admin/api";
 import { writeActAsCookie } from "@/lib/act-as";
 import { formatWhen } from "@/lib/format";
 import { isActAsHistoryRefused } from "@/lib/sales/routing";
+import { createSalesClient } from "@/lib/sales/rpc";
 import type { ActAsAuditRow, ActAsSessionRow } from "@/lib/sales/types";
+import { createClient } from "@/lib/supabase/client";
 import { useDesk } from "@/components/desk-provider";
 import { Button, Field, Notice } from "@/components/ui";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function ActAsStart() {
-  const { sales } = useDesk();
+  const supabase = useMemo(() => createClient(), []);
+  const sales = useMemo(() => (supabase ? createSalesClient(supabase, null) : null), [supabase]);
   const [target, setTarget] = useState("");
+  const [search, setSearch] = useState("");
+  const [matches, setMatches] = useState<ActAsUserOption[]>([]);
+  const [pickerComingSoon, setPickerComingSoon] = useState(true);
   const [reason, setReason] = useState("");
   const [mode, setMode] = useState<"full" | "read_only">("full");
   const [clientId, setClientId] = useState("");
@@ -21,9 +28,25 @@ export function ActAsStart() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    let cancelled = false;
+    void listActAsUsers(search).then((result) => {
+      if (cancelled) return;
+      setMatches(result.rows);
+      setPickerComingSoon(result.comingSoon);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [search]);
+
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setError(null);
+    if (!sales) {
+      setError("Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, then rebuild.");
+      return;
+    }
     if (!UUID.test(target.trim())) {
       setError("The target needs to be the user's id.");
       return;
@@ -61,14 +84,49 @@ export function ActAsStart() {
   return (
     <div className="grid max-w-xl gap-4">
       <header>
-        <h1 className="font-serif text-4xl">Act as</h1>
+        <h1 className="font-serif text-4xl">Act as user</h1>
         <p className="mt-2 text-muted">
           Staff admins can open the seat as a client user. A reason is required. The banner stays up until you end the session, and every sales call carries that session.
         </p>
       </header>
       <form onSubmit={(event) => void submit(event)} className="card grid gap-3 p-4">
         {error ? <Notice tone="danger">{error}</Notice> : null}
-        <Field label="Target user id">
+        <Field label="Find a user" hint="Search by name, email, client, or branch.">
+          <input
+            className="input"
+            role="combobox"
+            aria-expanded={matches.length > 0}
+            aria-controls="act-as-user-list"
+            aria-autocomplete="list"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </Field>
+        {pickerComingSoon ? (
+          <p className="text-sm text-muted">User search is not connected yet. Enter the user id below until the directory is available.</p>
+        ) : (
+          <ul id="act-as-user-list" role="listbox" aria-label="Matching users" className="grid gap-1">
+            {matches.length === 0 ? <li className="text-sm text-muted">No matching users.</li> : null}
+            {matches.map((user) => (
+              <li key={user.userId}>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={target === user.userId}
+                  className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-paper"
+                  onClick={() => setTarget(user.userId)}
+                >
+                  <span className="font-semibold">{user.name}</span>
+                  <span className="block text-muted">
+                    {user.email} · {user.clientName}
+                    {user.branchName ? ` · ${user.branchName}` : ""}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <Field label="User id" hint="Fallback until search is connected. Paste the user's id.">
           <input className="input" value={target} onChange={(event) => setTarget(event.target.value)} required />
         </Field>
         <Field label="Reason" hint="Required. This is stored on the session.">
@@ -149,7 +207,7 @@ export function ActAsHistory() {
               {rows.map((row) => (
                 <tr key={row.session_id} className="border-b border-line last:border-0">
                   <td className="px-3 py-3">
-                    <Link className="font-semibold underline-offset-2 hover:underline" href={`/admin/act-as/history/${row.session_id}`}>
+                    <Link className="font-semibold underline-offset-2 hover:underline" href={`/act-as/history/${row.session_id}`}>
                       {formatWhen(row.started_at)}
                     </Link>
                     <p className="text-xs text-muted">{row.reason}</p>
@@ -204,7 +262,7 @@ export function ActAsAudit({ sessionId }: { sessionId: string }) {
   return (
     <div className="grid gap-4">
       <header>
-        <Link href="/admin/act-as/history" className="text-sm text-muted hover:text-ink">
+        <Link href="/act-as/history" className="text-sm text-muted hover:text-ink">
           Back to history
         </Link>
         <h1 className="mt-2 font-serif text-4xl">Session audit</h1>

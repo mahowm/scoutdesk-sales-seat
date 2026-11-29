@@ -37,7 +37,7 @@ export default function OnboardingPage() {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not load your profile.";
         if (isNotAClientUser(message)) {
-          router.replace("/admin/act-as");
+          router.replace("/admin");
           return;
         }
         setError(message);

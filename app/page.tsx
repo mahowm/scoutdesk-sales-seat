@@ -19,7 +19,8 @@ export default function HomePage() {
       return;
     }
     const actAsActive = Boolean(readActAsCookie());
-    const sales = createSalesClient(supabase, readActAsCookie());
+    // Role is the signed-in user. An act-as cookie must not make staff look like a client.
+    const sales = createSalesClient(supabase, null);
     let cancelled = false;
     void sales
       .getMyProfile()
@@ -38,7 +39,14 @@ export default function HomePage() {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not open the seat.";
         if (isNotAClientUser(message)) {
-          router.replace("/admin/act-as");
+          router.replace(
+            postAuthDestination({
+              profileError: message,
+              onboardingRequired: false,
+              onboardingSkipped: false,
+              actAsActive: false,
+            }),
+          );
           return;
         }
         if (/aal2|mfa/i.test(message)) {

@@ -2,6 +2,6 @@
 
 import { ActAsStart } from "@/components/act-as-admin";
 
-export default function ActAsPage() {
+export default function AdminActAsPage() {
   return <ActAsStart />;
 }

@@ -1,4 +1,6 @@
-export type SeatDestination = "/admin/act-as" | "/onboarding" | "/leads";
+export type SeatDestination = "/admin" | "/onboarding" | "/leads";
+
+export type AdminAccess = "allow" | "forbidden";
 
 /** Opshand staff have no core.client_users row, so sales.caller_clients raises this. */
 export function isNotAClientUser(message: string | null | undefined): boolean {
@@ -11,10 +13,14 @@ export function isActAsHistoryRefused(message: string | null | undefined): boole
   return isNotAClientUser(text) || /client admins only/i.test(text);
 }
 
+export function isAdminConsolePath(pathname: string): boolean {
+  return pathname === "/admin" || pathname.startsWith("/admin/");
+}
+
 /**
- * Where to send someone who has just reached AAL2, or who opened a data page.
- * Staff with no act-as session stay on the act-as form. A live session uses
- * the target's normal pages.
+ * Where to send someone who has just reached AAL2.
+ * The profile check is the signed-in user, not an act-as target.
+ * Staff land on the admin console. Clients keep onboarding or leads.
  */
 export function postAuthDestination(input: {
   profileError: string | null;
@@ -22,13 +28,25 @@ export function postAuthDestination(input: {
   onboardingSkipped: boolean;
   actAsActive: boolean;
 }): SeatDestination {
-  if (!input.actAsActive && isNotAClientUser(input.profileError)) return "/admin/act-as";
+  if (isNotAClientUser(input.profileError)) return "/admin";
+  // actAsActive is recorded by callers. A successful profile is the target's
+  // when a session is on, and that profile follows the client onboarding rules.
+  void input.actAsActive;
   if (input.onboardingRequired && !input.onboardingSkipped) return "/onboarding";
   return "/leads";
 }
 
-/** Staff with no client row and no act-as session may only open the act-as form. */
+/**
+ * Staff with no act-as session use the admin console, not the client seat.
+ * Once a session is active, staffWithoutClient is false and the client pages open.
+ */
 export function staffMayOpen(pathname: string, staffWithoutClient: boolean): boolean {
   if (!staffWithoutClient) return true;
-  return pathname === "/admin/act-as";
+  return isAdminConsolePath(pathname);
+}
+
+/** Non-staff are forbidden from the whole admin console, including act-as. */
+export function adminAccess(input: { isStaff: boolean; pathname: string }): AdminAccess {
+  if (!isAdminConsolePath(input.pathname)) return "allow";
+  return input.isStaff ? "allow" : "forbidden";
 }

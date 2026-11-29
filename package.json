@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "tsx --test lib/sales/present.test.ts lib/sales/phones.test.ts lib/sales/routing.test.ts"
+    "test": "tsx --test lib/sales/present.test.ts lib/sales/phones.test.ts lib/sales/routing.test.ts lib/admin/api.test.ts"
   },
   "engines": {
     "node": ">=22"

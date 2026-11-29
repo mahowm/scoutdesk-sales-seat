@@ -93,9 +93,18 @@ Do not add a service-role key, a database password, or any secret to this projec
 | `/queue` | Up to 10 LinkedIn notes for the London day |
 | `/profile` | Profile fields used to fill draft placeholders |
 | `/preferences` | Personal and client preferences |
-| `/admin/act-as` | Staff with no client membership land here after MFA. Leads and onboarding stay closed until an act-as session is active. Ending the session returns here. Reason required |
-| `/admin/act-as/history` | Client admins see act-as sessions on their client. Hidden when the call is refused |
-| `/admin/act-as/history/[sessionId]` | Audit of one session |
+| `/admin` | Staff console. Staff land here after MFA. Client users are sent back to their leads |
+| `/admin/leads` | All leads, with filters. Empty until the admin contract |
+| `/admin/review` | Leads pending sign-off |
+| `/admin/clients` and `/admin/clients/[id]` | Clients and their branches |
+| `/admin/users` | Staff, client users, and pending invites |
+| `/admin/pipeline` | Pipeline stages |
+| `/admin/sequences` | Sequences |
+| `/admin/connections` | Scouts, providers, and jobs |
+| `/admin/spend` | Credits and pounds by provider, client, and lead |
+| `/admin/settings` | Caps |
+| `/admin/act-as` | Staff act-as. Search is stubbed; the user id field remains the fallback. Ending a session returns here |
+| `/act-as/history` and `/act-as/history/[sessionId]` | Client admins see act-as sessions on their client. Hidden when the call is refused |
 
 While a staff admin is acting as someone, a banner reads **Acting as {name}** with **End**. The session id is stored in the `sd_act_as` cookie and sent as `p_act_as_session` on every sales call. Read-only sessions disable writes.
 
