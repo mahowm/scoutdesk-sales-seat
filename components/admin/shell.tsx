@@ -41,7 +41,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not open the admin console.";
         if (/ScoutDesk staff|Opshand staff/i.test(message)) {
-          router.replace("/leads");
+          router.replace("/today");
           return;
         }
         if (/authenticator|aal2|mfa/i.test(message)) {

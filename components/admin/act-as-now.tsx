@@ -41,7 +41,7 @@ export async function beginActAs(
     clientId: input.clientId,
     at: new Date().toISOString(),
   });
-  window.location.href = "/leads";
+  window.location.href = "/today";
 }
 
 export async function exitActAs(supabase: SupabaseClient) {

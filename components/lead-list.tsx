@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { GlanceIcons } from "@/components/admin/glance-icons";
 import { formatDay, stageLabel } from "@/lib/format";
+import { listLeadGlance } from "@/lib/sales/list-glance";
 import {
   ALL_STAGES,
   allocationHint,
@@ -145,19 +147,23 @@ export function LeadList() {
                   <span>{column.length}</span>
                 </h2>
                 <div className="grid gap-2">
-                  {column.map((lead) => (
-                    <Link key={lead.published_lead_id} href={`/leads/${lead.published_lead_id}`} className="card block p-3 hover:border-ink">
-                      <p className="font-semibold">{lead.company_name || "Unnamed company"}</p>
-                      {lead.headline ? <p className="mt-1 line-clamp-3 text-sm text-ink-soft">{lead.headline}</p> : null}
-                      <div className="mt-3">
-                        <AllocationBadge lead={lead} />
-                      </div>
-                      <p className="mt-2 text-xs text-muted">
-                        {lead.contacts_total ?? 0} contacts
-                        {lead.email_permitted ? " · email allowed" : ""}
-                      </p>
-                    </Link>
-                  ))}
+                  {column.map((lead) => {
+                    const glance = listLeadGlance(lead as unknown as Record<string, unknown>);
+                    return (
+                      <article key={lead.published_lead_id} className="card p-3">
+                        <Link href={`/leads/${lead.published_lead_id}`} className="font-semibold hover:underline">
+                          {lead.company_name || "Unnamed company"}
+                        </Link>
+                        {lead.headline ? <p className="mt-1 line-clamp-3 text-sm text-ink-soft">{lead.headline}</p> : null}
+                        <div className="mt-3">
+                          <AllocationBadge lead={lead} />
+                        </div>
+                        <div className="mt-2">
+                          <GlanceIcons counts={glance.counts} profiles={[]} />
+                        </div>
+                      </article>
+                    );
+                  })}
                 </div>
               </section>
             );
@@ -190,10 +196,7 @@ export function LeadList() {
                     <AllocationBadge lead={lead} />
                   </td>
                   <td className="px-3 py-3">
-                    {lead.contacts_total ?? 0}
-                    <span className="block text-xs text-muted">
-                      {lead.contacts_with_email ?? 0} with email · {lead.contacts_with_phone ?? 0} with a number on file
-                    </span>
+                    <GlanceIcons counts={listLeadGlance(lead as unknown as Record<string, unknown>).counts} profiles={[]} />
                   </td>
                   <td className="px-3 py-3">{formatDay(lead.published_at)}</td>
                 </tr>

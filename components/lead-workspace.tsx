@@ -8,7 +8,7 @@ import {
   safeHttpUrl,
   safeLinkedInProfileUrl,
 } from "@/lib/compliance";
-import { formatGbp, formatWhen, stageLabel, titleCaseKey } from "@/lib/format";
+import { formatGbp, formatWhen, londonDate, stageLabel, titleCaseKey } from "@/lib/format";
 import { FEEDBACK_CATEGORIES, outcomeActionsFor, REASON_OPTIONS, STAFF_REVIEW_CATEGORIES } from "@/lib/sales/outcomes";
 import { labelledHandsets, officeSwitchboards } from "@/lib/sales/phones";
 import {
@@ -215,13 +215,17 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
         <SeatPanel
           tasks={tasks}
           notes={notes}
-          readOnly={false}
+          readOnly={readOnly}
           onAddTask={(title, dueOn) => {
             seatStore.addTask(userId, publishedLeadId, title, dueOn);
             reloadSeat();
           }}
           onToggleTask={(taskId, done) => {
             seatStore.setTaskDone(taskId, done);
+            reloadSeat();
+          }}
+          onSnooze={(taskId, until) => {
+            seatStore.snoozeTask(taskId, until);
             reloadSeat();
           }}
           onAddNote={(body) => {
@@ -934,8 +938,10 @@ function OutcomePanel({
 function SeatPanel({
   tasks,
   notes,
+  readOnly,
   onAddTask,
   onToggleTask,
+  onSnooze,
   onAddNote,
 }: {
   tasks: SeatTask[];
@@ -943,6 +949,7 @@ function SeatPanel({
   readOnly: boolean;
   onAddTask: (title: string, dueOn: string | null) => void;
   onToggleTask: (taskId: string, done: boolean) => void;
+  onSnooze: (taskId: string, until: string) => void;
   onAddNote: (body: string) => void;
 }) {
   const [title, setTitle] = useState("");
@@ -953,7 +960,7 @@ function SeatPanel({
     <div className="card p-4">
       <h2 className="font-serif text-2xl">Tasks and notes</h2>
       <p className="mt-1 text-sm text-muted">
-        Kept in this browser. The seat database migration is in the repo and has not been applied, so these do not sync.
+        Kept in this browser for this user. There is no tasks API, and the seat tables in the repo are not applied, so a task does not sync to another device or to Andy's own sign-in.
       </p>
       <form
         className="mt-3 flex flex-wrap gap-2"
@@ -967,7 +974,7 @@ function SeatPanel({
       >
         <input className="input min-w-40 flex-1" placeholder="Task" value={title} onChange={(event) => setTitle(event.target.value)} />
         <input className="input w-auto" type="date" value={due} onChange={(event) => setDue(event.target.value)} />
-        <Button type="submit">Add task</Button>
+        <Button type="submit" disabled={readOnly}>Add task</Button>
       </form>
       <ul className="mt-3 grid gap-2">
         {tasks.map((task) => (
@@ -975,13 +982,29 @@ function SeatPanel({
             <input
               type="checkbox"
               checked={Boolean(task.doneAt)}
+              disabled={readOnly}
               onChange={(event) => onToggleTask(task.id, event.target.checked)}
               aria-label={`Done: ${task.title}`}
             />
             <span className={task.doneAt ? "text-muted line-through" : ""}>
               {task.title}
               {task.dueOn ? <span className="text-muted"> · due {task.dueOn}</span> : null}
+              {task.snoozedUntil ? <span className="text-muted"> · snoozed until {task.snoozedUntil}</span> : null}
             </span>
+            {!task.doneAt ? (
+              <button
+                type="button"
+                className="btn btn-ghost px-2 text-xs"
+                disabled={readOnly}
+                onClick={() => {
+                  const next = new Date();
+                  next.setDate(next.getDate() + 1);
+                  onSnooze(task.id, londonDate(next));
+                }}
+              >
+                Snooze
+              </button>
+            ) : null}
           </li>
         ))}
       </ul>

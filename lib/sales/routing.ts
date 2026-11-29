@@ -1,4 +1,4 @@
-export type SeatDestination = "/admin" | "/onboarding" | "/leads";
+export type SeatDestination = "/admin" | "/onboarding" | "/today";
 
 export type AdminAccess = "allow" | "forbidden";
 
@@ -30,11 +30,11 @@ export function postAuthDestination(input: {
 }): SeatDestination {
   if (input.actAsActive) {
     if (input.onboardingRequired && !input.onboardingSkipped) return "/onboarding";
-    return "/leads";
+    return "/today";
   }
   if (isNotAClientUser(input.profileError)) return "/admin";
   if (input.onboardingRequired && !input.onboardingSkipped) return "/onboarding";
-  return "/leads";
+  return "/today";
 }
 
 /**
@@ -54,6 +54,7 @@ export function adminAccess(input: { isStaff: boolean; pathname: string }): Admi
 
 /** The client seat links. No admin page and no internal spend. */
 export const CLIENT_NAV = [
+  { href: "/today", label: "Today" },
   { href: "/leads", label: "Leads" },
   { href: "/queue", label: "LinkedIn queue" },
   { href: "/profile", label: "Profile" },
@@ -69,9 +70,9 @@ export function shellFor(input: { actAsActive: boolean; pathname: string; isStaf
   return "client";
 }
 
-/** While acting as a client user, any admin URL goes to their leads. */
-export function clientHomeDuringActAs(pathname: string, actAsActive: boolean): "/leads" | null {
-  if (actAsActive && isAdminConsolePath(pathname)) return "/leads";
+/** While acting as a client user, any admin URL goes to their Today home. */
+export function clientHomeDuringActAs(pathname: string, actAsActive: boolean): "/today" | null {
+  if (actAsActive && isAdminConsolePath(pathname)) return "/today";
   return null;
 }
 

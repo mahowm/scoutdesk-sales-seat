@@ -1,12 +1,6 @@
-export type SeatTask = {
-  id: string;
-  userId: string;
-  publishedLeadId: string;
-  title: string;
-  dueOn: string | null;
-  doneAt: string | null;
-  createdAt: string;
-};
+import { completeTask, createTask, snoozeTask, type TaskRecord } from "@/lib/seat/tasks";
+
+export type SeatTask = TaskRecord;
 
 export type SeatNote = {
   id: string;
@@ -66,6 +60,7 @@ function readFile(): SeatFile {
 function writeFile(file: SeatFile) {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(file));
+  window.dispatchEvent(new Event("sd-seat-changed"));
 }
 
 function id(): string {
@@ -80,32 +75,41 @@ function id(): string {
  */
 export const seatStore = {
   listTasks(userId: string, publishedLeadId: string): SeatTask[] {
+    return this.listTasksForUser(userId).filter((task) => task.publishedLeadId === publishedLeadId);
+  },
+
+  listTasksForUser(userId: string): SeatTask[] {
     return readFile()
-      .tasks.filter((task) => task.userId === userId && task.publishedLeadId === publishedLeadId)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      .tasks.filter((task) => task.userId === userId)
+      .map((task) => ({ ...task, snoozedUntil: task.snoozedUntil ?? null }))
+      .sort((a, b) => (a.dueOn ?? "9999").localeCompare(b.dueOn ?? "9999") || a.createdAt.localeCompare(b.createdAt));
   },
 
   addTask(userId: string, publishedLeadId: string, title: string, dueOn: string | null): SeatTask {
     const file = readFile();
-    const task: SeatTask = {
+    const task = createTask({
       id: id(),
       userId,
       publishedLeadId,
-      title: title.trim(),
+      title,
       dueOn,
-      doneAt: null,
       createdAt: new Date().toISOString(),
-    };
+    });
     file.tasks.push(task);
     writeFile(file);
     return task;
   },
 
   setTaskDone(taskId: string, done: boolean) {
+    const at = new Date().toISOString();
     const file = readFile();
-    file.tasks = file.tasks.map((task) =>
-      task.id === taskId ? { ...task, doneAt: done ? new Date().toISOString() : null } : task,
-    );
+    file.tasks = file.tasks.map((task) => (task.id === taskId ? completeTask({ ...task, snoozedUntil: task.snoozedUntil ?? null }, done, at) : task));
+    writeFile(file);
+  },
+
+  snoozeTask(taskId: string, until: string) {
+    const file = readFile();
+    file.tasks = file.tasks.map((task) => (task.id === taskId ? snoozeTask({ ...task, snoozedUntil: task.snoozedUntil ?? null }, until) : task));
     writeFile(file);
   },
 

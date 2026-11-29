@@ -29,7 +29,7 @@ export default function OnboardingPage() {
       .then((next) => {
         if (cancelled) return;
         if (!next.onboarding_required && !profilePromptHeld()) {
-          router.replace("/leads");
+          router.replace("/today");
           return;
         }
         setProfile(next);
@@ -38,7 +38,7 @@ export default function OnboardingPage() {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not load your profile.";
         if (isNotAClientUser(message)) {
-          router.replace(readActAsCookie() ? "/leads" : "/admin");
+          router.replace(readActAsCookie() ? "/today" : "/admin");
           return;
         }
         setError(message);
@@ -67,7 +67,7 @@ export default function OnboardingPage() {
             submitLabel="Save and open leads"
             onSkip={() => {
               skipOnboarding();
-              router.replace("/leads");
+              router.replace("/today");
             }}
             onSubmit={async (input) => {
               const supabase = createClient();
@@ -82,7 +82,7 @@ export default function OnboardingPage() {
                   return;
                 }
                 clearProfilePrompt();
-                router.replace("/leads");
+                router.replace("/today");
               } catch (err) {
                 setError(err instanceof Error ? err.message : "The profile was not saved.");
               } finally {

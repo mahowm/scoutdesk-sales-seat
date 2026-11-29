@@ -51,7 +51,7 @@ test("a client still reaches onboarding or leads", () => {
       onboardingSkipped: true,
       actAsActive: false,
     }),
-    "/leads",
+    "/today",
   );
   assert.equal(
     postAuthDestination({
@@ -60,7 +60,7 @@ test("a client still reaches onboarding or leads", () => {
       onboardingSkipped: false,
       actAsActive: false,
     }),
-    "/leads",
+    "/today",
   );
 });
 
@@ -81,7 +81,7 @@ test("an active act-as session opens the target's normal pages", () => {
       onboardingSkipped: false,
       actAsActive: true,
     }),
-    "/leads",
+    "/today",
   );
 });
 
@@ -116,8 +116,8 @@ test("act-as never renders the admin layout", () => {
   assert.equal(shellFor({ actAsActive: true, pathname: "/admin/spend", isStaff: true }), "client");
   assert.equal(shellFor({ actAsActive: true, pathname: "/leads", isStaff: true }), "client");
   assert.equal(shellFor({ actAsActive: false, pathname: "/admin", isStaff: true }), "admin");
-  assert.equal(clientHomeDuringActAs("/admin", true), "/leads");
-  assert.equal(clientHomeDuringActAs("/admin/overview", true), "/leads");
+  assert.equal(clientHomeDuringActAs("/admin", true), "/today");
+  assert.equal(clientHomeDuringActAs("/admin/overview", true), "/today");
   assert.equal(clientHomeDuringActAs("/leads", true), null);
   assert.equal(
     postAuthDestination({
@@ -126,7 +126,7 @@ test("act-as never renders the admin layout", () => {
       onboardingSkipped: false,
       actAsActive: true,
     }),
-    "/leads",
+    "/today",
   );
   assert.equal(seatHeaderLine("member", "Dawsongroup Vans"), "Member · Dawsongroup Vans");
   assert.equal(seatHeaderLine("member", "Dawsongroup Vans").includes("ADMIN"), false);

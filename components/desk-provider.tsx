@@ -13,6 +13,9 @@ import {
 import { viewingAsLabel, viewingPlace } from "@/lib/admin/act-as-quick";
 import { exitActAs } from "@/components/admin/act-as-now";
 import { createSalesClient, SalesError, type SalesClient } from "@/lib/sales/rpc";
+import { londonDate } from "@/lib/format";
+import { seatStore } from "@/lib/seat/store";
+import { todayTaskCount } from "@/lib/seat/tasks";
 import { PROFILE_BANNER, holdProfilePrompt, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
 import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
@@ -67,6 +70,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const [ending, setEnding] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [unfilled, setUnfilled] = useState<string[]>([]);
+  const [todayCount, setTodayCount] = useState(0);
 
   const sales = useMemo(
     () => (supabase ? createSalesClient(supabase, actAsSession) : null),
@@ -194,6 +198,19 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   }, [profile, unfilled, pathname, router]);
 
   useEffect(() => {
+    function refresh() {
+      if (!profile) {
+        setTodayCount(0);
+        return;
+      }
+      setTodayCount(todayTaskCount(seatStore.listTasksForUser(profile.user_id), londonDate()));
+    }
+    refresh();
+    window.addEventListener("sd-seat-changed", refresh);
+    return () => window.removeEventListener("sd-seat-changed", refresh);
+  }, [profile]);
+
+  useEffect(() => {
     if (historyChecked && !showHistory && profile && pathname.startsWith("/act-as/history")) {
       router.replace("/leads");
     }
@@ -298,6 +315,9 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
                   )}
                 >
                   {item.label}
+                  {item.href === "/today" && todayCount > 0 ? (
+                    <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white">{todayCount}</span>
+                  ) : null}
                 </Link>
               );
             })}
