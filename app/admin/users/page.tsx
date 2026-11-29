@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { canManageUsers } from "@/lib/admin/access";
 import { adminListUsers, adminPreregisterUser, adminRevokeUser, type AdminUserRow } from "@/lib/admin/api";
+import { ActAsNow } from "@/components/admin/act-as-now";
 import { useAdmin } from "@/components/admin/context";
 import { ConfirmDialog } from "@/components/admin/confirm";
 import { AdminPage } from "@/components/admin/ui";
@@ -144,7 +145,21 @@ export default function AdminUsersPage() {
               <tr><td colSpan={7} className="px-3 py-6 text-muted">No users in this view.</td></tr>
             ) : visible.map((row) => (
               <tr key={`${row.email}-${row.user_id ?? "pending"}`} className="border-b border-line last:border-0">
-                <td className="px-3 py-3">{row.name || "—"}</td>
+                <td className="px-3 py-3">
+                  {row.name || "—"}
+                  {row.type === "client_user" && row.user_id ? (
+                    <span className="mt-2 block">
+                      <ActAsNow
+                        userId={row.user_id}
+                        clientId={row.client_id}
+                        name={row.name || row.email || "this user"}
+                        clientName={row.client_name}
+                        branchName={row.branch_name}
+                        allBranches={Boolean(row.all_branches)}
+                      />
+                    </span>
+                  ) : null}
+                </td>
                 <td className="px-3 py-3">{row.email || "—"}</td>
                 <td className="px-3 py-3"><TypeBadge type={row.type} /></td>
                 <td className="px-3 py-3">{row.role || "—"}</td>

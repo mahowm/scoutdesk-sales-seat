@@ -10,6 +10,8 @@ import {
   readActAsCookie,
   writeActAsCookie,
 } from "@/lib/act-as";
+import { viewingAsLabel, viewingPlace } from "@/lib/admin/act-as-quick";
+import { exitActAs } from "@/components/admin/act-as-now";
 import { createSalesClient, SalesError, type SalesClient } from "@/lib/sales/rpc";
 import { isActAsHistoryRefused, isNotAClientUser, postAuthDestination, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
@@ -164,32 +166,13 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   }, [historyChecked, showHistory, profile, pathname, router]);
 
   async function endActAs() {
-    if (!sales || !actAsSession) {
-      writeActAsCookie(null);
-      setActAsSession(null);
-      return;
-    }
+    if (!supabase) return;
     setEnding(true);
     setBannerError(null);
     try {
-      await sales.endActAs(actAsSession);
-      writeActAsCookie(null);
-      setActAsSession(null);
-      setProfile(null);
-      setStaffWithoutClient(true);
-      router.replace("/admin/act-as");
+      await exitActAs(supabase);
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not end the session.";
-      if (/ended|not found/i.test(message)) {
-        writeActAsCookie(null);
-        setActAsSession(null);
-        setProfile(null);
-        setStaffWithoutClient(true);
-        router.replace("/admin/act-as");
-      } else {
-        setBannerError(message);
-      }
-    } finally {
+      setBannerError(err instanceof Error ? err.message : "Could not exit.");
       setEnding(false);
     }
   }
@@ -227,6 +210,11 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   }
 
   const actingName = profile?.profile?.display_name || profile?.email || "this user";
+  const membership = profile?.memberships?.[0];
+  const viewingLabel = viewingAsLabel(
+    actingName,
+    viewingPlace(membership?.client_name ?? null, membership?.branch_name ?? null, Boolean(membership?.all_branches)),
+  );
   const readOnly = profile?.acting_as?.mode === "read_only";
   const showBanner = Boolean(profile?.acting_as || (actAsSession && profile));
   const nav = [
@@ -291,12 +279,9 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
         <div className="min-w-0">
           {showBanner ? (
             <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 bg-warn-bg px-4 py-3 text-warn">
-              <p className="font-semibold">
-                Acting as {actingName}
-                {readOnly ? " · read only" : ""}
-              </p>
+              <p className="font-semibold">{viewingLabel}</p>
               <Button variant="danger" onClick={() => void endActAs()} disabled={ending}>
-                {ending ? "Ending…" : "End"}
+                {ending ? "Exiting…" : "Exit"}
               </Button>
               {bannerError ? <p className="w-full text-sm text-danger">{bannerError}</p> : null}
             </div>

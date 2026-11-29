@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { adminListUsers, type AdminUserRow } from "@/lib/admin/api";
 import { useAdmin } from "@/components/admin/context";
-import { writeActAsCookie } from "@/lib/act-as";
+import { ActAsNow, beginActAs } from "@/components/admin/act-as-now";
+import { readRecentActAs, type RecentActAs } from "@/lib/act-as";
 import { formatWhen } from "@/lib/format";
 import { isActAsHistoryRefused } from "@/lib/sales/routing";
 import { createSalesClient } from "@/lib/sales/rpc";
@@ -17,16 +18,35 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 export function ActAsStart() {
   const { supabase } = useAdmin();
   const sales = useMemo(() => createSalesClient(supabase, null), [supabase]);
-  const [target, setTarget] = useState("");
   const [search, setSearch] = useState("");
   const [matches, setMatches] = useState<AdminUserRow[]>([]);
   const [pickerError, setPickerError] = useState<string | null>(null);
-  const [reason, setReason] = useState("");
-  const [mode, setMode] = useState<"full" | "read_only">("full");
-  const [clientId, setClientId] = useState("");
-  const [expires, setExpires] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [showId, setShowId] = useState(false);
+  const [target, setTarget] = useState("");
+  const [idError, setIdError] = useState<string | null>(null);
+  const [recent, setRecent] = useState<RecentActAs[]>([]);
+  const [sessions, setSessions] = useState<ActAsSessionRow[] | null>(null);
+
+  useEffect(() => {
+    setRecent(readRecentActAs());
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void sales
+      .listActAsSessions()
+      .then((rows) => {
+        if (!cancelled) setSessions(rows ?? []);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : "";
+        if (isActAsHistoryRefused(message)) setSessions([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [sales]);
 
   useEffect(() => {
     let cancelled = false;
@@ -47,58 +67,36 @@ export function ActAsStart() {
     };
   }, [search, supabase]);
 
-  async function submit(event: React.FormEvent) {
+  async function openById(event: React.FormEvent) {
     event.preventDefault();
-    setError(null);
-    if (!sales) {
-      setError("Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, then rebuild.");
-      return;
-    }
     if (!UUID.test(target.trim())) {
-      setError("The target needs to be the user's id.");
+      setIdError("That needs to be a user id.");
       return;
     }
-    if (reason.trim().length < 3) {
-      setError("A reason is required.");
-      return;
-    }
-    if (clientId.trim() && !UUID.test(clientId.trim())) {
-      setError("Client id needs to be a UUID, or left blank.");
-      return;
-    }
-    setBusy(true);
+    setIdError(null);
     try {
-      const result = await sales.startActAs({
-        targetUserId: target.trim(),
-        reason: reason.trim(),
-        mode,
-        clientId: clientId.trim() || null,
-        expiresAt: expires ? new Date(expires).toISOString() : null,
+      await beginActAs(supabase, {
+        userId: target.trim(),
+        clientId: null,
+        name: "this user",
+        place: "",
+        returnPath: "/admin/act-as",
       });
-      writeActAsCookie(result.session_id);
-      window.location.href = "/leads";
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Could not start the session.";
-      setError(
-        /staff admin/i.test(message)
-          ? "Act-as is for active ScoutDesk staff admins. Client admins can review history instead."
-          : message,
-      );
-      setBusy(false);
+      setIdError(err instanceof Error ? err.message : "Could not open that seat.");
     }
   }
 
+  const serverRecent = sessions ?? [];
+
   return (
-    <div className="grid max-w-xl gap-4">
+    <div className="grid max-w-2xl gap-5">
       <header>
-        <h1 className="font-serif text-4xl">Act as user</h1>
-        <p className="mt-2 text-muted">
-          Staff admins can open the seat as a client user. A reason is required. The banner stays up until you end the session, and every sales call carries that session.
-        </p>
+        <h1 className="font-serif text-4xl">Act as</h1>
+        <p className="mt-2 text-muted">Open a client seat in one click. Exit on the banner brings you back here.</p>
       </header>
-      <form onSubmit={(event) => void submit(event)} className="card grid gap-3 p-4">
-        {error ? <Notice tone="danger">{error}</Notice> : null}
-        <Field label="Find a user" hint="Search by name, email, client, or branch.">
+      <div className="card grid gap-3 p-4">
+        <Field label="Find a user" hint="Name, email, client, or branch.">
           <input
             className="input"
             role="combobox"
@@ -110,48 +108,71 @@ export function ActAsStart() {
           />
         </Field>
         {pickerError ? <p className="text-sm text-danger">{pickerError}</p> : null}
-        <ul id="act-as-user-list" role="listbox" aria-label="Matching users" className="grid max-h-64 gap-1 overflow-auto">
+        <ul id="act-as-user-list" role="listbox" aria-label="Matching users" className="grid max-h-80 gap-2 overflow-auto">
           {matches.length === 0 ? <li className="text-sm text-muted">No matching client users.</li> : null}
           {matches.map((user) => (
-            <li key={user.user_id}>
-              <button
-                type="button"
-                role="option"
-                aria-selected={target === user.user_id}
-                className="w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-paper"
-                onClick={() => setTarget(user.user_id ?? "")}
-              >
+            <li key={user.user_id} className="flex items-center justify-between gap-3 rounded-lg px-2 py-1">
+              <span>
                 <span className="font-semibold">{user.name || user.email}</span>
-                <span className="block text-muted">
+                <span className="block text-sm text-muted">
                   {user.email} · {user.client_name || "Client"}
                   {user.branch_name ? ` · ${user.branch_name}` : user.all_branches ? " · All branches" : ""}
                 </span>
-              </button>
+              </span>
+              <ActAsNow
+                userId={user.user_id ?? ""}
+                clientId={user.client_id}
+                name={user.name || user.email || "this user"}
+                clientName={user.client_name}
+                branchName={user.branch_name}
+                allBranches={Boolean(user.all_branches)}
+              />
             </li>
           ))}
         </ul>
-        <Field label="User id" hint="Paste an id if the person is not in the list.">
-          <input className="input" value={target} onChange={(event) => setTarget(event.target.value)} required />
-        </Field>
-        <Field label="Reason" hint="Required. This is stored on the session.">
-          <textarea className="textarea" value={reason} onChange={(event) => setReason(event.target.value)} required />
-        </Field>
-        <Field label="Mode">
-          <select className="select" value={mode} onChange={(event) => setMode(event.target.value as "full" | "read_only")}>
-            <option value="full">Full</option>
-            <option value="read_only">Read only</option>
-          </select>
-        </Field>
-        <Field label="Client id" hint="Leave blank when the person belongs to one client.">
-          <input className="input" value={clientId} onChange={(event) => setClientId(event.target.value)} />
-        </Field>
-        <Field label="Expires" hint="Optional. Leave blank for no extra expiry.">
-          <input className="input" type="datetime-local" value={expires} onChange={(event) => setExpires(event.target.value)} />
-        </Field>
-        <Button type="submit" disabled={busy}>
-          {busy ? "Starting…" : "Start acting as"}
-        </Button>
-      </form>
+        <button type="button" className="text-left text-sm text-copper" onClick={() => setShowId((open) => !open)}>
+          Use a user id
+        </button>
+        {showId ? (
+          <form onSubmit={(event) => void openById(event)} className="grid gap-2">
+            <Field label="User id">
+              <input className="input" value={target} onChange={(event) => setTarget(event.target.value)} />
+            </Field>
+            {idError ? <p className="text-sm text-danger">{idError}</p> : null}
+            <Button type="submit">Act as</Button>
+          </form>
+        ) : null}
+      </div>
+      <section className="grid gap-2">
+        <h2 className="font-serif text-2xl">Recent</h2>
+        {serverRecent.length > 0 ? (
+          <ul className="grid gap-2">
+            {serverRecent.slice(0, 8).map((row) => (
+              <li key={row.session_id} className="card flex items-center justify-between gap-3 p-3 text-sm">
+                <span>
+                  <span className="font-semibold">{row.target_email || "Client user"}</span>
+                  <span className="block text-muted">{formatWhen(row.started_at)} · {row.status}</span>
+                </span>
+                <ActAsNow userId={row.target_user_id} clientId={row.client_id} name={row.target_email || "this user"} />
+              </li>
+            ))}
+          </ul>
+        ) : recent.length > 0 ? (
+          <ul className="grid gap-2">
+            {recent.map((row) => (
+              <li key={row.userId} className="card flex items-center justify-between gap-3 p-3 text-sm">
+                <span>
+                  <span className="font-semibold">{row.name}</span>
+                  <span className="block text-muted">{row.place} · {formatWhen(row.at)}</span>
+                </span>
+                <ActAsNow userId={row.userId} clientId={row.clientId} name={row.name} clientName={row.place} />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted">People you open will be listed here.</p>
+        )}
+      </section>
     </div>
   );
 }

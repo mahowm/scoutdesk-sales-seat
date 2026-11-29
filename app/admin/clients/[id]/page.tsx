@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { canEditClient } from "@/lib/admin/access";
 import { adminGetClient, adminUpdateClient } from "@/lib/admin/api";
+import { ActAsNow } from "@/components/admin/act-as-now";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
 import { Button, Field, Notice } from "@/components/ui";
@@ -107,6 +108,7 @@ export default function AdminClientPage() {
         </table>
       </div>
       <p className="text-sm">Spend this month {typeof data?.spend_this_month_gbp === "number" ? formatGbp(data.spend_this_month_gbp) : "—"}</p>
+      <ClientUsers users={Array.isArray(data?.users) ? (data.users as Record<string, unknown>[]) : []} />
       {canEditClient(whoami.can) ? (
         <form onSubmit={(event) => void save(event)} className="card grid gap-3 p-4">
           <h2 className="font-serif text-2xl">Client settings</h2>
@@ -130,5 +132,36 @@ export default function AdminClientPage() {
         <p className="text-sm text-muted">Client settings are read-only for your role.</p>
       )}
     </AdminPage>
+  );
+}
+
+function ClientUsers({ users }: { users: Record<string, unknown>[] }) {
+  const people = users.filter((user) => user.type === "client_user" && typeof user.user_id === "string");
+  return (
+    <section className="grid gap-2">
+      <h2 className="font-serif text-2xl">Users</h2>
+      {people.length === 0 ? <p className="text-sm text-muted">No client users yet.</p> : null}
+      <ul className="grid gap-2">
+        {people.map((user) => (
+          <li key={String(user.user_id)} className="card flex items-center justify-between gap-3 p-3 text-sm">
+            <span>
+              <span className="font-semibold">{String(user.name || user.email || "User")}</span>
+              <span className="block text-muted">
+                {String(user.email || "")}
+                {user.branch_name ? ` · ${String(user.branch_name)}` : user.all_branches ? " · All branches" : ""}
+              </span>
+            </span>
+            <ActAsNow
+              userId={String(user.user_id)}
+              clientId={typeof user.client_id === "string" ? user.client_id : null}
+              name={String(user.name || user.email || "this user")}
+              clientName={typeof user.client_name === "string" ? user.client_name : null}
+              branchName={typeof user.branch_name === "string" ? user.branch_name : null}
+              allBranches={user.all_branches === true}
+            />
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

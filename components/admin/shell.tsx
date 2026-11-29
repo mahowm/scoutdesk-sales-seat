@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
-import { clearOnboardingSkip, writeActAsCookie } from "@/lib/act-as";
+import { clearOnboardingSkip, readActAsCookie, readViewingLabel, writeActAsCookie } from "@/lib/act-as";
+import { exitActAs } from "@/components/admin/act-as-now";
 import { menuFor, normalizeCan } from "@/lib/admin/access";
 import { adminWhoami, type AdminWhoami } from "@/lib/admin/api";
 import { AdminProvider } from "@/components/admin/context";
@@ -22,6 +23,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const [whoami, setWhoami] = useState<AdminWhoami | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [viewing, setViewing] = useState<string | null>(null);
+  const [exiting, setExiting] = useState(false);
 
   useEffect(() => {
     if (!supabase) {
@@ -58,6 +61,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     setMenuOpen(false);
+    setViewing(readActAsCookie() ? readViewingLabel() : null);
   }, [pathname]);
 
   async function signOut() {
@@ -130,7 +134,26 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             </button>
           </div>
         </aside>
-        <main className="min-w-0 px-4 py-6 md:px-8 md:py-8">{children}</main>
+        <div className="min-w-0">
+          {viewing ? (
+            <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 bg-warn-bg px-4 py-3 text-warn">
+              <p className="font-semibold">{viewing}</p>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={exiting || !supabase}
+                onClick={() => {
+                  if (!supabase) return;
+                  setExiting(true);
+                  void exitActAs(supabase).catch(() => setExiting(false));
+                }}
+              >
+                {exiting ? "Exiting…" : "Exit"}
+              </button>
+            </div>
+          ) : null}
+          <main className="px-4 py-6 md:px-8 md:py-8">{children}</main>
+        </div>
       </div>
     </AdminProvider>
   );
