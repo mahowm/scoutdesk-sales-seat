@@ -4,8 +4,10 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { GlanceIcons } from "@/components/admin/glance-icons";
 import { CareerMark } from "@/components/linkedin-background";
+import { LeadBoard } from "@/components/lead-board";
 import { hasCareerHistory, listLeadGlance } from "@/lib/sales/list-glance";
 import { formatDay, stageLabel } from "@/lib/format";
+import { REASON_OPTIONS } from "@/lib/sales/outcomes";
 import {
   ALL_STAGES,
   allocationHint,
@@ -13,9 +15,10 @@ import {
   allocationTone,
   OPEN_STAGES,
 } from "@/lib/sales/present";
-import type { LeadSummary } from "@/lib/sales/types";
+import { stageDrop } from "@/lib/sales/stage-move";
+import type { LeadSummary, OutcomeEvent } from "@/lib/sales/types";
 import { useDesk } from "@/components/desk-provider";
-import { cx, EmptyState, Notice } from "@/components/ui";
+import { Button, cx, EmptyState, Field, Notice } from "@/components/ui";
 
 const FILTER_KEY = "sd_stage_filter";
 const VIEW_KEY = "sd_lead_view";
@@ -37,10 +40,19 @@ function AllocationBadge({ lead }: { lead: LeadSummary }) {
   );
 }
 
+type PendingMove = {
+  lead: LeadSummary;
+  to: string;
+  event: OutcomeEvent;
+  details: "reason" | "when";
+};
+
 export function LeadList() {
-  const { sales } = useDesk();
+  const { sales, readOnly } = useDesk();
   const [leads, setLeads] = useState<LeadSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const [pending, setPending] = useState<PendingMove | null>(null);
   const [stages, setStages] = useState<string[]>([...OPEN_STAGES]);
   const [view, setView] = useState<"board" | "table">("board");
 
@@ -98,6 +110,42 @@ export function LeadList() {
     [leads, stages],
   );
 
+  async function commitMove(lead: LeadSummary, to: string, event: OutcomeEvent, extra?: { reasonCode?: string; occurredAt?: string }) {
+    const snapshot = leads;
+    setMoveError(null);
+    setLeads((current) => current?.map((item) => (item.published_lead_id === lead.published_lead_id ? { ...item, lead_state: to } : item)) ?? current);
+    try {
+      const result = await sales.recordOutcome({
+        publishedLeadId: lead.published_lead_id,
+        event,
+        reasonCode: extra?.reasonCode ?? null,
+        occurredAt: extra?.occurredAt ?? null,
+      });
+      if (!result.applied) throw new Error(result.error || "The stage was not changed.");
+      if (result.lead_state && result.lead_state !== to) {
+        throw new Error(`The lead stayed ${stageLabel(result.lead_state)}.`);
+      }
+    } catch (err) {
+      setLeads(snapshot);
+      setMoveError(err instanceof Error ? err.message : "The stage was not changed.");
+    }
+  }
+
+  function dropLead(lead: LeadSummary, to: string) {
+    if (readOnly) return;
+    const plan = stageDrop(lead.lead_state, to);
+    if (plan.action === "ignore") return;
+    if (plan.action === "refuse") {
+      setMoveError(plan.message);
+      return;
+    }
+    if (plan.details) {
+      setPending({ lead, to, event: plan.event, details: plan.details });
+      return;
+    }
+    void commitMove(lead, to, plan.event);
+  }
+
   return (
     <div className="grid gap-5">
       <header className="flex flex-wrap items-end justify-between gap-4">
@@ -133,46 +181,25 @@ export function LeadList() {
         ))}
       </div>
       {error ? <Notice tone="danger">{error}</Notice> : null}
+      {moveError ? <Notice tone="danger">{moveError}</Notice> : null}
+      {readOnly ? <Notice>This act-as session is read only, so leads stay in their columns.</Notice> : null}
       {leads === null && !error ? <p className="text-muted">Loading leads…</p> : null}
       {leads && visible.length === 0 ? (
         <EmptyState title="Nothing in this view" body="Try another stage, or check back when the next allocation lands." />
       ) : null}
       {view === "board" && visible.length > 0 ? (
-        <div className="grid grid-flow-col auto-cols-[minmax(16rem,1fr)] gap-3 overflow-x-auto pb-2">
-          {stages.map((stage) => {
-            const column = visible.filter((lead) => lead.lead_state === stage);
-            return (
-              <section key={stage} className="min-w-0">
-                <h2 className="mb-2 flex items-center justify-between text-sm font-semibold text-muted">
-                  {stageLabel(stage)}
-                  <span>{column.length}</span>
-                </h2>
-                <div className="grid gap-2">
-                  {column.map((lead) => {
-                    const glance = listLeadGlance(lead as unknown as Record<string, unknown>);
-                    return (
-                      <article key={lead.published_lead_id} className="card p-3">
-                        <p className="flex items-center gap-2">
-                          <Link href={`/leads/${lead.published_lead_id}`} className="font-semibold hover:underline">
-                            {lead.company_name || "Unnamed company"}
-                          </Link>
-                          <CareerMark show={hasCareerHistory(lead as unknown as Record<string, unknown>)} />
-                        </p>
-                        {lead.headline ? <p className="mt-1 line-clamp-3 text-sm text-ink-soft">{lead.headline}</p> : null}
-                        <div className="mt-3">
-                          <AllocationBadge lead={lead} />
-                        </div>
-                        <div className="mt-2">
-                          <GlanceIcons counts={glance.counts} profiles={[]} />
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              </section>
-            );
-          })}
-        </div>
+        <LeadBoard stages={stages} leads={visible} readOnly={readOnly} onDrop={dropLead} />
+      ) : null}
+      {pending ? (
+        <StageDetails
+          move={pending}
+          onCancel={() => setPending(null)}
+          onConfirm={(extra) => {
+            const current = pending;
+            setPending(null);
+            void commitMove(current.lead, current.to, current.event, extra);
+          }}
+        />
       ) : null}
       {view === "table" && visible.length > 0 ? (
         <div className="card overflow-x-auto">
@@ -212,6 +239,66 @@ export function LeadList() {
           </table>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function StageDetails({
+  move,
+  onCancel,
+  onConfirm,
+}: {
+  move: PendingMove;
+  onCancel: () => void;
+  onConfirm: (extra: { reasonCode?: string; occurredAt?: string }) => void;
+}) {
+  const [reason, setReason] = useState("");
+  const [when, setWhen] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const reasons = REASON_OPTIONS[move.event] ?? [];
+
+  function submit(event: React.FormEvent) {
+    event.preventDefault();
+    if (move.details === "reason" && !reason) {
+      setError("Choose a reason.");
+      return;
+    }
+    if (move.details === "when" && !when) {
+      setError("Add the meeting date.");
+      return;
+    }
+    onConfirm({
+      reasonCode: reason || undefined,
+      occurredAt: when ? new Date(when).toISOString() : undefined,
+    });
+  }
+
+  return (
+    <div className="fixed inset-0 z-30 grid place-items-end bg-ink/30 p-4 sm:place-items-center" role="presentation">
+      <form role="dialog" aria-labelledby="stage-move-title" onSubmit={submit} className="card grid w-full max-w-md gap-3 p-4">
+        <h2 id="stage-move-title" className="font-serif text-2xl">
+          Move {move.lead.company_name || "this lead"} to {stageLabel(move.to)}
+        </h2>
+        {error ? <Notice tone="danger">{error}</Notice> : null}
+        {move.details === "reason" ? (
+          <Field label="Reason">
+            <select className="select" value={reason} onChange={(event) => setReason(event.target.value)}>
+              <option value="">Choose a reason</option>
+              {reasons.map((option) => (
+                <option key={option.value} value={option.value}>{option.label}</option>
+              ))}
+            </select>
+          </Field>
+        ) : (
+          <Field label="Meeting date">
+            <input className="input" type="datetime-local" value={when} onChange={(event) => setWhen(event.target.value)} required />
+          </Field>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit">Record and move</Button>
+          <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>
+        </div>
+      </form>
     </div>
   );
 }
