@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { canEditClient, canManageUsers } from "@/lib/admin/access";
 import { adminGetClient, adminUpdateClient } from "@/lib/admin/api";
+import { AddBranchButton } from "@/components/admin/add-client";
 import { ActAsNow } from "@/components/admin/act-as-now";
 import { PreRegisterForm } from "@/components/admin/preregister-form";
 import { useAdmin } from "@/components/admin/context";
@@ -108,6 +109,7 @@ export default function AdminClientPage() {
           </tbody>
         </table>
       </div>
+      {canManageUsers(whoami.can) ? <AddBranchButton clientId={params.id} onDone={load} /> : null}
       <p className="text-sm">Spend this month {typeof data?.spend_this_month_gbp === "number" ? formatGbp(data.spend_this_month_gbp) : "—"}</p>
       <ClientUsers users={Array.isArray(data?.users) ? (data.users as Record<string, unknown>[]) : []} />
       {canManageUsers(whoami.can) ? <PreRegisterForm initialClientId={params.id} onDone={load} /> : null}

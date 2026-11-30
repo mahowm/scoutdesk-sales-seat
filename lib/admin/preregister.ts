@@ -54,10 +54,18 @@ export function preregisterFormError(input: {
   clientId: string;
   branchId: string;
   allBranches: boolean;
+  creatingClient?: boolean;
+  companyName?: string;
+  branchName?: string;
 }): string | null {
   if (!input.email.trim()) return "Email is required.";
   if (!rolesForKind(input.kind).includes(input.role)) return "Choose a role.";
   if (input.kind === "staff") return null;
+  if (input.creatingClient) {
+    if (!input.companyName?.trim()) return "Company name is required.";
+    if (!input.branchName?.trim()) return "First branch name is required.";
+    return null;
+  }
   if (!input.clientId) return "Choose a client.";
   if (!input.allBranches && !input.branchId) return "Choose a branch, or tick all branches.";
   return null;
