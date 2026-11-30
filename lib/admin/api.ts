@@ -55,6 +55,26 @@ export function adminGetClient(supabase: SupabaseClient, clientId: string) {
   return call<Record<string, unknown>>(supabase, "admin_get_client", { p_client_id: clientId });
 }
 
+export function adminGetClientSuspension(supabase: SupabaseClient, clientId: string) {
+  return call<{ suspended?: boolean; last?: Record<string, unknown> | null }>(supabase, "admin_get_client_suspension", {
+    p_client_id: clientId,
+  });
+}
+
+export function adminDisableSignup(supabase: SupabaseClient, input: { clientId: string; note: string }) {
+  return call<Record<string, unknown>>(supabase, "admin_disable_signup", {
+    p_client_id: input.clientId,
+    p_note: input.note.trim(),
+  });
+}
+
+export function adminReenableSignup(supabase: SupabaseClient, input: { clientId: string; note: string }) {
+  return call<Record<string, unknown>>(supabase, "admin_reenable_signup", {
+    p_client_id: input.clientId,
+    p_note: input.note.trim(),
+  });
+}
+
 export function adminUpdateClient(
   supabase: SupabaseClient,
   input: {
@@ -95,6 +115,15 @@ export type AdminUserRow = {
   invited_at: string | null;
   created_at: string | null;
   note: string | null;
+  signup?: boolean | null;
+  requested_company?: string | null;
+  role_note?: string | null;
+  phone?: string | null;
+  invite_status?: string | null;
+  invite_sent_at?: string | null;
+  request_id?: string | null;
+  source?: string | null;
+  booking_ref?: string | null;
 };
 
 export function adminListUsers(

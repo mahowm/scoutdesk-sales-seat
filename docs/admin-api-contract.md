@@ -331,6 +331,14 @@ Rejected stays staff-undo only. Won and expired are locked. A lost lead can retu
 
 `23505` is "A client with that name already exists" or "That email is already linked". `22023` is shown as the database wrote it, including "not a valid UK postcode". `42501` is "You need to be a staff admin with MFA". If the create functions are missing, the form says "New clients arrive shortly". If invite fields come back null, the form says "Access granted" and does not claim an email was sent.
 
+## 22. Instant website sign-up (0073, staging)
+A website booking is created as a client straight away. There is no approve or reject call. `admin_list_users` still returns `source` and `booking_ref`. A website sign-up is an ordinary `client_user` row with `source = 'website_pilot'`. The Users table shows a Website sign-up tag and the booking ref.
+
+The first code is checked with `verifyOtp` type `invite`, then type `email` if that fails. A later sign-in uses `signInWithOtp` with `shouldCreateUser: false`. `my_access_status()` returns `next_step: open_desk` at aal1 for an approved client with no factor, so they enter the seat. `contact_opshand` is the switched-off screen. Staff alerts use `list_notifications` / `notification_counts` with kinds `new_signup`, `signup_existing_account`, `signup_failed` and `signup_code_failed`.
+
+## 23. Sign-up suspension (0072, staging)
+`admin_disable_signup(p_client_id, p_note)` and `admin_reenable_signup(p_client_id, p_note)` need a note of at least 3 characters. `admin_get_client_suspension(p_client_id)` returns `{ suspended, last }`. `last.bans[]` is the manual Supabase Auth ban checklist (`ban_status` `manual_required` until Auth shows them banned). While `suspended` is true the client page hides Change status. `55000` from a status change is "This client is suspended. Re-enable sign-up before changing its status."
+
 ## Suggested admin menu
 | Menu item | Page | Functions |
 |---|---|---|

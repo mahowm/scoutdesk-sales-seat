@@ -53,6 +53,7 @@ test("totp_required from my_access_status overrides the factor guess, and its ab
   assert.equal(destinationFromAccess(null), null);
   assert.equal(destinationFromAccess({ next_step: "open_desk" }), null);
   assert.equal(destinationFromAccess({ totp_required: false, next_step: "open_desk" }), "/");
+  assert.equal(destinationFromAccess({ totp_required: false, next_step: "contact_opshand" }), "/ready");
   assert.equal(destinationFromAccess({ totp_required: true, next_step: "verify_totp" }), "/mfa");
   assert.equal(destinationFromAccess({ totp_required: true, next_step: "set_up_totp" }), "/mfa?next=/admin");
 });
@@ -64,6 +65,7 @@ test("the login screen is email-code only", async () => {
   assert.equal(source.includes("signInWithPassword"), false);
   assert.equal(source.includes('type="password"'), false);
   assert.equal(source.includes("shouldCreateUser: false"), true);
+  assert.ok(source.indexOf('type: "invite"') >= 0 && source.indexOf('type: "invite"') < source.indexOf('type: "email"'));
 });
 
 test("staff without a factor enrol, clients do not see a QR", () => {

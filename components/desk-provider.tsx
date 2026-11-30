@@ -21,6 +21,7 @@ import { unreadCount } from "@/lib/sequences/model";
 import { NotificationMenu } from "@/components/sequences/notification-menu";
 import { readAccessHint } from "@/lib/auth/access-status";
 import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
+import { routeForNextStep } from "@/lib/signup/flow";
 import { SecurityBanner } from "@/components/auth/security-banner";
 import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
@@ -102,6 +103,14 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     let cancelled = false;
     void (async () => {
       try {
+        if (supabase && !actAsSession) {
+          const hint = await readAccessHint(supabase);
+          const stepped = hint ? destinationFromAccess(hint) ?? routeForNextStep(hint.next_step) : null;
+          if (stepped && stepped !== "/" && stepped !== pathname) {
+            if (!cancelled) router.replace(stepped);
+            return;
+          }
+        }
         const next = await sales.getMyProfile();
         if (cancelled) return;
         setProfile(next);

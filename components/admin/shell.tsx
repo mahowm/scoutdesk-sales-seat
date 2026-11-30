@@ -8,8 +8,9 @@ import { menuFor, normalizeCan } from "@/lib/admin/access";
 import { clientHomeDuringActAs } from "@/lib/sales/routing";
 import { isAalStepUpMessage, STAFF_AUTHENTICATOR_PATH } from "@/lib/auth/guard";
 import { adminWhoami, type AdminWhoami } from "@/lib/admin/api";
-import { adminSequenceCounts } from "@/lib/sequences/api";
-import { approvalBadge } from "@/lib/sequences/model";
+import { adminSequenceCounts, notificationCounts } from "@/lib/sequences/api";
+import { approvalBadge, unreadCount } from "@/lib/sequences/model";
+import { NotificationMenu } from "@/components/sequences/notification-menu";
 import { AdminProvider } from "@/components/admin/context";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
@@ -30,6 +31,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const [checked, setChecked] = useState(false);
   const [acting, setActing] = useState(false);
   const [sequenceBadge, setSequenceBadge] = useState(0);
+  const [unread, setUnread] = useState(0);
 
   useEffect(() => {
     if (!supabase) {
@@ -81,6 +83,21 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       })
       .catch(() => {
         if (!cancelled) setSequenceBadge(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, whoami, pathname]);
+
+  useEffect(() => {
+    if (!supabase || !whoami) return;
+    let cancelled = false;
+    void notificationCounts(supabase, null)
+      .then((counts) => {
+        if (!cancelled) setUnread(unreadCount(counts));
+      })
+      .catch(() => {
+        if (!cancelled) setUnread(0);
       });
     return () => {
       cancelled = true;
@@ -140,9 +157,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center justify-between gap-3 px-4 py-4">
             <div>
               <BrandLogo tone="dark" href="/admin" />
-              <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">
-                Admin · {whoami.role}
-              </p>
+              <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">Admin · {whoami.role}</p>
             </div>
             <button
               type="button"
@@ -161,7 +176,19 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             </button>
           </div>
         </aside>
-        <main className="min-w-0 px-4 py-6 md:px-8 md:py-8">{children}</main>
+        <main className="min-w-0 px-4 py-6 md:px-8 md:py-8">
+          <div className="mb-4 flex justify-end">
+            <NotificationMenu
+              supabase={supabase}
+              session={null}
+              unread={unread}
+              onRead={() => {
+                void notificationCounts(supabase, null).then((counts) => setUnread(unreadCount(counts))).catch(() => setUnread(0));
+              }}
+            />
+          </div>
+          {children}
+        </main>
       </div>
     </AdminProvider>
   );

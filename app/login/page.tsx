@@ -60,11 +60,13 @@ function LoginForm() {
     if (!supabase) return;
     setBusy(true);
     setError(null);
-    const { error: verifyError } = await supabase.auth.verifyOtp({
-      email: email.trim(),
-      token: code.trim(),
-      type: "email",
-    });
+    const emailAddress = email.trim();
+    const token = code.trim();
+    // The first code is an invite. A later email code fails that check and falls back.
+    let verifyError = (await supabase.auth.verifyOtp({ email: emailAddress, token, type: "invite" })).error;
+    if (verifyError) {
+      verifyError = (await supabase.auth.verifyOtp({ email: emailAddress, token, type: "email" })).error;
+    }
     if (verifyError) {
       setBusy(false);
       setError(emailCodeError(verifyError.message));

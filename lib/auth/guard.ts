@@ -32,10 +32,14 @@ export type AccessHint = { totp_required?: boolean; next_step?: string } | null;
  * Staging my_access_status().totp_required. Null means the field is absent
  * (live, before 0070) and the caller should keep the factor check.
  */
-export function destinationFromAccess(status: AccessHint): "/" | "/mfa" | "/mfa?next=/admin" | null {
+export function destinationFromAccess(status: AccessHint): "/" | "/mfa" | "/mfa?next=/admin" | "/ready" | "/signup/profile" | "/signup/request" | null {
   if (!status || typeof status.totp_required !== "boolean") return null;
+  if (status.next_step === "contact_opshand") return "/ready";
   if (status.next_step === "set_up_totp") return STAFF_AUTHENTICATOR_PATH;
   if (status.totp_required || status.next_step === "verify_totp") return "/mfa";
+  if (status.next_step === "set_up_profile") return "/signup/profile";
+  if (status.next_step === "request_access") return "/signup/request";
+  if (status.next_step === "wait_for_approval") return "/ready";
   return "/";
 }
 

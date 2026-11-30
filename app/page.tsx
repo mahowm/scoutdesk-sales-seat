@@ -7,6 +7,7 @@ import { createSalesClient } from "@/lib/sales/rpc";
 import { pathUsingAccessStatus, readAccessHint } from "@/lib/auth/access-status";
 import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
 import { isNotAClientUser, postAuthDestination } from "@/lib/sales/routing";
+import { routeForNextStep } from "@/lib/signup/flow";
 import { createClient } from "@/lib/supabase/client";
 import { LoadingScreen } from "@/components/ui";
 
@@ -24,10 +25,18 @@ export default function HomePage() {
     // Role is the signed-in user. An act-as cookie must not make staff look like a client.
     const sales = createSalesClient(supabase, null);
     let cancelled = false;
-    void sales
-      .getMyProfile()
+    void (async () => {
+      const hint = await readAccessHint(supabase);
+      if (cancelled) return;
+      const stepped = hint ? destinationFromAccess(hint) ?? routeForNextStep(hint.next_step) : null;
+      if (stepped && stepped !== "/") {
+        router.replace(stepped);
+        return;
+      }
+      return sales.getMyProfile();
+    })()
       .then((profile) => {
-        if (cancelled) return;
+        if (cancelled || !profile) return;
         router.replace(
           postAuthDestination({
             profileError: null,
