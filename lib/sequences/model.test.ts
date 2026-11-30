@@ -9,13 +9,16 @@ import {
   diffLines,
   displayTitle,
   leadsLine,
+  LINK_WITHDRAW_FIRST,
   linkCallArgs,
+  linkResultNotice,
   newStepKey,
   parseCard,
   parseComments,
   parseNotifications,
   parseSteps,
   pendingLabel,
+  pendingLinkLine,
   placeStep,
   refVersion,
   suggestedLink,
@@ -96,6 +99,7 @@ test("a save conflict, a wrong-state action, and a rejected step stay clear", ()
   assert.equal(sequenceErrorText("PT409", "version mismatch"), SAVE_CONFLICT);
   assert.equal(sequenceErrorText("55000", "only an awaiting version can be approved"), WRONG_STATE);
   assert.equal(sequenceErrorText("22023", "type must be one of signal, qualify"), "type must be one of signal, qualify");
+  assert.equal(sequenceErrorText("55000", "withdraw first", "link"), LINK_WITHDRAW_FIRST);
   assert.equal(sequenceErrorText(null, "read_only act-as session: writes are refused"), "This session is read-only.");
 });
 
@@ -109,6 +113,18 @@ test("link back sits on the link call, and a suggested partner is a chip", () =>
   });
   assert.equal(suggestedLink({}), null);
   assert.equal(parseNotifications([{ notification_id: "n1", title: "Changes requested", ref: "SEQ-DAWS-0001", created_at: "2026-11-30T14:00:00Z" }])[0].ref, "SEQ-DAWS-0001");
+  assert.equal(linkResultNotice({ applied: true, pending_approval: true, link: { status: "pending_approval", link_back: "skipped: already linked" } }), "Link change awaiting approval. Link back was skipped: already linked.");
+  assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "set" } }), "Link saved. The other sequence links back.");
+  assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "pending_approval" } }), "Link saved. The link back is awaiting approval.");
+  const card = parseCard({
+    sequence_id: "s1",
+    ref: "SEQ-DAWS-0001",
+    status: "live",
+    linked_sequence: { ref: "SEQ-DAWS-0002", client_label: "Used vans", kind: "feeds" },
+    pending_link: { version_id: "v3", to: { ref: "SEQ-DAWS-0004", name: "Solar installers", kind: "related" } },
+  });
+  assert.match(pendingLinkLine(card?.pending_link ?? null) || "", /Link change awaiting approval: Solar installers/);
+  assert.equal(diffLines({ link_changed: { from: { name: "Used vans", kind: "feeds" }, to: { name: "Solar installers", kind: "related" } } })[0].text, "Link: Used vans (Feeds) → Solar installers (Related)");
 });
 
 test("badges and diffs stay on client-facing words", () => {

@@ -38,7 +38,10 @@ import {
   parseComments,
   parseEvents,
   parseVersion,
+  LINK_WITHDRAW_FIRST,
+  linkResultNotice,
   pendingLabel,
+  pendingLinkLine,
   refVersion,
   stepsEditable,
   suggestedLink,
@@ -177,6 +180,21 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
     }
   }
 
+  async function saveLink(input: { linked: string | null; kind: string; linkBack: boolean }) {
+    if (!card) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await setSequenceLink(supabase, actAsSession, { sequenceId: card.sequence_id, ...input });
+      setNotice(linkResultNotice(result));
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The link was not saved.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function startSuggested() {
     if (!card || !suggestion || !clientId) return;
     setBusy(true);
@@ -266,6 +284,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
       {!archiveAllowed(card.status) && writable ? <p className="text-sm text-muted">Pause it before archiving.</p> : null}
 
       <section className="card grid gap-3 p-4">
+        <p className="text-sm text-muted">Name, label and who it is for save straight away, including while a version is waiting for approval.</p>
         <Field label="Name">
           <input className="input" value={name} disabled={!writable || busy} onChange={(event) => setName(event.target.value)} onBlur={() => { if (name.trim() && name !== card.name) void saveIdentity({ name }); }} />
         </Field>
@@ -284,7 +303,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
               onChange={(event) => {
                 const next = event.target.value;
                 setLinkTo(next);
-                void run(() => setSequenceLink(supabase, actAsSession, { sequenceId: card.sequence_id, linked: next || null, kind: linkKind, linkBack }), "Link saved.");
+                void saveLink({ linked: next || null, kind: linkKind, linkBack });
               }}
             >
               <option value="">None</option>
@@ -299,7 +318,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
               onChange={(event) => {
                 const next = event.target.value;
                 setLinkKind(next);
-                void run(() => setSequenceLink(supabase, actAsSession, { sequenceId: card.sequence_id, linked: linkTo, kind: next, linkBack }), "Link saved.");
+                void saveLink({ linked: linkTo, kind: next, linkBack });
               }}
             >
               <option value="leads_sold_to">{linkKindLabel("leads_sold_to")}</option>
@@ -314,12 +333,14 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
                 onChange={(event) => {
                   const next = event.target.checked;
                   setLinkBack(next);
-                  if (linkTo) void run(() => setSequenceLink(supabase, actAsSession, { sequenceId: card.sequence_id, linked: linkTo, kind: linkKind, linkBack: next }), "Link saved.");
+                  if (linkTo) void saveLink({ linked: linkTo, kind: linkKind, linkBack: next });
                 }}
               />
               Link back
             </label>
           </div>
+          {versionStatus === "awaiting_approval" ? <p className="text-sm text-muted">{LINK_WITHDRAW_FIRST}</p> : null}
+          {pendingLinkLine(card.pending_link) ? <p className="text-sm">{pendingLinkLine(card.pending_link)}</p> : null}
         </Field>
         {suggestion ? (
           <div className="flex flex-wrap items-center gap-3 rounded-xl bg-moss px-3 py-2 text-sm text-pine">
@@ -389,7 +410,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
         {diff ? (
           diff.length === 0 ? <p className="text-sm text-muted">No changes against the live version.</p> : (
             <ul className="card grid gap-2 p-4 text-sm">
-              {diff.map((line) => <li key={`${line.kind}-${line.text}`}>{line.kind}: {line.text}</li>)}
+              {diff.map((line) => <li key={`${line.kind}-${line.text}`}>{line.kind === "link" ? line.text : `${line.kind}: ${line.text}`}</li>)}
             </ul>
           )
         ) : null}

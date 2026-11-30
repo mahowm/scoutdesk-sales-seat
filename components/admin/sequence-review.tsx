@@ -141,7 +141,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
       </div>
       {diff.length > 0 ? (
         <ul className="text-sm text-muted">
-          {diff.map((line) => <li key={`${line.kind}-${line.text}`}>{line.kind}: {line.text}</li>)}
+          {diff.map((line) => <li key={`${line.kind}-${line.text}`}>{line.kind === "link" ? line.text : `${line.kind}: ${line.text}`}</li>)}
         </ul>
       ) : <p className="text-sm text-muted">No labelled changes.</p>}
       <div className="grid gap-3 lg:grid-cols-2">

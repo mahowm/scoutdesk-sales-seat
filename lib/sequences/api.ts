@@ -31,6 +31,8 @@ export const SEQUENCE_RPC = {
   adminApprove: "admin_approve_sequence_version",
   adminChanges: "admin_request_sequence_changes",
   adminReject: "admin_reject_sequence_version",
+  connectorQueue: "admin_connector_queue",
+  updateConnector: "admin_update_connector_queue",
 } as const;
 
 export class SequenceError extends Error {
@@ -136,14 +138,15 @@ export function saveSequenceDraft(
     audience?: string | null;
   },
 ) {
-  return clientCall(supabase, SEQUENCE_RPC.saveDraft, {
+  const args: Record<string, unknown> = {
     p_sequence_id: input.sequenceId,
     p_definition: input.definition === undefined ? null : input.definition,
     p_expected_version: input.expectedVersion,
-    p_name: input.name ?? null,
-    p_client_label: input.clientLabel ?? null,
-    p_audience_summary: input.audience ?? null,
-  }, session);
+  };
+  if (input.name != null) args.p_name = input.name;
+  if (input.clientLabel != null) args.p_client_label = input.clientLabel;
+  if (input.audience != null) args.p_audience_summary = input.audience;
+  return clientCall(supabase, SEQUENCE_RPC.saveDraft, args, session);
 }
 
 export function submitSequence(supabase: SupabaseClient, session: string | null, versionId: string, note: string) {
@@ -162,12 +165,17 @@ export function resumeSequence(supabase: SupabaseClient, session: string | null,
   return clientCall(supabase, SEQUENCE_RPC.resume, { p_sequence_id: sequenceId, p_note: note || null }, session);
 }
 
-export function setSequenceLink(
+export async function setSequenceLink(
   supabase: SupabaseClient,
   session: string | null,
   input: { sequenceId: string; linked: string | null; kind?: string; linkBack?: boolean },
 ) {
-  return clientCall(supabase, SEQUENCE_RPC.setLink, linkCallArgs(input), session);
+  try {
+    return await clientCall(supabase, SEQUENCE_RPC.setLink, linkCallArgs(input), session);
+  } catch (err) {
+    if (err instanceof SequenceError && err.code === "55000") throw new SequenceError(sequenceErrorText("55000", err.message, "link"), "55000");
+    throw err;
+  }
 }
 
 export function archiveSequence(supabase: SupabaseClient, session: string | null, sequenceId: string, reason: string) {
@@ -248,6 +256,18 @@ export function adminRejectSequence(supabase: SupabaseClient, input: { versionId
 
 export function staffPauseSequence(supabase: SupabaseClient, sequenceId: string, reason: string) {
   return staffCall(supabase, SEQUENCE_RPC.pause, { p_sequence_id: sequenceId, p_reason: reason || null });
+}
+
+export function adminConnectorQueue(supabase: SupabaseClient, status?: string | null) {
+  return staffCall(supabase, SEQUENCE_RPC.connectorQueue, { p_status: status || null });
+}
+
+export function adminUpdateConnector(supabase: SupabaseClient, input: { id: string; status: string; note?: string }) {
+  return staffCall(supabase, SEQUENCE_RPC.updateConnector, {
+    p_id: input.id,
+    p_status: input.status,
+    p_note: input.note || null,
+  });
 }
 
 export function staffResumeSequence(supabase: SupabaseClient, sequenceId: string, note: string) {

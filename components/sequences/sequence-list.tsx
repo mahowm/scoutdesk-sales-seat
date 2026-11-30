@@ -16,6 +16,7 @@ import {
   linkKindLabel,
   parseCards,
   pendingLabel,
+  pendingLinkLine,
   refVersion,
   canEditFlag,
 } from "@/lib/sequences/model";
@@ -137,6 +138,7 @@ export function SequenceList() {
                     {linkKindLabel(linked.kind)}: {linked.client_label || linked.name || linked.ref}
                   </p>
                 ) : null}
+                {pendingLinkLine(card.pending_link) ? <p className="mt-1 text-sm">{pendingLinkLine(card.pending_link)}</p> : null}
                 {leads ? <p className="mt-1 text-sm">{leads}</p> : null}
               </Link>
             </li>

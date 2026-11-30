@@ -5,6 +5,8 @@ export const SAVE_CONFLICT = "someone else edited this, reload";
 export const WRONG_STATE = "That action does not fit the current state.";
 export const LIVE_KEEPS_RUNNING = "The live version keeps running until this update is approved.";
 export const APPROVAL_GOES_LIVE = "Approval puts this live straight away.";
+export const LINK_AWAITING = "Link change awaiting approval";
+export const LINK_WITHDRAW_FIRST = "Withdraw the pending update first to change the link";
 export const SCOUT_HANDOFF_EVENT = "sd-scout-handoff";
 
 export const SEQUENCE_STATUSES = [
@@ -74,6 +76,11 @@ export type SequenceVersion = {
   settings: Record<string, unknown>;
 };
 
+export type PendingLink = {
+  toLabel: string | null;
+  kind: string;
+};
+
 export type SequenceCard = {
   sequence_id: string;
   ref: string;
@@ -89,6 +96,7 @@ export type SequenceCard = {
   last_edited_at: string | null;
   last_edited_by: string;
   linked_sequence: SequenceLink | null;
+  pending_link: PendingLink | null;
   leads_last_30_days: number | null;
   live_version: number | null;
   latest_version: number | null;
@@ -126,9 +134,10 @@ export function isMissingSequenceRpc(code?: string | null, message?: string | nu
   return /could not find the function|schema cache|does not exist/i.test(message || "");
 }
 
-export function sequenceErrorText(code?: string | null, message?: string | null): string {
+export function sequenceErrorText(code?: string | null, message?: string | null, action?: "link"): string {
   const detail = message?.trim() || "";
   if (code === "PT409" || code === "409" || /\bPT409\b/.test(detail)) return SAVE_CONFLICT;
+  if (code === "55000" && action === "link") return LINK_WITHDRAW_FIRST;
   if (code === "55000") return WRONG_STATE;
   if (/read_only act-as/i.test(detail)) return "This session is read-only.";
   if (isMissingSequenceRpc(code, detail)) return SEQUENCES_LATER;
@@ -220,6 +229,7 @@ export function parseCard(value: unknown): SequenceCard | null {
     last_edited_at: text(row.last_edited_at) || null,
     last_edited_by: personName(row.last_edited_by),
     linked_sequence: linkOf(row.linked_sequence),
+    pending_link: parsePendingLink(row.pending_link),
     leads_last_30_days: typeof row.leads_last_30_days === "number" ? row.leads_last_30_days : null,
     live_version: live.version,
     latest_version: latest.version,
@@ -441,7 +451,52 @@ export function needsLiveEditFirst(versionStatus: string | null, sequenceStatus:
   return sequenceStatus === "live" || sequenceStatus === "paused";
 }
 
-export type DiffLine = { kind: "added" | "removed" | "moved" | "changed" | "settings"; text: string };
+export type DiffLine = { kind: "added" | "removed" | "moved" | "changed" | "settings" | "link"; text: string };
+
+function linkEnd(value: unknown): string {
+  if (value == null) return "no link";
+  const row = record(value);
+  if (!row) return "no link";
+  const name = text(row.client_label) || text(row.name) || text(row.ref) || "a sequence";
+  const kind = text(row.kind);
+  return kind ? `${name} (${linkKindLabel(kind)})` : name;
+}
+
+export function parsePendingLink(value: unknown): PendingLink | null {
+  const row = record(value);
+  if (!row) return null;
+  if (row.to == null) return { toLabel: null, kind: "" };
+  const to = record(row.to);
+  if (!to) return { toLabel: null, kind: "" };
+  return {
+    toLabel: text(to.client_label) || text(to.name) || text(to.ref) || "Another sequence",
+    kind: text(to.kind),
+  };
+}
+
+export function pendingLinkLine(link: PendingLink | null): string | null {
+  if (!link) return null;
+  if (!link.toLabel) return `${LINK_AWAITING}. The link will be removed.`;
+  const kind = link.kind ? ` (${linkKindLabel(link.kind)})` : "";
+  return `${LINK_AWAITING}: ${link.toLabel}${kind}`;
+}
+
+/** What set_sequence_link says back: set now, waiting for approval, or a skipped link back. */
+export function linkResultNotice(data: unknown): string {
+  const row = record(data) ?? {};
+  const link = record(row.link) ?? {};
+  const status = text(link.status);
+  const waiting = row.pending_approval === true || status === "pending_approval";
+  const parts = [waiting ? `${LINK_AWAITING}.` : "Link saved."];
+  const back = link.link_back;
+  if (back === "set" || back === true) parts.push("The other sequence links back.");
+  else if (back === "pending_approval") parts.push("The link back is awaiting approval.");
+  else if (typeof back === "string" && /^skipped\b/i.test(back)) {
+    const reason = back.replace(/^skipped:\s*/i, "").trim();
+    parts.push(reason ? `Link back was skipped: ${reason}.` : "Link back was skipped.");
+  }
+  return parts.join(" ");
+}
 
 export function diffLines(value: unknown): DiffLine[] {
   const row = record(value);
@@ -471,6 +526,8 @@ export function diffLines(value: unknown): DiffLine[] {
     const names = Object.keys(settings).filter((field) => !HIDDEN_FIELD.test(field));
     if (names.length) lines.push({ kind: "settings", text: `Settings: ${names.join(", ")}` });
   }
+  const linkChange = record(row.link_changed);
+  if (linkChange) lines.push({ kind: "link", text: `Link: ${linkEnd(linkChange.from)} → ${linkEnd(linkChange.to)}` });
   return lines;
 }
 
