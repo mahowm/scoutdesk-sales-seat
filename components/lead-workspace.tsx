@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import {
   companiesHouseUrl,
   ensureFirstMessageCompliance,
+  fitLinkedInConnectNote,
   safeHttpUrl,
   safeLinkedInProfileUrl,
 } from "@/lib/compliance";
@@ -635,7 +636,12 @@ function DraftCard({
 }) {
   const contact = contactById(lead, draft.personId);
   const email = contact && lead.email_permitted ? visibleEmail(true, contact) : null;
-  const prepared = draft.firstMessage ? ensureFirstMessageCompliance(draft.body) : { text: draft.body, appended: false };
+  const prepared =
+    draft.asset === "linkedin_connect"
+      ? { text: fitLinkedInConnectNote(draft.body) }
+      : draft.firstMessage
+        ? ensureFirstMessageCompliance(draft.body)
+        : { text: draft.body, appended: false };
   const [senderId, setSenderId] = useState<SenderId>("own_mailbox");
   const [sendMessage, setSendMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -734,22 +740,12 @@ function DraftCard({
         </h3>
         <span className="text-xs uppercase tracking-wide text-muted">{draft.channel}</span>
       </div>
-      <p className="mt-2 text-sm text-pine">A person reviews this and sends it. Nothing leaves ScoutDesk on its own.</p>
       {draft.subject ? <p className="mt-3 text-sm"><span className="text-muted">Subject · </span>{draft.subject}</p> : null}
       <pre className="mt-3 whitespace-pre-wrap rounded-xl bg-paper p-3 font-sans text-sm"><Highlighted text={prepared.text} /></pre>
+      {draft.asset === "linkedin_connect" ? (
+        <p className="mt-2 text-xs text-muted">{prepared.text.length}/300</p>
+      ) : null}
       <Button className="mt-3" variant="secondary" onClick={() => void copyNote()}>Copy</Button>
-      {draft.firstMessage ? (
-        <p className="mt-2 text-xs text-muted">
-          {prepared.appended
-            ? "A transparency line and opt-out were added because the draft did not include one. Leave them in what you send."
-            : "This draft already includes an opt-out. Leave that line in what you send."}
-        </p>
-      ) : draft.channel === "call" ? (
-        <p className="mt-2 text-xs text-muted">Call brief for you. It is not a message to the contact.</p>
-      ) : null}
-      {draft.overLimit ? (
-        <p className="mt-2 text-xs text-warn">LinkedIn caps a connection note at 300 characters. Shorten it there, and keep the opt-out.</p>
-      ) : null}
       {interactive ? (
       <>
       <div className="mt-4 flex flex-wrap items-center gap-2">

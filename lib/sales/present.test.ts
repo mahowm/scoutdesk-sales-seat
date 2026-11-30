@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ensureFirstMessageCompliance } from "../compliance";
+import { ensureFirstMessageCompliance, fitLinkedInConnectNote, NATURAL_OPT_OUT } from "../compliance";
 import { buildMailto } from "../sender/mailto";
 import {
   allocationTone,
@@ -51,6 +51,44 @@ test("a first message keeps an existing opt-out and adds one when it is missing"
   assert.match(added.text, /opt out/);
   const again = ensureFirstMessageCompliance(added.text);
   assert.equal(again.appended, false);
+});
+
+test("a LinkedIn connection note stays within 300 and uses one short opt-out", () => {
+  const added = fitLinkedInConnectNote("Hello from the depot.");
+  assert.ok(added.length <= 300);
+  assert.ok(added.endsWith(NATURAL_OPT_OUT));
+  assert.equal(added.includes("publicly available"), false);
+  assert.equal(fitLinkedInConnectNote(added), added);
+
+  const kept = "Hello from the depot. If it's not for you, just say and I won't chase.";
+  assert.equal(fitLinkedInConnectNote(kept), kept);
+
+  const formal = 'Hello from the depot. Reply with "opt out" if you prefer.';
+  const formalFit = fitLinkedInConnectNote(formal);
+  assert.equal(formalFit, formal);
+  assert.equal(formalFit.includes(NATURAL_OPT_OUT), false);
+
+  const sentence = "This is a full sentence about the depot.";
+  const many = Array.from({ length: 12 }, () => sentence).join(" ");
+  const trimmed = fitLinkedInConnectNote(many);
+  assert.ok(trimmed.length <= 300);
+  assert.ok(trimmed.endsWith(NATURAL_OPT_OUT));
+  assert.match(trimmed, /depot\.\n\nIf it's not for you/);
+
+  const words = Array.from({ length: 80 }, () => "fleet").join(" ");
+  const wordFit = fitLinkedInConnectNote(words);
+  assert.ok(wordFit.length <= 300);
+  assert.ok(wordFit.endsWith(NATURAL_OPT_OUT));
+  const body = wordFit.slice(0, wordFit.length - NATURAL_OPT_OUT.length).trim();
+  assert.match(body, /fleet$/);
+  assert.equal(body.includes("flee "), false);
+
+  const withOpt = `${many} If you would rather I did not, reply opt out.`;
+  const keptLong = fitLinkedInConnectNote(withOpt);
+  assert.ok(keptLong.length <= 300);
+  assert.match(keptLong, /opt out\.$/);
+  assert.equal(keptLong.includes(NATURAL_OPT_OUT), false);
+  assert.match(keptLong, /depot\./);
 });
 
 test("mailto keeps a short body and drops a huge one onto the clipboard path", () => {

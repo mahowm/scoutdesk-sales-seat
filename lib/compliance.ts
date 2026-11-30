@@ -11,6 +11,88 @@ export function ensureFirstMessageCompliance(body: string): { text: string; appe
   return { text: `${trimmed}\n\n${TRANSPARENCY_LINE}`, appended: true };
 }
 
+export const LINKEDIN_NOTE_LIMIT = 300;
+
+export const NATURAL_OPT_OUT = "If it's not for you, just say and I won't chase.";
+
+const NATURAL_OPT_OUT_RE =
+  /opt[\s-]?out|unsubscribe|do not contact|don't contact|stop emailing|stop writing|rather i didn't|not for you|won['’]t chase|no need to reply|feel free to ignore|just say and i won['’]t/i;
+
+/** LinkedIn connection notes only. Email still uses the formal first-message line. */
+export function fitLinkedInConnectNote(body: string): string {
+  const trimmed = body.trim();
+  if (!trimmed) return NATURAL_OPT_OUT;
+  if (NATURAL_OPT_OUT_RE.test(trimmed)) return fitExistingOptOut(trimmed, LINKEDIN_NOTE_LIMIT);
+  return appendAndFit(trimmed, NATURAL_OPT_OUT, LINKEDIN_NOTE_LIMIT);
+}
+
+function appendAndFit(body: string, ending: string, limit: number): string {
+  const budget = limit - ending.length - 2;
+  const fitted = trimBodyToBudget(body, budget);
+  if (!fitted) return ending.length <= limit ? ending : trimAtWord(ending, limit);
+  const note = `${fitted}\n\n${ending}`;
+  return note.length <= limit ? note : trimAtWord(note, limit);
+}
+
+function fitExistingOptOut(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const ranges = sentenceRanges(text);
+  let optIndex = -1;
+  for (let i = ranges.length - 1; i >= 0; i -= 1) {
+    if (NATURAL_OPT_OUT_RE.test(ranges[i].text)) {
+      optIndex = i;
+      break;
+    }
+  }
+  if (optIndex < 0) return trimBodyToBudget(text, limit);
+  const ending = ranges[optIndex].text.trim();
+  const before = text.slice(0, ranges[optIndex].start).trim();
+  const budget = limit - ending.length - (before ? 2 : 0);
+  const body = budget > 0 ? trimBodyToBudget(before, budget) : "";
+  if (!body) return ending.length <= limit ? ending : trimAtWord(ending, limit);
+  const combined = `${body}\n\n${ending}`;
+  return combined.length <= limit ? combined : trimAtWord(combined, limit);
+}
+
+function sentenceRanges(text: string): { start: number; text: string }[] {
+  const ranges: { start: number; text: string }[] = [];
+  const re = /[^.!?]*[.!?]+(?:\s|$)|[^.!?]+$/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text))) {
+    const raw = match[0];
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const offset = raw.indexOf(trimmed);
+    ranges.push({ start: match.index + offset, text: trimmed });
+  }
+  return ranges;
+}
+
+function trimBodyToBudget(body: string, budget: number): string {
+  const clean = body.trim();
+  if (budget <= 0) return "";
+  if (clean.length <= budget) return clean;
+  const ends = [...clean.matchAll(/[.!?](?=\s|$)/g)];
+  let best = "";
+  for (const match of ends) {
+    const slice = clean.slice(0, (match.index ?? 0) + 1).trim();
+    if (slice.length <= budget) best = slice;
+    else break;
+  }
+  if (best) return best;
+  return trimAtWord(clean, budget);
+}
+
+function trimAtWord(text: string, max: number): string {
+  const clean = text.trim();
+  if (max <= 0) return "";
+  if (clean.length <= max) return clean;
+  const slice = clean.slice(0, max + 1);
+  const lastSpace = Math.max(slice.lastIndexOf(" "), slice.lastIndexOf("\n"));
+  if (lastSpace <= 0) return "";
+  return slice.slice(0, lastSpace).replace(/[\s,;:–—-]+$/u, "").trim();
+}
+
 const PLACEHOLDER = /\[[^\]]*(?:BDM|sender)[^\]]*\]/gi;
 
 export function findPlaceholders(text: string): string[] {

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ensureFirstMessageCompliance, safeLinkedInProfileUrl } from "@/lib/compliance";
+import { fitLinkedInConnectNote, safeLinkedInProfileUrl } from "@/lib/compliance";
 import { londonDate, stageLabel } from "@/lib/format";
 import { allocationLabel, isOpenLead, queueCandidates, type QueuePerson } from "@/lib/sales/present";
 import type { LeadDetail, LeadSummary } from "@/lib/sales/types";
@@ -123,7 +123,7 @@ export function LinkedInQueue() {
       ) : null}
       <ol className="grid gap-3">
         {(people ?? []).map((person, index) => {
-          const prepared = ensureFirstMessageCompliance(person.note);
+          const noteText = fitLinkedInConnectNote(person.note);
           const profileUrl = safeLinkedInProfileUrl(person.profileUrl);
           return (
             <li key={person.personId} className="card p-4">
@@ -135,20 +135,13 @@ export function LinkedInQueue() {
                 {[person.jobTitle, person.company].filter(Boolean).join(" · ")} · {stageLabel(person.leadState)} ·{" "}
                 {allocationLabel(person.daysLeft)}
               </p>
-              <pre className="mt-3 whitespace-pre-wrap rounded-xl bg-paper p-3 font-sans text-sm">{prepared.text}</pre>
-              <p className="mt-2 text-xs text-muted">
-                {prepared.appended
-                  ? "A transparency line and opt-out were added. Keep them in the note you paste."
-                  : "The note already includes an opt-out. Leave that line in."}
-              </p>
-              {person.overLimit || prepared.text.length > 300 ? (
-                <p className="mt-1 text-xs text-warn">LinkedIn caps a connection note at 300 characters. Shorten it there, and keep the opt-out.</p>
-              ) : null}
+              <pre className="mt-3 whitespace-pre-wrap rounded-xl bg-paper p-3 font-sans text-sm">{noteText}</pre>
+              <p className="mt-2 text-xs text-muted">{noteText.length}/300</p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <Button
                   onClick={() => {
                     void navigator.clipboard
-                      .writeText(prepared.text)
+                      .writeText(noteText)
                       .then(() => setNote("Copied. Open their profile and send when you're ready."))
                       .catch(() => setError("Clipboard was blocked. Select the note and copy it."));
                   }}

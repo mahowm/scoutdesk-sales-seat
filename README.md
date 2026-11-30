@@ -137,7 +137,7 @@ Every draft is reviewed and sent by a person.
 - Email is shown only when the lead has `email_permitted` and the address is `provider_verified` or `published`.
 - A phone number is shown only when it is TPS/CTPS clear and callable. Registered, unchecked, expired, and masked values stay in the payload and are not rendered.
 - A company switchboard arrives as a phone row on the top-ranked contact, flagged with `type`, `kind`, or `is_switchboard`. It is labelled **Office switchboard** on the company, and it is never shown as that person's direct line.
-- A first email or LinkedIn note keeps its opt-out. If the draft has none, the seat appends a transparency line and opt-out before copying.
+- A first email keeps its opt-out. If the draft has none, the seat appends a transparency line before copying. A LinkedIn connection note ends with a short opt-out when the draft has none, and the note that is shown or copied stays within 300 characters.
 - **Record opt-out** calls `opted_out` for that contact.
 
 ## Tasks, notes, and the activity list
