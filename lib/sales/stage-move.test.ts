@@ -1,26 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { stageDrop } from "./stage-move";
+import { allowedFromRefusal, localAllowedStages, stageMovePlan, stageMovedTitle } from "./stage-move";
 
-test("a board drop uses the record_outcome event for that stage", () => {
-  assert.deepEqual(stageDrop("published", "accepted"), { action: "move", event: "accepted", details: null });
-  assert.deepEqual(stageDrop("accepted", "in_outreach"), { action: "move", event: "contacted", details: null });
-  assert.deepEqual(stageDrop("in_outreach", "won"), { action: "move", event: "sale_done", details: null });
-  assert.deepEqual(stageDrop("published", "lost"), { action: "move", event: "lost", details: "reason" });
-  assert.deepEqual(stageDrop("accepted", "rejected"), { action: "move", event: "rejected", details: "reason" });
-  assert.deepEqual(stageDrop("in_outreach", "meeting_arranged"), { action: "move", event: "meeting_arranged", details: "when" });
-  assert.deepEqual(stageDrop("rejected", "accepted"), { action: "move", event: "accepted", details: null });
+test("open stages can move forward, back to New, and into a meeting", () => {
+  assert.deepEqual(stageMovePlan("published", "accepted"), { action: "move", details: null });
+  assert.deepEqual(stageMovePlan("accepted", "published"), { action: "move", details: null });
+  assert.deepEqual(stageMovePlan("in_outreach", "accepted"), { action: "move", details: null });
+  assert.deepEqual(stageMovePlan("meeting_arranged", "in_outreach"), { action: "move", details: null });
+  assert.deepEqual(stageMovePlan("lost", "in_outreach"), { action: "move", details: null });
+  assert.deepEqual(stageMovePlan("in_outreach", "meeting_arranged"), { action: "move", details: "when" });
+  assert.deepEqual(stageMovePlan("accepted", "lost"), { action: "move", details: "reason" });
+  assert.deepEqual(stageMovePlan("published", "rejected"), { action: "move", details: "reason" });
+  assert.deepEqual(stageMovePlan("meeting_arranged", "won"), { action: "move", details: "deal" });
 });
 
-test("dropping on the same column does nothing", () => {
-  assert.deepEqual(stageDrop("accepted", "accepted"), { action: "ignore" });
+test("rejected, won and expired stays are locked, and the same column is ignored", () => {
+  assert.equal(stageMovePlan("rejected", "accepted").action, "refuse");
+  assert.equal(stageMovePlan("won", "lost").action, "refuse");
+  assert.equal(stageMovePlan("expired", "published").action, "refuse");
+  assert.deepEqual(stageMovePlan("accepted", "accepted"), { action: "ignore" });
+  assert.deepEqual(localAllowedStages("rejected"), []);
+  assert.deepEqual(localAllowedStages("won"), []);
 });
 
-test("stages record_outcome cannot reach are refused", () => {
-  assert.equal(stageDrop("meeting_arranged", "in_outreach").action, "refuse");
-  assert.equal(stageDrop("in_outreach", "published").action, "refuse");
-  assert.equal(stageDrop("published", "expired").action, "refuse");
-  assert.equal(stageDrop("won", "lost").action, "refuse");
-  assert.equal(stageDrop("lost", "accepted").action, "refuse");
-  assert.equal(stageDrop("accepted", "accepted").action, "ignore");
+test("a dry refusal list replaces the local rules", () => {
+  assert.deepEqual(allowedFromRefusal(["published", "lost"]), ["published", "lost"]);
+  assert.equal(allowedFromRefusal(null), null);
+  assert.equal(stageMovePlan("accepted", "won", ["published"]).action, "refuse");
+  assert.equal(stageMovePlan("accepted", "published", ["published"]).action, "move");
+});
+
+test("a stage_moved timeline entry names both stages", () => {
+  assert.equal(stageMovedTitle("in_outreach", "published"), "Moved from In outreach to New");
+  assert.equal(stageMovedTitle("published", "meeting_arranged"), "Moved from New to Meeting");
 });

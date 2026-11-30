@@ -311,6 +311,15 @@ Staff only and read-only. `p_lead_id` accepts a lead id or a published lead id. 
 
 `{ headline, about_summary, current_title, current_company, current_title_since, seniority, previous_roles[{company,title,from,to}], skills[], education[{school,degree,to}], recent_posts[], sources{profile}, fetched_at{profile}, stale }`. There is no `posting_frequency`. `sources` and `fetched_at` have only `profile`. `recent_posts` is empty for now. Do not show reaction or comment counts. `has_career_history` is on `admin_list_leads` and `admin_review_queue`. It is not on `sales.list_leads` until 0058, where it will be the last column.
 
+## 17. `sales.move_lead_stage` (0064, staging)
+`move_lead_stage(p_published_lead_id uuid, p_to_state text, p_reason_code text default null, p_occurred_at timestamptz default null, p_note text default null, p_act_as_session uuid default null, p_deal_value_gbp numeric default null)` returns jsonb.
+
+`p_to_state` is one of `published` (the New column), `accepted`, `in_outreach`, `meeting_arranged`, `won`, `lost`, `rejected`. Success is `{ applied: true, from_state, to_state, feedback_id, event, lead_state, allocation, next_follow_up_at }`. A refusal writes nothing and returns `{ applied: false, error, message, allowed_to_states[] }`. `P0002` means the lead was not found. `42501` is an auth failure. Calling it with the lead's current state is a dry refusal and still returns `allowed_to_states`.
+
+Lost and Rejected need `p_reason_code`. Meeting arranged needs `p_occurred_at`. Won may take `p_deal_value_gbp` (zero or more). `event` is a normal client outcome when one already makes that move, and `stage_moved` when it does not. The seat timeline shows `stage_moved` as "Moved from X to Y".
+
+Rejected stays staff-undo only. Won and expired are locked. A lost lead can return to In outreach while its allocation is still active and no other open lead exists for the company.
+
 ## Suggested admin menu
 | Menu item | Page | Functions |
 |---|---|---|

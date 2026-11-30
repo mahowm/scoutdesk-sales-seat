@@ -236,6 +236,19 @@ export type OutcomeInput = {
   followUpAt?: string | null;
 };
 
+export type MoveLeadStageResult = {
+  applied: boolean;
+  from_state?: string;
+  to_state?: string;
+  error?: string | null;
+  message?: string | null;
+  feedback_id?: string;
+  event?: string;
+  lead_state?: string;
+  allowed_to_states?: string[] | null;
+  next_follow_up_at?: string | null;
+};
+
 export type OutcomeResult = {
   applied: boolean;
   error?: string;

@@ -44,11 +44,15 @@ export function LeadBoard({
   stages,
   leads,
   readOnly,
+  allowed,
+  onDragLead,
   onDrop,
 }: {
   stages: string[];
   leads: LeadSummary[];
   readOnly: boolean;
+  allowed: readonly string[] | null;
+  onDragLead: (lead: LeadSummary | null) => void;
   onDrop: (lead: LeadSummary, to: string) => void;
 }) {
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -74,14 +78,30 @@ export function LeadBoard({
     <DndContext
       sensors={sensors}
       collisionDetection={closestCorners}
-      onDragStart={(event: DragStartEvent) => setActiveId(String(event.active.id))}
-      onDragCancel={() => setActiveId(null)}
-      onDragEnd={finish}
+      onDragStart={(event: DragStartEvent) => {
+        const id = String(event.active.id);
+        setActiveId(id);
+        onDragLead(leads.find((lead) => lead.published_lead_id === id) ?? null);
+      }}
+      onDragCancel={() => {
+        setActiveId(null);
+        onDragLead(null);
+      }}
+      onDragEnd={(event) => {
+        onDragLead(null);
+        finish(event);
+      }}
     >
       <p className="sr-only">Press space on Move to pick up a lead, arrow keys to choose a column, then space to drop it. On a touch screen, press and hold the card.</p>
       <div className="grid grid-flow-col auto-cols-[minmax(16rem,1fr)] gap-3 overflow-x-auto pb-2">
         {stages.map((stage) => (
-          <StageColumn key={stage} stage={stage} leads={leads.filter((lead) => lead.lead_state === stage)} readOnly={readOnly} />
+          <StageColumn
+            key={stage}
+            stage={stage}
+            leads={leads.filter((lead) => lead.lead_state === stage)}
+            readOnly={readOnly}
+            dimmed={active != null && stage !== active.lead_state && allowed != null && !allowed.includes(stage)}
+          />
         ))}
       </div>
       <DragOverlay>
@@ -95,13 +115,24 @@ export function LeadBoard({
   );
 }
 
-function StageColumn({ stage, leads, readOnly }: { stage: string; leads: LeadSummary[]; readOnly: boolean }) {
-  const { setNodeRef, isOver } = useDroppable({ id: columnId(stage), disabled: readOnly });
+function StageColumn({
+  stage,
+  leads,
+  readOnly,
+  dimmed,
+}: {
+  stage: string;
+  leads: LeadSummary[];
+  readOnly: boolean;
+  dimmed: boolean;
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id: columnId(stage), disabled: readOnly || dimmed });
   return (
     <section
       ref={setNodeRef}
-      className={cx("min-h-40 min-w-0 rounded-xl p-1", isOver && "bg-moss outline outline-2 outline-copper")}
+      className={cx("min-h-40 min-w-0 rounded-xl p-1", isOver && "bg-moss outline outline-2 outline-copper", dimmed && "opacity-40")}
       aria-label={stageLabel(stage)}
+      aria-disabled={dimmed || undefined}
     >
       <h2 className="mb-2 flex items-center justify-between px-1 text-sm font-semibold text-muted">
         {stageLabel(stage)}
