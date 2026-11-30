@@ -10,13 +10,12 @@ import {
   invitedLabel,
   isSelfSignup,
   isSignupAlert,
+  signupAlertClient,
   isWebsiteBooking,
   loginErrorText,
-  matchSignupClient,
   routeForNextStep,
   safeFormReset,
   signupChoiceError,
-  signupCompanyName,
   signupDashboard,
   suspensionNoteError,
 } from "./flow";
@@ -87,16 +86,13 @@ test("approval takes one branch or all branches", () => {
   assert.equal(signupChoiceError({ clientId: "c", branchId: "", allBranches: true, role: "member" }), null);
 });
 
-test("sign-up alerts name the workspace and a suspension note is required", () => {
+test("a sign-up alert is one of the four kinds, and a suspension note is required", () => {
   assert.equal(isSignupAlert("new_signup"), true);
+  assert.equal(isSignupAlert("signup_code_failed"), true);
   assert.equal(isSignupAlert("link_changed"), false);
-  assert.equal(
-    signupCompanyName("New sign-up: Northwind (Ada)", "Booking SD-1. Ada <a@b.co>. New workspace Northwind Pilot (code NP1, status onboarding)."),
-    "Northwind Pilot",
-  );
-  assert.equal(signupCompanyName("Sign-up for existing account: Depot Co (Sam)", "This e-mail is already pre-registered for client Depot Co."), "Depot Co");
-  assert.equal(matchSignupClient("Northwind Pilot", [{ id: "c1", name: "Northwind Pilot" }]), "c1");
-  assert.equal(matchSignupClient("Missing", [{ id: "c1", name: "Northwind Pilot" }]), null);
+  assert.equal(signupAlertClient({ kind: "new_signup", clientId: "client-1" }), "client-1");
+  assert.equal(signupAlertClient({ kind: "signup_failed", clientId: null }), null);
+  assert.equal(signupAlertClient({ kind: "link_changed", clientId: "client-1" }), null);
   assert.equal(suspensionNoteError("no"), "A note of at least 3 characters is required.");
   assert.equal(suspensionNoteError("spam"), null);
   assert.equal(banChecklist([{ user_id: "u1", email: "a@b.co", ban_status: "manual_required" }])[0].email, "a@b.co");

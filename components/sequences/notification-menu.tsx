@@ -3,11 +3,10 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { adminDisableSignup, adminListClients } from "@/lib/admin/api";
-import { clientChoices } from "@/lib/admin/preregister";
+import { adminDisableSignup, adminGetClient } from "@/lib/admin/api";
 import { listNotifications, markNotificationsRead } from "@/lib/sequences/api";
 import { parseNotifications, type SeatNotification } from "@/lib/sequences/model";
-import { banChecklist, isSignupAlert, matchSignupClient, signupCompanyName, suspensionNoteError, type BanRow } from "@/lib/signup/flow";
+import { banChecklist, isSignupAlert, signupAlertClient, suspensionNoteError, type BanRow } from "@/lib/signup/flow";
 import { formatWhen } from "@/lib/format";
 import { Button, Field, Notice } from "@/components/ui";
 
@@ -25,7 +24,6 @@ export function NotificationMenu({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<SeatNotification[]>([]);
-  const [clients, setClients] = useState<{ id: string; name: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [disabling, setDisabling] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -39,18 +37,8 @@ export function NotificationMenu({
     void listNotifications(supabase, session, true)
       .then((result) => {
         if (!cancelled) {
-          const next = parseNotifications(result);
-          setItems(next);
+          setItems(parseNotifications(result));
           setError(null);
-          if (next.some((item) => isSignupAlert(item.kind) && !item.clientId)) {
-            void adminListClients(supabase)
-              .then((rows) => {
-                if (!cancelled) setClients(clientChoices(rows ?? []));
-              })
-              .catch(() => {
-                if (!cancelled) setClients([]);
-              });
-          }
         }
       })
       .catch((err: unknown) => {
@@ -74,9 +62,18 @@ export function NotificationMenu({
     if (item.ref) router.push(`/sequences/${item.ref}`);
   }
 
-  function clientFor(item: SeatNotification): string | null {
-    if (item.clientId) return item.clientId;
-    return matchSignupClient(signupCompanyName(item.title, item.body), clients);
+  async function openClient(clientId: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      await adminGetClient(supabase, clientId);
+      setOpen(false);
+      router.push(`/admin/clients/${clientId}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not open that client.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function disable(clientId: string) {
@@ -141,21 +138,21 @@ export function NotificationMenu({
           ) : null}
           {items.map((item) => {
             const signup = isSignupAlert(item.kind);
-            const clientId = signup ? clientFor(item) : null;
+            const clientId = signupAlertClient(item);
             return (
               <span key={item.id} className="grid gap-1 rounded-lg px-2 py-2 text-sm hover:bg-sky">
                 <button type="button" className="text-left" onClick={() => { if (!signup) void openItem(item); }}>
                   <span className="block font-semibold">{item.title}</span>
+                  {item.bookingRef ? <span className="block text-xs font-semibold">{item.bookingRef}</span> : null}
                   {item.body ? <span className="block whitespace-normal break-words text-muted">{item.body}</span> : null}
                   {item.at ? <span className="block text-xs text-muted">{formatWhen(item.at)}</span> : null}
                 </button>
-                {signup ? (
+                {clientId ? (
                   <span className="flex flex-wrap gap-2">
-                    <Button type="button" disabled={!clientId} onClick={() => { if (clientId) router.push(`/admin/clients/${clientId}`); }}>Open client</Button>
-                    <Button type="button" variant="secondary" disabled={!clientId} onClick={() => { setError(null); setDisabling(clientId); }}>Disable sign-up</Button>
+                    <Button type="button" disabled={busy} onClick={() => void openClient(clientId)}>Open client</Button>
+                    <Button type="button" variant="secondary" disabled={busy} onClick={() => { setError(null); setDisabling(clientId); }}>Disable sign-up</Button>
                   </span>
                 ) : null}
-                {signup && !clientId ? <span className="text-xs text-muted">No workspace was created for this alert.</span> : null}
                 {disabling && disabling === clientId ? (
                   <span className="grid gap-2">
                     <Field label="Note" hint="At least 3 characters.">

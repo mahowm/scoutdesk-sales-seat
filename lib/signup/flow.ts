@@ -123,20 +123,10 @@ export function isSignupAlert(kind: string | null | undefined): boolean {
   return (SIGNUP_ALERT_KINDS as readonly string[]).includes(kind ?? "");
 }
 
-/** The bell does not return client_id, so the company is read from the alert text. */
-export function signupCompanyName(title: string, body: string): string | null {
-  const workspace = body.match(/New workspace\s+(.+?)\s+\(code\b/);
-  if (workspace?.[1]?.trim()) return workspace[1].trim();
-  const named = body.match(/for client\s+([^.]*)/);
-  if (named?.[1]?.trim()) return named[1].trim();
-  const titled = title.match(/:\s*(.+?)(?:\s+\(|$)/);
-  return titled?.[1]?.trim() || null;
-}
-
-export function matchSignupClient(name: string | null, clients: { id: string; name: string }[]): string | null {
-  if (!name) return null;
-  const wanted = name.trim().toLowerCase();
-  return clients.find((client) => client.name.trim().toLowerCase() === wanted)?.id ?? null;
+/** Open client and Disable sign-up only when the alert carries a client id. */
+export function signupAlertClient(item: { kind?: string | null; clientId?: string | null }): string | null {
+  if (!isSignupAlert(item.kind) || !item.clientId) return null;
+  return item.clientId;
 }
 
 export function suspensionNoteError(note: string): string | null {

@@ -383,6 +383,7 @@ export type SeatNotification = {
   body: string;
   ref: string | null;
   clientId: string | null;
+  bookingRef: string | null;
   at: string | null;
 };
 
@@ -401,6 +402,7 @@ export function parseNotifications(value: unknown): SeatNotification[] {
       body: text(row.body),
       ref: text(row.ref) || null,
       clientId: text(row.client_id) || null,
+      bookingRef: text(row.booking_ref) || null,
       at: text(row.created_at) || null,
     });
   }
