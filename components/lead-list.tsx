@@ -7,6 +7,8 @@ import { CareerMark } from "@/components/linkedin-background";
 import { LeadBoard } from "@/components/lead-board";
 import { hasCareerHistory, listLeadGlance } from "@/lib/sales/list-glance";
 import { formatDay, stageLabel } from "@/lib/format";
+import { pickerReasons, type FeedbackReasonLoad } from "@/lib/sales/feedback-reasons";
+import { useFeedbackReasons } from "@/lib/sales/use-feedback-reasons";
 import { REASON_OPTIONS } from "@/lib/sales/outcomes";
 import {
   ALL_STAGES,
@@ -48,7 +50,8 @@ type PendingMove = {
 };
 
 export function LeadList() {
-  const { sales, readOnly, profile } = useDesk();
+  const { sales, readOnly, profile, supabase } = useDesk();
+  const reasonLoad = useFeedbackReasons(supabase);
   const [leads, setLeads] = useState<LeadSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
@@ -235,6 +238,7 @@ export function LeadList() {
       {pending ? (
         <StageDetails
           move={pending}
+          reasonLoad={reasonLoad}
           onCancel={() => setPending(null)}
           onConfirm={(extra) => {
             const current = pending;
@@ -287,10 +291,12 @@ export function LeadList() {
 
 function StageDetails({
   move,
+  reasonLoad,
   onCancel,
   onConfirm,
 }: {
   move: PendingMove;
+  reasonLoad: FeedbackReasonLoad | null;
   onCancel: () => void;
   onConfirm: (extra: { reasonCode?: string; occurredAt?: string; dealValueGbp?: number }) => void;
 }) {
@@ -298,7 +304,7 @@ function StageDetails({
   const [when, setWhen] = useState("");
   const [deal, setDeal] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const reasons = move.details === "reason" ? REASON_OPTIONS[move.to] ?? [] : [];
+  const reasons = move.details === "reason" ? pickerReasons(reasonLoad, move.to, REASON_OPTIONS[move.to] ?? []) : [];
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -349,7 +355,7 @@ function StageDetails({
           </Field>
         ) : null}
         <div className="flex flex-wrap gap-2">
-          <Button type="submit">Record and move</Button>
+          <Button type="submit" disabled={move.details === "reason" && reasonLoad === null}>Record and move</Button>
           <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>
         </div>
       </form>
