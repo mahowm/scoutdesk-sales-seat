@@ -16,6 +16,9 @@ import { createSalesClient, SalesError, type SalesClient } from "@/lib/sales/rpc
 import { londonDate } from "@/lib/format";
 import { dueTaskCount } from "@/lib/sales/task-due";
 import { PROFILE_BANNER, holdProfilePrompt, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
+import { notificationCounts } from "@/lib/sequences/api";
+import { unreadCount } from "@/lib/sequences/model";
+import { NotificationMenu } from "@/components/sequences/notification-menu";
 import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
@@ -71,6 +74,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [unfilled, setUnfilled] = useState<string[]>([]);
   const [todayCount, setTodayCount] = useState(0);
+  const [sequenceUnread, setSequenceUnread] = useState(0);
 
   const sales = useMemo(
     () => (supabase ? createSalesClient(supabase, actAsSession) : null),
@@ -216,6 +220,21 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   }, [sales, profile]);
 
   useEffect(() => {
+    if (!supabase || !profile) return;
+    let cancelled = false;
+    void notificationCounts(supabase, actAsSession)
+      .then((counts) => {
+        if (!cancelled) setSequenceUnread(unreadCount(counts));
+      })
+      .catch(() => {
+        if (!cancelled) setSequenceUnread(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, profile, actAsSession]);
+
+  useEffect(() => {
     if (historyChecked && !showHistory && profile && pathname.startsWith("/act-as/history")) {
       router.replace("/leads");
     }
@@ -310,15 +329,29 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
           <nav className="flex gap-1 overflow-x-auto px-2 pb-3 md:block md:px-2">
             {nav.map((item) => {
               const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+              const className = cx(
+                "block whitespace-nowrap rounded-lg px-3 py-2 text-sm",
+                active ? "bg-rail-soft text-white" : "text-paper/80 hover:bg-rail-soft",
+              );
+              if (item.href === "/sequences") {
+                return (
+                  <div key={item.href} className="relative flex items-center">
+                    <Link href={item.href} className={cx(className, "flex-1")}>{item.label}</Link>
+                    <NotificationMenu
+                      supabase={supabase}
+                      session={actAsSession}
+                      unread={sequenceUnread}
+                      onRead={() => {
+                        void notificationCounts(supabase, actAsSession)
+                          .then((counts) => setSequenceUnread(unreadCount(counts)))
+                          .catch(() => setSequenceUnread(0));
+                      }}
+                    />
+                  </div>
+                );
+              }
               return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={cx(
-                    "block whitespace-nowrap rounded-lg px-3 py-2 text-sm",
-                    active ? "bg-rail-soft text-white" : "text-paper/80 hover:bg-rail-soft",
-                  )}
-                >
+                <Link key={item.href} href={item.href} className={className}>
                   {item.label}
                   {item.href === "/today" && todayCount > 0 ? (
                     <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white">{todayCount}</span>

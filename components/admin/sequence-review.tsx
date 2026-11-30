@@ -1,0 +1,249 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { useAdmin } from "@/components/admin/context";
+import { StepEditor } from "@/components/sequences/step-editor";
+import { AdminPage } from "@/components/admin/ui";
+import { Button, Field, Notice } from "@/components/ui";
+import {
+  adminApproveSequence,
+  adminRejectSequence,
+  adminRequestChanges,
+  adminSequenceReview,
+  staffPauseSequence,
+  staffResumeSequence,
+  staffSaveDraft,
+} from "@/lib/sequences/api";
+import {
+  APPROVAL_GOES_LIVE,
+  definitionForSave,
+  diffLines,
+  displayTitle,
+  parseCard,
+  parseVersion,
+  refVersion,
+  setupTasks,
+  staffMay,
+  staffSourceLines,
+  type DiffLine,
+  type SequenceStep,
+} from "@/lib/sequences/model";
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+export function SequenceReview({ versionId }: { versionId: string }) {
+  const { supabase, whoami } = useAdmin();
+  const gates = staffMay(whoami.can);
+  const [title, setTitle] = useState("Sequence");
+  const [refLine, setRefLine] = useState("");
+  const [sequenceId, setSequenceId] = useState("");
+  const [status, setStatus] = useState("");
+  const [versionStatus, setVersionStatus] = useState("");
+  const [expectedVersion, setExpectedVersion] = useState(0);
+  const [baseSteps, setBaseSteps] = useState<SequenceStep[]>([]);
+  const [steps, setSteps] = useState<SequenceStep[]>([]);
+  const [savedSteps, setSavedSteps] = useState<SequenceStep[]>([]);
+  const [settings, setSettings] = useState<Record<string, unknown>>({});
+  const [reviewRaw, setReviewRaw] = useState<unknown[]>([]);
+  const [diff, setDiff] = useState<DiffLine[]>([]);
+  const [showSources, setShowSources] = useState(false);
+  const [canDecide, setCanDecide] = useState(false);
+  const [own, setOwn] = useState(false);
+  const [note, setNote] = useState("");
+  const [reason, setReason] = useState("");
+  const [stepKey, setStepKey] = useState("");
+  const [liveBy, setLiveBy] = useState("");
+  const [tasks, setTasks] = useState("");
+  const [pauseReason, setPauseReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(() => {
+    void adminSequenceReview(supabase, versionId)
+      .then((result) => {
+        const row = asRecord(result);
+        const card = parseCard(row.sequence);
+        const review = parseVersion(row.review_version);
+        const base = parseVersion(row.base_version);
+        const sequence = asRecord(row.sequence);
+        setSequenceId(typeof sequence.sequence_id === "string" ? sequence.sequence_id : card?.sequence_id || "");
+        setStatus(typeof sequence.status === "string" ? sequence.status : card?.status || "");
+        setTitle(card ? displayTitle(card) : "Sequence");
+        setRefLine(card ? refVersion(card) : "");
+        setReviewRaw(Array.isArray(asRecord(row.review_version).steps) ? asRecord(row.review_version).steps as unknown[] : []);
+        if (review) {
+          setSteps(review.steps);
+          setSavedSteps(review.steps);
+          setSettings(review.settings);
+          setVersionStatus(review.status);
+          setExpectedVersion(review.version);
+        }
+        setBaseSteps(base?.steps ?? []);
+        setDiff(diffLines(row.client_diff || row.diff));
+        setCanDecide(row.can_decide !== false);
+        setOwn(row.is_own_submission === true);
+        setError(null);
+      })
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : "This review could not be opened."));
+  }, [supabase, versionId]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const mayApprove = gates.approve && canDecide && versionStatus === "awaiting_approval";
+  const mayEdit = gates.edit && (versionStatus === "draft" || versionStatus === "changes_requested");
+
+  async function decide(action: () => Promise<unknown>, done: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+      setMessage(done);
+      load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That was not saved.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <AdminPage title={title} description={refLine || "Review this version against the one that is live."}>
+      <Link href="/admin/sequences" className="text-sm text-muted">All versions</Link>
+      {error ? <Notice tone="danger">{error}</Notice> : null}
+      {message ? <Notice tone="good">{message}</Notice> : null}
+      {own ? <Notice>You submitted this. You can still approve it.</Notice> : null}
+      <p className="text-sm">{APPROVAL_GOES_LIVE}</p>
+
+      {gates.pause && sequenceId ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <input className="input w-56" placeholder="Reason" value={pauseReason} onChange={(event) => setPauseReason(event.target.value)} aria-label="Pause reason" />
+          {status === "live" ? (
+            <Button type="button" variant="secondary" disabled={busy} onClick={() => void decide(() => staffPauseSequence(supabase, sequenceId, pauseReason), "Paused.")}>Pause</Button>
+          ) : null}
+          {status === "paused" ? (
+            <Button type="button" disabled={busy} onClick={() => void decide(() => staffResumeSequence(supabase, sequenceId, pauseReason), "Resumed.")}>Resume</Button>
+          ) : null}
+        </div>
+      ) : null}
+
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-serif text-2xl">Against the live version</h2>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={showSources} onChange={(event) => setShowSources(event.target.checked)} />
+          Show sources
+        </label>
+      </div>
+      {diff.length > 0 ? (
+        <ul className="text-sm text-muted">
+          {diff.map((line) => <li key={`${line.kind}-${line.text}`}>{line.kind === "link" ? line.text : `${line.kind}: ${line.text}`}</li>)}
+        </ul>
+      ) : <p className="text-sm text-muted">No labelled changes.</p>}
+      <div className="grid gap-3 lg:grid-cols-2">
+        <StepColumn title="Live" steps={baseSteps} raw={[]} showSources={false} />
+        <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} />
+      </div>
+
+      {mayEdit ? (
+        <section className="grid gap-3">
+          <h2 className="font-serif text-2xl">Edit draft</h2>
+          <StepEditor steps={steps} disabled={busy} onChange={setSteps} />
+          <Button
+            type="button"
+            disabled={busy || JSON.stringify(steps) === JSON.stringify(savedSteps)}
+            onClick={() => void decide(() => staffSaveDraft(supabase, {
+              sequenceId,
+              expectedVersion,
+              definition: definitionForSave(steps, settings),
+            }), "Draft saved.")}
+          >
+            Save draft
+          </Button>
+        </section>
+      ) : null}
+
+      {mayApprove ? (
+        <section className="card grid gap-3 p-4">
+          <h2 className="font-serif text-2xl">Decision</h2>
+          <Field label="Note" hint="Optional for approval. Required when you ask for changes or reject.">
+            <textarea className="textarea" value={note} onChange={(event) => setNote(event.target.value)} />
+          </Field>
+          <Field label="Step" hint="Optional. Which step the change is about.">
+            <select className="select" value={stepKey} onChange={(event) => setStepKey(event.target.value)}>
+              <option value="">Whole sequence</option>
+              {steps.map((step) => <option key={step.key} value={step.key}>{step.client_label}</option>)}
+            </select>
+          </Field>
+          <Field label="Go live by" hint="Optional. A date we record. Nothing waits on it.">
+            <input className="input" type="date" value={liveBy} onChange={(event) => setLiveBy(event.target.value)} />
+          </Field>
+          <Field label="Setup tasks" hint="Optional. One task on each line.">
+            <textarea className="textarea" value={tasks} onChange={(event) => setTasks(event.target.value)} />
+          </Field>
+          <Field label="Reject reason">
+            <input className="input" value={reason} onChange={(event) => setReason(event.target.value)} />
+          </Field>
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" disabled={busy} onClick={() => void decide(() => adminApproveSequence(supabase, {
+              versionId,
+              note,
+              liveBy: liveBy || null,
+              setupTasks: setupTasks(tasks) ?? null,
+            }), "Approved. This version is live.")}
+            >
+              Approve and go live
+            </Button>
+            <Button type="button" variant="secondary" disabled={busy || note.trim().length < 3} onClick={() => void decide(() => adminRequestChanges(supabase, { versionId, note: note.trim(), stepKey: stepKey || null }), "Sent back for changes.")}>
+              Ask for changes
+            </Button>
+            <Button type="button" variant="danger" disabled={busy || reason.trim().length < 3 || note.trim().length < 3} onClick={() => void decide(() => adminRejectSequence(supabase, { versionId, reason: reason.trim(), note: note.trim() }), "Rejected.")}>
+              Reject
+            </Button>
+          </div>
+        </section>
+      ) : (
+        <p className="text-sm text-muted">
+          {!gates.approve ? "You cannot approve sequences." : !canDecide ? "You cannot decide this version." : "This version is not waiting for a decision."}
+        </p>
+      )}
+    </AdminPage>
+  );
+}
+
+function StepColumn({
+  title,
+  steps,
+  raw,
+  showSources,
+}: {
+  title: string;
+  steps: SequenceStep[];
+  raw: unknown[];
+  showSources: boolean;
+}) {
+  return (
+    <section className="card p-4">
+      <h3 className="font-serif text-xl">{title}</h3>
+      {steps.length === 0 ? <p className="mt-2 text-sm text-muted">No steps.</p> : null}
+      <ol className="mt-3 grid gap-3">
+        {steps.map((step) => {
+          const sources = showSources ? staffSourceLines(raw.find((item) => {
+            const row = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
+            return row?.key === step.key;
+          })) : [];
+          return (
+            <li key={step.key}>
+              <p className="text-sm font-semibold">{step.client_label}</p>
+              {sources.length > 0 ? <p className="text-xs text-muted">{sources.join(" · ")}</p> : null}
+            </li>
+          );
+        })}
+      </ol>
+    </section>
+  );
+}

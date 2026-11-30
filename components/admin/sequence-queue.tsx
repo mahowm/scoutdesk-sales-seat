@@ -1,0 +1,144 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { adminListClients } from "@/lib/admin/api";
+import { useAdmin } from "@/components/admin/context";
+import { AdminPage } from "@/components/admin/ui";
+import { EmptyState, Notice } from "@/components/ui";
+import { adminSequenceQueue } from "@/lib/sequences/api";
+import {
+  displayTitle,
+  parseCard,
+  queueTabs,
+  refVersion,
+  type SequenceCard,
+} from "@/lib/sequences/model";
+
+type QueueItem = {
+  id: string;
+  card: SequenceCard;
+  versionId: string;
+  version: number | null;
+  summary: string;
+  own: boolean;
+};
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+function parseItems(value: unknown): { items: QueueItem[]; counts: unknown } {
+  const row = asRecord(value);
+  const raw = Array.isArray(row.items) ? row.items : [];
+  const items = raw.map((item, index) => {
+    const entry = asRecord(item);
+    const version = asRecord(entry.version);
+    const card = parseCard(entry.sequence);
+    if (!card) return null;
+    const versionId = typeof version.version_id === "string" ? version.version_id : "";
+    const summary = asRecord(entry.diff_summary);
+    const added = typeof summary.added === "number" ? summary.added : 0;
+    const removed = typeof summary.removed === "number" ? summary.removed : 0;
+    const changed = typeof summary.changed === "number" ? summary.changed : 0;
+    return {
+      id: versionId || `${card.ref}-${index}`,
+      card,
+      versionId,
+      version: typeof version.version === "number" ? version.version : card.latest_version,
+      summary: [added ? `${added} added` : "", removed ? `${removed} removed` : "", changed ? `${changed} changed` : ""].filter(Boolean).join(", "),
+      own: entry.is_own_submission === true,
+    };
+  }).filter((item): item is QueueItem => item !== null && item.versionId !== "");
+  return { items, counts: row.counts };
+}
+
+export function SequenceQueue() {
+  const { supabase } = useAdmin();
+  const [status, setStatus] = useState("awaiting_approval");
+  const [clientId, setClientId] = useState("");
+  const [clients, setClients] = useState<Array<{ id: string; name: string }>>([]);
+  const [items, setItems] = useState<QueueItem[]>([]);
+  const [tabs, setTabs] = useState(queueTabs(null));
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    void adminListClients(supabase)
+      .then((rows) => {
+        setClients((rows ?? []).map((row) => ({
+          id: String(row.client_id || ""),
+          name: String(row.name || "Client"),
+        })).filter((row) => row.id));
+      })
+      .catch(() => setClients([]));
+  }, [supabase]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    void adminSequenceQueue(supabase, status, clientId || null)
+      .then((result) => {
+        if (cancelled) return;
+        const parsed = parseItems(result);
+        setItems(parsed.items);
+        setTabs(queueTabs(parsed.counts));
+        setError(null);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setItems([]);
+        setError(err instanceof Error ? err.message : "The queue could not be loaded.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [clientId, status, supabase]);
+
+  return (
+    <AdminPage title="Sequences" description="Versions waiting for a decision. Approving puts that version live.">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="text-sm text-muted" htmlFor="sequence-client">Client</label>
+        <select id="sequence-client" className="select max-w-xs" value={clientId} onChange={(event) => setClientId(event.target.value)}>
+          <option value="">All clients</option>
+          {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+        </select>
+      </div>
+      <div className="flex gap-2 overflow-x-auto" role="tablist" aria-label="Queue status">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={status === tab.id}
+            className={status === tab.id ? "btn btn-primary" : "btn btn-secondary"}
+            onClick={() => setStatus(tab.id)}
+          >
+            {tab.label} {tab.count}
+          </button>
+        ))}
+      </div>
+      {error ? <Notice tone="danger">{error}</Notice> : null}
+      {loading ? <p className="text-sm text-muted">Loading the queue…</p> : null}
+      {!loading && !error && items.length === 0 ? <EmptyState title="Nothing in this tab" body="No sequence versions have this status." /> : null}
+      <ul className="grid gap-3">
+        {items.map((item) => (
+          <li key={item.id}>
+            <Link href={`/admin/sequences/${item.versionId}`} className="card block p-4 hover:outline hover:outline-1 hover:outline-copper">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <h2 className="font-serif text-2xl">{displayTitle(item.card)}</h2>
+                <span className="text-xs text-muted">{item.card.client_name}</span>
+              </div>
+              <p className="mt-1 text-xs text-muted">{refVersion({ ...item.card, latest_version: item.version })}</p>
+              {item.summary ? <p className="mt-2 text-sm">{item.summary}</p> : null}
+              {item.own ? <p className="mt-2 text-sm">You submitted this. You can still approve it.</p> : null}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </AdminPage>
+  );
+}

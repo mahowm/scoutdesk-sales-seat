@@ -5,6 +5,9 @@ export type AdminCan = {
   manage_users: boolean;
   settings: boolean;
   publish: boolean;
+  approve_sequences?: boolean;
+  edit_sequences?: boolean;
+  pause_sequences?: boolean;
 };
 
 export type AdminMenuItem = {
@@ -25,6 +28,7 @@ export const ADMIN_MENU: AdminMenuItem[] = [
   { href: "/admin/spend", label: "Spend" },
   { href: "/admin/connections", label: "Connections" },
   { href: "/admin/sequences", label: "Sequences" },
+  { href: "/admin/connectors", label: "Connector queue" },
   { href: "/admin/settings", label: "Settings" },
   { href: "/admin/audit", label: "Activity" },
   { href: "/admin/tasks", label: "Tasks" },
@@ -39,6 +43,9 @@ export function normalizeCan(value: unknown): AdminCan {
     manage_users: Boolean(can.manage_users),
     settings: Boolean(can.settings),
     publish: Boolean(can.publish),
+    approve_sequences: Boolean(can.approve_sequences),
+    edit_sequences: Boolean(can.edit_sequences),
+    pause_sequences: Boolean(can.pause_sequences),
   };
 }
 

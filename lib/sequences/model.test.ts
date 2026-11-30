@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  SAVE_CONFLICT,
+  WRONG_STATE,
+  approvalBadge,
+  clientMayWrite,
+  definitionForSave,
+  diffLines,
+  displayTitle,
+  leadsLine,
+  LINK_WITHDRAW_FIRST,
+  linkCallArgs,
+  linkResultNotice,
+  newStepKey,
+  parseCard,
+  parseComments,
+  parseNotifications,
+  parseSteps,
+  pendingLabel,
+  pendingLinkLine,
+  placeStep,
+  refVersion,
+  suggestedLink,
+  sequenceErrorText,
+  staffMay,
+  staffSourceLines,
+  unreadCount,
+} from "./model";
+
+test("a client save keeps step keys and drops internal fields", () => {
+  const steps = parseSteps([
+    {
+      key: "src1",
+      lane: "buying_moments",
+      type: "signal",
+      client_label: "New public contracts",
+      client_settings: { region: "North West" },
+      internal: { directory_code: "find_a_tender" },
+    },
+    { key: "q1", lane: "good_fit", type: "qualify", client_label: "Fleet of 10+ vans", client_settings: { min_fleet: 10 } },
+  ]);
+  assert.equal("internal" in steps[0], false);
+  const definition = definitionForSave(steps, { region: "North West", internal_settings: { budget_gbp: 50 } });
+  const saved = definition.steps as Array<Record<string, unknown>>;
+  assert.deepEqual(saved.map((step) => step.key), ["src1", "q1"]);
+  assert.equal(saved[0].lane, "buying_moments");
+  assert.equal(saved[1].lane, "good_fit");
+  assert.equal("internal" in saved[0], false);
+  assert.equal("internal_settings" in (definition.settings as object), false);
+  const moved = placeStep(steps, "q1", "lane:reach_out");
+  assert.equal(moved.find((step) => step.key === "q1")?.lane, "reach_out");
+  assert.deepEqual(moved.map((step) => step.key), ["src1", "q1"]);
+  assert.equal(newStepKey(steps), "step3");
+  assert.equal(parseSteps([{ key: "old", lane: "main", type: "signal", client_label: "Kept" }])[0].lane, "buying_moments");
+});
+
+test("only a client admin or BDM can write", () => {
+  assert.equal(clientMayWrite({ role: "admin", canEdit: true, readOnly: false }), true);
+  assert.equal(clientMayWrite({ role: "member", canEdit: true, readOnly: false }), true);
+  assert.equal(clientMayWrite({ role: "approver", canEdit: true, readOnly: false }), false);
+  assert.equal(clientMayWrite({ role: "member", canEdit: false, readOnly: false }), false);
+  assert.equal(clientMayWrite({ role: "admin", canEdit: true, readOnly: true }), false);
+});
+
+test("staff sequence permissions are separate gates", () => {
+  assert.deepEqual(staffMay({ approve_sequences: true, edit_sequences: false, pause_sequences: true }), {
+    approve: true,
+    edit: false,
+    pause: true,
+  });
+  assert.equal(staffMay(null).approve, false);
+});
+
+test("cards show the ref, the pending update, and leads only when live", () => {
+  const card = parseCard({
+    sequence_id: "s1",
+    ref: "SEQ-DAWS-0001",
+    name: "North West vans",
+    client_label: "North West fleet",
+    status: "live",
+    latest_version: { version: 2, status: "draft" },
+    pending_update_status: "draft",
+    leads_last_30_days: 0,
+    linked_sequence: { ref: "SEQ-DAWS-0002", client_label: "Used vans", kind: "leads_sold_to" },
+    last_edited_by: { display_name: "Ada" },
+  });
+  assert.ok(card);
+  assert.equal(refVersion(card!), "SEQ-DAWS-0001 · v2");
+  assert.equal(displayTitle(card!), "North West fleet");
+  assert.equal(pendingLabel(card!.pending_update_status), "Update draft");
+  assert.equal(leadsLine(card!), "0 leads in the last 30 days");
+  assert.equal(card!.last_edited_by, "Ada");
+  assert.equal(leadsLine({ status: "draft", leads_last_30_days: 0 }), null);
+  assert.equal(leadsLine({ status: "paused", leads_last_30_days: null }), null);
+});
+
+test("a save conflict, a wrong-state action, and a rejected step stay clear", () => {
+  assert.equal(sequenceErrorText("PT409", "version mismatch"), SAVE_CONFLICT);
+  assert.equal(sequenceErrorText("55000", "only an awaiting version can be approved"), WRONG_STATE);
+  assert.equal(sequenceErrorText("22023", "type must be one of signal, qualify"), "type must be one of signal, qualify");
+  assert.equal(sequenceErrorText("55000", "withdraw first", "link"), LINK_WITHDRAW_FIRST);
+  assert.equal(sequenceErrorText(null, "read_only act-as session: writes are refused"), "This session is read-only.");
+});
+
+test("link back sits on the link call, and a suggested partner is a chip", () => {
+  const args = linkCallArgs({ sequenceId: "s1", linked: "SEQ-DAWS-0002", kind: "feeds", linkBack: true });
+  assert.deepEqual(Object.keys(args), ["p_sequence_id", "p_linked_sequence", "p_link_kind", "p_link_back"]);
+  assert.equal(args.p_link_back, true);
+  assert.deepEqual(suggestedLink({ suggested_link: { client_label: "Solar installers", link_kind: "feeds" } }), {
+    client_label: "Solar installers",
+    link_kind: "feeds",
+  });
+  assert.equal(suggestedLink({}), null);
+  assert.equal(parseNotifications([{ notification_id: "n1", title: "Changes requested", ref: "SEQ-DAWS-0001", created_at: "2026-11-30T14:00:00Z" }])[0].ref, "SEQ-DAWS-0001");
+  assert.equal(linkResultNotice({ applied: true, pending_approval: true, link: { status: "pending_approval", link_back: "skipped: already linked" } }), "Link change awaiting approval. Link back was skipped: already linked.");
+  assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "set" } }), "Link saved. The other sequence links back.");
+  assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "pending_approval" } }), "Link saved. The link back is awaiting approval.");
+  const card = parseCard({
+    sequence_id: "s1",
+    ref: "SEQ-DAWS-0001",
+    status: "live",
+    linked_sequence: { ref: "SEQ-DAWS-0002", client_label: "Used vans", kind: "feeds" },
+    pending_link: { version_id: "v3", to: { ref: "SEQ-DAWS-0004", name: "Solar installers", kind: "related" } },
+  });
+  assert.match(pendingLinkLine(card?.pending_link ?? null) || "", /Link change awaiting approval: Solar installers/);
+  assert.equal(diffLines({ link_changed: { from: { name: "Used vans", kind: "feeds" }, to: { name: "Solar installers", kind: "related" } } })[0].text, "Link: Used vans (Feeds) → Solar installers (Related)");
+});
+
+test("badges and diffs stay on client-facing words", () => {
+  assert.equal(unreadCount({ unread: 3, sequences_changes_requested: 1 }), 3);
+  assert.equal(unreadCount({ unread: 0 }), 0);
+  assert.equal(approvalBadge({ awaiting_approval: 4 }), 4);
+  const lines = diffLines({
+    added: [{ client_label: "Fleet check", internal: { directory_code: "hidden" } }],
+    changed: [{ client_label: "Area", fields: { client_label: { from: "A", to: "B" }, internal: { from: 1, to: 2 } } }],
+    settings_changed: { region: { from: "North", to: "South" }, internal_settings: { from: 1, to: 2 } },
+  });
+  assert.deepEqual(lines.map((line) => line.text), ["Fleet check", "Area: client_label", "Settings: region"]);
+  assert.equal(lines.some((line) => /directory|internal|hidden/i.test(line.text)), false);
+  assert.deepEqual(parseComments([{ body: "Staff only", visibility: "internal" }, { body: "Please shorten the check", comment_id: "c1" }]).map((item) => item.body), [
+    "Please shorten the check",
+  ]);
+  assert.equal(staffSourceLines({ internal: { directory_code: "find_a_tender" }, adapter_status: "needs_adapter" }).length, 2);
+});
