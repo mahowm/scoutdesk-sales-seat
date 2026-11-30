@@ -19,6 +19,7 @@ export type SeatOutcome = {
   note: string | null;
   personName: string | null;
   leadState: string | null;
+  fromState?: string | null;
 };
 
 type SeatFile = {

@@ -1,52 +1,51 @@
-import type { OutcomeEvent } from "@/lib/sales/types";
+import { stageLabel } from "@/lib/format";
+
+export type StageDetails = "reason" | "when" | "deal";
 
 export type StageDrop =
   | { action: "ignore" }
   | { action: "refuse"; message: string }
-  | { action: "move"; event: OutcomeEvent; details: "reason" | "when" | null };
+  | { action: "move"; details: StageDetails | null };
 
-/**
- * Moves record_outcome will actually apply.
- * meeting_arranged cannot return to in_outreach: contacted, replied and proposal_sent
- * leave that stage unchanged. published and expired are not client destinations.
- */
-const ALLOWED: Record<string, readonly string[]> = {
+/** Fallback when move_lead_stage has not returned allowed_to_states. */
+const LOCAL_ALLOWED: Record<string, readonly string[]> = {
   published: ["accepted", "in_outreach", "meeting_arranged", "won", "lost", "rejected"],
-  accepted: ["in_outreach", "meeting_arranged", "won", "lost", "rejected"],
-  in_outreach: ["meeting_arranged", "won", "lost", "rejected"],
-  meeting_arranged: ["won", "lost", "rejected"],
-  rejected: ["accepted"],
+  accepted: ["published", "in_outreach", "meeting_arranged", "won", "lost", "rejected"],
+  in_outreach: ["published", "accepted", "meeting_arranged", "won", "lost", "rejected"],
+  meeting_arranged: ["published", "accepted", "in_outreach", "won", "lost", "rejected"],
+  lost: ["in_outreach"],
 };
 
-const EVENT_FOR_STAGE: Record<string, OutcomeEvent> = {
-  accepted: "accepted",
-  in_outreach: "contacted",
-  meeting_arranged: "meeting_arranged",
-  won: "sale_done",
-  lost: "lost",
-  rejected: "rejected",
-};
-
-const DETAILS: Record<string, "reason" | "when"> = {
+const DETAILS: Record<string, StageDetails> = {
   meeting_arranged: "when",
   lost: "reason",
   rejected: "reason",
+  won: "deal",
 };
 
-export function stageDrop(from: string, to: string): StageDrop {
-  if (from === to) return { action: "ignore" };
-  if (!ALLOWED[from]?.includes(to)) return { action: "refuse", message: refuseMessage(from, to) };
-  const event = EVENT_FOR_STAGE[to];
-  if (!event) return { action: "refuse", message: refuseMessage(from, to) };
-  return { action: "move", event, details: DETAILS[to] ?? null };
+export function localAllowedStages(from: string): string[] {
+  return [...(LOCAL_ALLOWED[from] ?? [])];
 }
 
-function refuseMessage(from: string, to: string): string {
-  if (to === "published") return "A lead cannot be moved back to New.";
-  if (to === "expired") return "Expiry is set by the allocation, not by dragging.";
-  if (from === "meeting_arranged" && to === "in_outreach") {
-    return "A meeting cannot be moved back to In outreach. That outcome does not change the stage.";
-  }
-  if (from === "won" || from === "lost" || from === "expired") return "This lead is closed and cannot be moved.";
+export function allowedFromRefusal(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.filter((item): item is string => typeof item === "string" && item.length > 0);
+}
+
+export function stageMovePlan(from: string, to: string, allowed: readonly string[] | null = null): StageDrop {
+  if (from === to) return { action: "ignore" };
+  const targets = allowed ?? localAllowedStages(from);
+  if (!targets.includes(to)) return { action: "refuse", message: refuseMessage(from) };
+  return { action: "move", details: DETAILS[to] ?? null };
+}
+
+export function stageMovedTitle(from: string, to: string): string {
+  return `Moved from ${stageLabel(from)} to ${stageLabel(to)}`;
+}
+
+function refuseMessage(from: string): string {
+  if (from === "rejected") return "A rejected lead can only be reopened by Scout Desk staff.";
+  if (from === "won") return "A sale is recorded on this lead and cannot be moved.";
+  if (from === "expired") return "This allocation has ended, so the lead cannot be moved.";
   return "That stage change is not available.";
 }

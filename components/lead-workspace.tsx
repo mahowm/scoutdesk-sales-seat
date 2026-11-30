@@ -37,6 +37,7 @@ import {
   type DraftView,
 } from "@/lib/sales/present";
 import { markSentResult } from "@/lib/sales/mark-sent";
+import { stageMovedTitle } from "@/lib/sales/stage-move";
 import type { Contact, LeadDetail, OutcomeEvent } from "@/lib/sales/types";
 import { seatStore, type SeatOutcome } from "@/lib/seat/store";
 import { listSenders, senderById } from "@/lib/sender";
@@ -190,7 +191,11 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
                   </li>
                   {outcomes.map((outcome) => (
                     <li key={outcome.id} className="border-l-2 border-copper pl-3">
-                      <p className="font-semibold">{titleCaseKey(outcome.event)}</p>
+                      <p className="font-semibold">
+                        {outcome.event === "stage_moved" && outcome.fromState && outcome.leadState
+                          ? stageMovedTitle(outcome.fromState, outcome.leadState)
+                          : titleCaseKey(outcome.event)}
+                      </p>
                       <p className="text-sm text-muted">
                         {formatWhen(outcome.at)}
                         {outcome.personName ? ` · ${outcome.personName}` : ""}

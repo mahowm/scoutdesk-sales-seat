@@ -15,8 +15,9 @@ import {
   allocationTone,
   OPEN_STAGES,
 } from "@/lib/sales/present";
-import { stageDrop } from "@/lib/sales/stage-move";
-import type { LeadSummary, OutcomeEvent } from "@/lib/sales/types";
+import { allowedFromRefusal, localAllowedStages, stageMovePlan } from "@/lib/sales/stage-move";
+import type { LeadSummary } from "@/lib/sales/types";
+import { seatStore } from "@/lib/seat/store";
 import { useDesk } from "@/components/desk-provider";
 import { Button, cx, EmptyState, Field, Notice } from "@/components/ui";
 
@@ -43,16 +44,17 @@ function AllocationBadge({ lead }: { lead: LeadSummary }) {
 type PendingMove = {
   lead: LeadSummary;
   to: string;
-  event: OutcomeEvent;
-  details: "reason" | "when";
+  details: "reason" | "when" | "deal";
 };
 
 export function LeadList() {
-  const { sales, readOnly } = useDesk();
+  const { sales, readOnly, profile } = useDesk();
   const [leads, setLeads] = useState<LeadSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingMove | null>(null);
+  const [dragFrom, setDragFrom] = useState<string | null>(null);
+  const [dragAllowed, setDragAllowed] = useState<string[] | null>(null);
   const [stages, setStages] = useState<string[]>([...OPEN_STAGES]);
   const [view, setView] = useState<"board" | "table">("board");
 
@@ -110,20 +112,53 @@ export function LeadList() {
     [leads, stages],
   );
 
-  async function commitMove(lead: LeadSummary, to: string, event: OutcomeEvent, extra?: { reasonCode?: string; occurredAt?: string }) {
+  function beginDrag(lead: LeadSummary | null) {
+    if (!lead) {
+      setDragFrom(null);
+      setDragAllowed(null);
+      return;
+    }
+    setDragFrom(lead.lead_state);
+    setDragAllowed(localAllowedStages(lead.lead_state));
+    void sales
+      .moveLeadStage({ publishedLeadId: lead.published_lead_id, toState: lead.lead_state })
+      .then((result) => {
+        const allowed = allowedFromRefusal(result.allowed_to_states);
+        if (allowed) setDragAllowed(allowed);
+      })
+      .catch(() => undefined);
+  }
+
+  async function commitMove(lead: LeadSummary, to: string, extra?: { reasonCode?: string; occurredAt?: string; dealValueGbp?: number }) {
     const snapshot = leads;
     setMoveError(null);
     setLeads((current) => current?.map((item) => (item.published_lead_id === lead.published_lead_id ? { ...item, lead_state: to } : item)) ?? current);
     try {
-      const result = await sales.recordOutcome({
+      const result = await sales.moveLeadStage({
         publishedLeadId: lead.published_lead_id,
-        event,
-        reasonCode: extra?.reasonCode ?? null,
-        occurredAt: extra?.occurredAt ?? null,
+        toState: to,
+        reasonCode: extra?.reasonCode,
+        occurredAt: extra?.occurredAt,
+        dealValueGbp: extra?.dealValueGbp,
       });
-      if (!result.applied) throw new Error(result.error || "The stage was not changed.");
-      if (result.lead_state && result.lead_state !== to) {
-        throw new Error(`The lead stayed ${stageLabel(result.lead_state)}.`);
+      if (!result.applied) throw new Error(result.message || result.error || "The stage was not changed.");
+      const landed = result.to_state || result.lead_state;
+      if (landed && landed !== to) throw new Error(result.message || `The lead stayed ${stageLabel(landed)}.`);
+      if (profile) {
+        try {
+          seatStore.addOutcome({
+            userId: profile.user_id,
+            publishedLeadId: lead.published_lead_id,
+            event: result.event || "stage_moved",
+            at: new Date().toISOString(),
+            note: null,
+            personName: null,
+            leadState: landed ?? to,
+            fromState: result.from_state ?? lead.lead_state,
+          });
+        } catch {
+          // The stage move is already stored.
+        }
       }
     } catch (err) {
       setLeads(snapshot);
@@ -133,17 +168,17 @@ export function LeadList() {
 
   function dropLead(lead: LeadSummary, to: string) {
     if (readOnly) return;
-    const plan = stageDrop(lead.lead_state, to);
+    const plan = stageMovePlan(lead.lead_state, to, dragAllowed ?? localAllowedStages(lead.lead_state));
     if (plan.action === "ignore") return;
     if (plan.action === "refuse") {
       setMoveError(plan.message);
       return;
     }
     if (plan.details) {
-      setPending({ lead, to, event: plan.event, details: plan.details });
+      setPending({ lead, to, details: plan.details });
       return;
     }
-    void commitMove(lead, to, plan.event);
+    void commitMove(lead, to);
   }
 
   return (
@@ -188,7 +223,14 @@ export function LeadList() {
         <EmptyState title="Nothing in this view" body="Try another stage, or check back when the next allocation lands." />
       ) : null}
       {view === "board" && visible.length > 0 ? (
-        <LeadBoard stages={stages} leads={visible} readOnly={readOnly} onDrop={dropLead} />
+        <LeadBoard
+          stages={stages}
+          leads={visible}
+          readOnly={readOnly}
+          allowed={dragFrom ? dragAllowed : null}
+          onDragLead={beginDrag}
+          onDrop={dropLead}
+        />
       ) : null}
       {pending ? (
         <StageDetails
@@ -197,7 +239,7 @@ export function LeadList() {
           onConfirm={(extra) => {
             const current = pending;
             setPending(null);
-            void commitMove(current.lead, current.to, current.event, extra);
+            void commitMove(current.lead, current.to, extra);
           }}
         />
       ) : null}
@@ -250,12 +292,13 @@ function StageDetails({
 }: {
   move: PendingMove;
   onCancel: () => void;
-  onConfirm: (extra: { reasonCode?: string; occurredAt?: string }) => void;
+  onConfirm: (extra: { reasonCode?: string; occurredAt?: string; dealValueGbp?: number }) => void;
 }) {
   const [reason, setReason] = useState("");
   const [when, setWhen] = useState("");
+  const [deal, setDeal] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const reasons = REASON_OPTIONS[move.event] ?? [];
+  const reasons = move.details === "reason" ? REASON_OPTIONS[move.to] ?? [] : [];
 
   function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -267,9 +310,14 @@ function StageDetails({
       setError("Add the meeting date.");
       return;
     }
+    if (deal.trim() && (Number.isNaN(Number(deal)) || Number(deal) < 0)) {
+      setError("Deal value needs to be a number, zero or more.");
+      return;
+    }
     onConfirm({
       reasonCode: reason || undefined,
       occurredAt: when ? new Date(when).toISOString() : undefined,
+      dealValueGbp: deal.trim() ? Number(deal) : undefined,
     });
   }
 
@@ -289,11 +337,17 @@ function StageDetails({
               ))}
             </select>
           </Field>
-        ) : (
+        ) : null}
+        {move.details === "when" ? (
           <Field label="Meeting date">
             <input className="input" type="datetime-local" value={when} onChange={(event) => setWhen(event.target.value)} required />
           </Field>
-        )}
+        ) : null}
+        {move.details === "deal" ? (
+          <Field label="Deal value (GBP)" hint="Optional.">
+            <input className="input" inputMode="decimal" value={deal} onChange={(event) => setDeal(event.target.value)} />
+          </Field>
+        ) : null}
         <div className="flex flex-wrap gap-2">
           <Button type="submit">Record and move</Button>
           <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>

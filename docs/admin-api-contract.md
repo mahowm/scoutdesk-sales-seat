@@ -332,6 +332,15 @@ The email-code request uses the Supabase Auth captcha when `NEXT_PUBLIC_CAPTCHA_
 
 `admin_dashboard().users` adds `pending_signups`, `pending_signups_with_request`, `oldest_pending_signup_at` and `signups_today`. `invites` is `{ enabled, sent_24h, queued, failed_or_not_sent_24h, last_error }`. The overview count card reads `users.pending_signups`.
 
+## 17. `sales.move_lead_stage` (0064, staging)
+`move_lead_stage(p_published_lead_id uuid, p_to_state text, p_reason_code text default null, p_occurred_at timestamptz default null, p_note text default null, p_act_as_session uuid default null, p_deal_value_gbp numeric default null)` returns jsonb.
+
+`p_to_state` is one of `published` (the New column), `accepted`, `in_outreach`, `meeting_arranged`, `won`, `lost`, `rejected`. Success is `{ applied: true, from_state, to_state, feedback_id, event, lead_state, allocation, next_follow_up_at }`. A refusal writes nothing and returns `{ applied: false, error, message, allowed_to_states[] }`. `P0002` means the lead was not found. `42501` is an auth failure. Calling it with the lead's current state is a dry refusal and still returns `allowed_to_states`.
+
+Lost and Rejected need `p_reason_code`. Meeting arranged needs `p_occurred_at`. Won may take `p_deal_value_gbp` (zero or more). `event` is a normal client outcome when one already makes that move, and `stage_moved` when it does not. The seat timeline shows `stage_moved` as "Moved from X to Y".
+
+Rejected stays staff-undo only. Won and expired are locked. A lost lead can return to In outreach while its allocation is still active and no other open lead exists for the company.
+
 ## LinkedIn context (0057, live shape)
 `contact.linkedin_context` is on `get_lead`, `admin_preview_lead_as`, `admin_get_lead.client_view` contacts and `admin_get_lead.contacts`. The key is absent when there is no profile, the person opted out, or the card is locked. Nulls are stripped, so a missing key inside the object is null.
 

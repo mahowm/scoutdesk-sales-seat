@@ -12,6 +12,7 @@ import type {
   LeadDetail,
   LeadSummary,
   MyProfile,
+  MoveLeadStageResult,
   OutcomeInput,
   OutcomeResult,
   PreferenceList,
@@ -29,6 +30,7 @@ export const SALES_RPC = {
   listLeads: "list_leads",
   getLead: "get_lead",
   recordOutcome: "record_outcome",
+  moveLeadStage: "move_lead_stage",
   getMyProfile: "get_my_profile",
   upsertMyProfile: "upsert_my_profile",
   listMyPreferences: "list_my_preferences",
@@ -99,6 +101,26 @@ export function createSalesClient(supabase: SupabaseClient, actAsSession: string
 
     recordOutcome(input: OutcomeInput) {
       return call<OutcomeResult>(supabase, SALES_RPC.recordOutcome, recordOutcomeArgs(input, session));
+    },
+
+    moveLeadStage(input: {
+      publishedLeadId: string;
+      toState: string;
+      reasonCode?: string | null;
+      occurredAt?: string | null;
+      note?: string | null;
+      dealValueGbp?: number | null;
+    }) {
+      const args: Record<string, unknown> = {
+        p_published_lead_id: input.publishedLeadId,
+        p_to_state: input.toState,
+        p_act_as_session: session,
+      };
+      if (input.reasonCode) args.p_reason_code = input.reasonCode;
+      if (input.occurredAt) args.p_occurred_at = input.occurredAt;
+      if (input.note) args.p_note = input.note;
+      if (input.dealValueGbp != null) args.p_deal_value_gbp = input.dealValueGbp;
+      return call<MoveLeadStageResult>(supabase, SALES_RPC.moveLeadStage, args);
     },
 
     listTasks(input?: { dueBefore?: string | null; status?: "open" | "done" | "snoozed" | null }) {
