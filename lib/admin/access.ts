@@ -110,6 +110,9 @@ export function friendlyAdminMessage(code: string | null | undefined, message: s
       return /not found/i.test(detail) ? detail : `Not found. ${detail}`;
     case "23505":
       return /already/i.test(detail) ? detail : `That record is already linked. ${detail}`;
+    case "55000":
+      if (/suspended/i.test(detail)) return "This client is suspended. Re-enable sign-up before changing its status.";
+      return detail;
     default:
       return detail;
   }

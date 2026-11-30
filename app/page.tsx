@@ -4,7 +4,10 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { onboardingSkipped, readActAsCookie } from "@/lib/act-as";
 import { createSalesClient } from "@/lib/sales/rpc";
+import { pathUsingAccessStatus, readAccessHint } from "@/lib/auth/access-status";
+import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
 import { isNotAClientUser, postAuthDestination } from "@/lib/sales/routing";
+import { routeForNextStep } from "@/lib/signup/flow";
 import { createClient } from "@/lib/supabase/client";
 import { LoadingScreen } from "@/components/ui";
 
@@ -22,10 +25,18 @@ export default function HomePage() {
     // Role is the signed-in user. An act-as cookie must not make staff look like a client.
     const sales = createSalesClient(supabase, null);
     let cancelled = false;
-    void sales
-      .getMyProfile()
+    void (async () => {
+      const hint = await readAccessHint(supabase);
+      if (cancelled) return;
+      const stepped = hint ? destinationFromAccess(hint) ?? routeForNextStep(hint.next_step) : null;
+      if (stepped && stepped !== "/") {
+        router.replace(stepped);
+        return;
+      }
+      return sales.getMyProfile();
+    })()
       .then((profile) => {
-        if (cancelled) return;
+        if (cancelled || !profile) return;
         router.replace(
           postAuthDestination({
             profileError: null,
@@ -35,7 +46,7 @@ export default function HomePage() {
           }),
         );
       })
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not open the seat.";
         if (isNotAClientUser(message)) {
@@ -49,8 +60,23 @@ export default function HomePage() {
           );
           return;
         }
-        if (/aal2|mfa/i.test(message)) {
-          router.replace("/mfa");
+        if (isAalStepUpMessage(message)) {
+          const hinted = destinationFromAccess(await readAccessHint(supabase));
+          if (hinted && hinted !== "/") {
+            router.replace(hinted);
+            return;
+          }
+          if (hinted === "/") {
+            setError(message);
+            return;
+          }
+          const { data: factors } = await supabase.auth.mfa.listFactors();
+          const hasVerifiedFactor = (factors?.totp ?? []).length > 0;
+          if (clientAalFailureAction({ message, hasVerifiedFactor }) === "challenge") {
+            router.replace(await pathUsingAccessStatus(supabase, "/mfa"));
+            return;
+          }
+          setError(AAL_WAIT_MESSAGE);
           return;
         }
         if (/sign-in required/i.test(message)) {
@@ -69,6 +95,11 @@ export default function HomePage() {
       <main className="mx-auto max-w-lg px-6 py-20">
         <h1 className="font-serif text-3xl">The seat could not open</h1>
         <p className="mt-3 text-muted">{error}</p>
+        {error === AAL_WAIT_MESSAGE ? (
+          <p className="mt-4 text-sm">
+            <a className="underline" href="/mfa?next=/admin">ScoutDesk staff: set up your authenticator</a>
+          </p>
+        ) : null}
       </main>
     );
   }

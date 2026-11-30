@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import { canEditClient, canManageUsers } from "@/lib/admin/access";
 import { adminGetClient, adminUpdateClient } from "@/lib/admin/api";
 import { AddBranchButton, ClientReadinessPanel } from "@/components/admin/add-client";
+import { SignupSuspension } from "@/components/admin/signup-suspension";
 import { loadClientReadiness, type ClientReadiness } from "@/lib/admin/new-client";
 import { ActAsNow } from "@/components/admin/act-as-now";
 import { PreRegisterForm } from "@/components/admin/preregister-form";
@@ -27,6 +28,7 @@ export default function AdminClientPage() {
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<ClientReadiness | null>(null);
+  const [suspended, setSuspended] = useState(false);
 
   const load = useCallback(() => {
     void adminGetClient(supabase, params.id)
@@ -117,14 +119,21 @@ export default function AdminClientPage() {
       <p className="text-sm">Spend this month {typeof data?.spend_this_month_gbp === "number" ? formatGbp(data.spend_this_month_gbp) : "—"}</p>
       <ClientUsers users={Array.isArray(data?.users) ? (data.users as Record<string, unknown>[]) : []} />
       {canManageUsers(whoami.can) ? <PreRegisterForm initialClientId={params.id} onDone={load} /> : null}
+      {canManageUsers(whoami.can) ? (
+        <SignupSuspension clientId={params.id} onChanged={load} onSuspended={setSuspended} />
+      ) : null}
       {canEditClient(whoami.can) ? (
         <form onSubmit={(event) => void save(event)} className="card grid gap-3 p-4">
           <h2 className="font-serif text-2xl">Client settings</h2>
-          <Field label="Status">
-            <select className="select" value={status} onChange={(event) => setStatus(event.target.value)}>
-              {STATUSES.map((item) => <option key={item} value={item}>{item}</option>)}
-            </select>
-          </Field>
+          {suspended ? (
+            <p className="text-sm">Sign-up is disabled, so Change status stays hidden until it is re-enabled.</p>
+          ) : (
+            <Field label="Change status">
+              <select className="select" value={status} onChange={(event) => setStatus(event.target.value)}>
+                {STATUSES.map((item) => <option key={item} value={item}>{item}</option>)}
+              </select>
+            </Field>
+          )}
           <Field label="Monthly lead target" hint="0 to 10,000">
             <input className="input" inputMode="numeric" value={target} onChange={(event) => setTarget(event.target.value)} />
           </Field>

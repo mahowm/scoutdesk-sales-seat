@@ -378,9 +378,12 @@ export function linkCallArgs(input: { sequenceId: string; linked: string | null;
 
 export type SeatNotification = {
   id: string;
+  kind: string | null;
   title: string;
   body: string;
   ref: string | null;
+  clientId: string | null;
+  bookingRef: string | null;
   at: string | null;
 };
 
@@ -394,9 +397,12 @@ export function parseNotifications(value: unknown): SeatNotification[] {
     if (!id) continue;
     notes.push({
       id,
-      title: text(row.title) || "Sequence update",
+      kind: text(row.kind) || null,
+      title: text(row.title) || "Update",
       body: text(row.body),
       ref: text(row.ref) || null,
+      clientId: text(row.client_id) || null,
+      bookingRef: text(row.booking_ref) || null,
       at: text(row.created_at) || null,
     });
   }

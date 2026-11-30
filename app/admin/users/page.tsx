@@ -11,6 +11,8 @@ import { PreRegisterForm } from "@/components/admin/preregister-form";
 import { SearchBox } from "@/components/admin/search-box";
 import { AdminPage } from "@/components/admin/ui";
 import { actionConfirm } from "@/lib/admin/access";
+import { SignupRequests } from "@/components/admin/signup-requests";
+import { isWebsiteBooking } from "@/lib/signup/flow";
 import { Field, Notice } from "@/components/ui";
 import { formatWhen } from "@/lib/format";
 
@@ -107,8 +109,9 @@ export default function AdminUsersPage() {
   return (
     <AdminPage
       title="Users"
-      description="Staff, client users and people waiting for an invite. Pre-register does not send email."
+      description="Staff, client users, sign-up requests, and people waiting for an invite."
     >
+      <SignupRequests refreshKey={tick} onChanged={() => setTick((value) => value + 1)} />
       {error ? <Notice tone="danger">{error}</Notice> : null}
       <SearchBox
         label="Search"
@@ -169,6 +172,12 @@ export default function AdminUsersPage() {
               <tr key={`${row.email}-${row.user_id ?? "pending"}`} className="border-b border-line last:border-0">
                 <td className="px-3 py-3">
                   {row.name || "—"}
+                  {isWebsiteBooking(row) ? (
+                    <span className="mt-1 block text-xs">
+                      <span className="rounded-full bg-sky px-2 py-0.5 font-semibold">Website sign-up</span>
+                      {row.booking_ref ? ` ${row.booking_ref}` : ""}
+                    </span>
+                  ) : null}
                   {row.type === "client_user" && row.user_id ? (
                     <span className="mt-2 block">
                       <ActAsNow

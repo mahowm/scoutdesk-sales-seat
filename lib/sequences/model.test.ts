@@ -113,6 +113,19 @@ test("link back sits on the link call, and a suggested partner is a chip", () =>
   });
   assert.equal(suggestedLink({}), null);
   assert.equal(parseNotifications([{ notification_id: "n1", title: "Changes requested", ref: "SEQ-DAWS-0001", created_at: "2026-11-30T14:00:00Z" }])[0].ref, "SEQ-DAWS-0001");
+  const signup = parseNotifications([{
+    notification_id: "n2",
+    kind: "new_signup",
+    title: "New sign-up",
+    read_at: null,
+    client_id: "client-1",
+    booking_ref: "SD-ALERT1",
+  }])[0];
+  assert.equal(signup.clientId, "client-1");
+  assert.equal(signup.bookingRef, "SD-ALERT1");
+  const withoutClient = parseNotifications([{ notification_id: "n3", kind: "signup_failed", title: "Sign-up failed", client_id: null, booking_ref: null }])[0];
+  assert.equal(withoutClient.clientId, null);
+  assert.equal(withoutClient.bookingRef, null);
   assert.equal(linkResultNotice({ applied: true, pending_approval: true, link: { status: "pending_approval", link_back: "skipped: already linked" } }), "Link change awaiting approval. Link back was skipped: already linked.");
   assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "set" } }), "Link saved. The other sequence links back.");
   assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "pending_approval" } }), "Link saved. The link back is awaiting approval.");
