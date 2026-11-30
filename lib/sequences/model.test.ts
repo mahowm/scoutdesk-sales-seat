@@ -9,13 +9,16 @@ import {
   diffLines,
   displayTitle,
   leadsLine,
-  moveStep,
+  linkCallArgs,
   newStepKey,
   parseCard,
   parseComments,
+  parseNotifications,
   parseSteps,
   pendingLabel,
+  placeStep,
   refVersion,
+  suggestedLink,
   sequenceErrorText,
   staffMay,
   staffSourceLines,
@@ -26,23 +29,27 @@ test("a client save keeps step keys and drops internal fields", () => {
   const steps = parseSteps([
     {
       key: "src1",
-      lane: "main",
-      type: "source",
+      lane: "buying_moments",
+      type: "signal",
       client_label: "New public contracts",
       client_settings: { region: "North West" },
       internal: { directory_code: "find_a_tender" },
     },
-    { key: "q1", type: "qualify", client_label: "Fleet of 10+ vans", client_settings: { min_fleet: 10 } },
+    { key: "q1", lane: "good_fit", type: "qualify", client_label: "Fleet of 10+ vans", client_settings: { min_fleet: 10 } },
   ]);
   assert.equal("internal" in steps[0], false);
   const definition = definitionForSave(steps, { region: "North West", internal_settings: { budget_gbp: 50 } });
   const saved = definition.steps as Array<Record<string, unknown>>;
   assert.deepEqual(saved.map((step) => step.key), ["src1", "q1"]);
+  assert.equal(saved[0].lane, "buying_moments");
+  assert.equal(saved[1].lane, "good_fit");
   assert.equal("internal" in saved[0], false);
   assert.equal("internal_settings" in (definition.settings as object), false);
-  const moved = moveStep(steps, "q1", "src1");
-  assert.deepEqual(moved.map((step) => step.key), ["q1", "src1"]);
-  assert.equal(newStepKey(steps), "check3");
+  const moved = placeStep(steps, "q1", "lane:reach_out");
+  assert.equal(moved.find((step) => step.key === "q1")?.lane, "reach_out");
+  assert.deepEqual(moved.map((step) => step.key), ["src1", "q1"]);
+  assert.equal(newStepKey(steps), "step3");
+  assert.equal(parseSteps([{ key: "old", lane: "main", type: "signal", client_label: "Kept" }])[0].lane, "buying_moments");
 });
 
 test("only a client admin or BDM can write", () => {
@@ -85,10 +92,23 @@ test("cards show the ref, the pending update, and leads only when live", () => {
   assert.equal(leadsLine({ status: "paused", leads_last_30_days: null }), null);
 });
 
-test("a save conflict and a wrong-state action use the plain lines", () => {
+test("a save conflict, a wrong-state action, and a rejected step stay clear", () => {
   assert.equal(sequenceErrorText("PT409", "version mismatch"), SAVE_CONFLICT);
   assert.equal(sequenceErrorText("55000", "only an awaiting version can be approved"), WRONG_STATE);
+  assert.equal(sequenceErrorText("22023", "type must be one of signal, qualify"), "type must be one of signal, qualify");
   assert.equal(sequenceErrorText(null, "read_only act-as session: writes are refused"), "This session is read-only.");
+});
+
+test("link back sits on the link call, and a suggested partner is a chip", () => {
+  const args = linkCallArgs({ sequenceId: "s1", linked: "SEQ-DAWS-0002", kind: "feeds", linkBack: true });
+  assert.deepEqual(Object.keys(args), ["p_sequence_id", "p_linked_sequence", "p_link_kind", "p_link_back"]);
+  assert.equal(args.p_link_back, true);
+  assert.deepEqual(suggestedLink({ suggested_link: { client_label: "Solar installers", link_kind: "feeds" } }), {
+    client_label: "Solar installers",
+    link_kind: "feeds",
+  });
+  assert.equal(suggestedLink({}), null);
+  assert.equal(parseNotifications([{ notification_id: "n1", title: "Changes requested", ref: "SEQ-DAWS-0001", created_at: "2026-11-30T14:00:00Z" }])[0].ref, "SEQ-DAWS-0001");
 });
 
 test("badges and diffs stay on client-facing words", () => {

@@ -20,6 +20,35 @@ export const SEQUENCE_STATUSES = [
 
 const HIDDEN_FIELD = /internal|directory|custom_source|adapter|vendor|source_id|source_code/i;
 
+export const LANES = [
+  { id: "buying_moments", label: "Buying moments" },
+  { id: "get_to_know_them", label: "Get to know them" },
+  { id: "good_fit", label: "Good fit?" },
+  { id: "reach_out", label: "Reach out" },
+] as const;
+
+export type SequenceLane = (typeof LANES)[number]["id"];
+
+export const STEP_TYPES = [
+  { id: "signal", label: "Signal" },
+  { id: "company_check", label: "Company check" },
+  { id: "research", label: "Research" },
+  { id: "find_contacts", label: "Find contacts" },
+  { id: "qualify", label: "Qualify" },
+  { id: "assign_bdm", label: "Assign a BDM" },
+  { id: "email_draft", label: "Email" },
+  { id: "linkedin_draft", label: "LinkedIn" },
+  { id: "call_brief", label: "Call brief" },
+  { id: "wait", label: "Wait" },
+  { id: "branch", label: "Branch" },
+  { id: "stop", label: "Stop" },
+] as const;
+
+export type StepTypeId = (typeof STEP_TYPES)[number]["id"];
+
+const LANE_IDS = new Set<string>(LANES.map((lane) => lane.id));
+const TYPE_IDS = new Set<string>(STEP_TYPES.map((item) => item.id));
+
 export type SequenceStep = {
   key: string;
   lane: string;
@@ -104,7 +133,7 @@ export function sequenceErrorText(code?: string | null, message?: string | null)
   if (/read_only act-as/i.test(detail)) return "This session is read-only.";
   if (isMissingSequenceRpc(code, detail)) return SEQUENCES_LATER;
   if (code === "P0002") return "That sequence could not be found.";
-  if (code === "22023") return detail || "That could not be saved.";
+  if (code === "22023") return detail || "That step, lane, or setting was not accepted.";
   if (code === "42501") return "You cannot change this sequence.";
   return detail || "The sequence could not be saved.";
 }
@@ -219,6 +248,7 @@ export function parseSteps(value: unknown): SequenceStep[] {
     if (!row) continue;
     const key = text(row.key);
     if (!key) continue;
+    const lane = text(row.lane);
     const settings = record(row.client_settings) ?? {};
     const clean: Record<string, unknown> = {};
     for (const [field, fieldValue] of Object.entries(settings)) {
@@ -226,7 +256,7 @@ export function parseSteps(value: unknown): SequenceStep[] {
     }
     steps.push({
       key,
-      lane: text(row.lane) || "main",
+      lane: LANE_IDS.has(lane) ? lane : "buying_moments",
       type: text(row.type) || "qualify",
       client_label: text(row.client_label) || "Untitled step",
       client_settings: clean,
@@ -261,9 +291,9 @@ export function definitionForSave(steps: SequenceStep[], settings: Record<string
   }
   return {
     settings: cleanSettings,
-    steps: steps.map((step) => ({
+    steps: orderedSteps(steps).map((step) => ({
       key: step.key,
-      lane: step.lane || "main",
+      lane: LANE_IDS.has(step.lane) ? step.lane : "buying_moments",
       type: step.type,
       client_label: step.client_label.trim() || "Untitled step",
       client_settings: step.client_settings,
@@ -271,31 +301,96 @@ export function definitionForSave(steps: SequenceStep[], settings: Record<string
   };
 }
 
-export function moveStep(steps: SequenceStep[], activeKey: string, overKey: string): SequenceStep[] {
-  if (!activeKey || !overKey || activeKey === overKey) return steps;
-  const from = steps.findIndex((step) => step.key === activeKey);
-  const to = steps.findIndex((step) => step.key === overKey);
-  if (from < 0 || to < 0) return steps;
-  const next = steps.slice();
-  const [moved] = next.splice(from, 1);
-  next.splice(to, 0, moved);
+export function orderedSteps(steps: SequenceStep[]): SequenceStep[] {
+  return LANES.flatMap((lane) => steps.filter((step) => step.lane === lane.id));
+}
+
+/** Drop on a lane id (`lane:good_fit`) or on another step. Keys stay put. */
+export function placeStep(steps: SequenceStep[], activeKey: string, overId: string): SequenceStep[] {
+  const active = steps.find((step) => step.key === activeKey);
+  if (!active || !overId || overId === activeKey) return steps;
+  const laneId = overId.startsWith("lane:") ? overId.slice("lane:".length) : "";
+  const overStep = steps.find((step) => step.key === overId);
+  const targetLane = laneId || overStep?.lane || "";
+  if (!LANE_IDS.has(targetLane)) return steps;
+  const rest = steps.filter((step) => step.key !== activeKey);
+  const moved = { ...active, lane: targetLane };
+  if (laneId) {
+    const last = rest.reduce((found, step, index) => (step.lane === targetLane ? index : found), -1);
+    const next = rest.slice();
+    if (last < 0) next.push(moved);
+    else next.splice(last + 1, 0, moved);
+    return next;
+  }
+  const overIndex = rest.findIndex((step) => step.key === overId);
+  if (overIndex < 0) return steps;
+  const next = rest.slice();
+  next.splice(overIndex, 0, moved);
   return next;
 }
 
 export function newStepKey(steps: SequenceStep[]): string {
   const used = new Set(steps.map((step) => step.key));
   for (let index = steps.length + 1; index < steps.length + 50; index += 1) {
-    const key = `check${index}`;
+    const key = `step${index}`;
     if (!used.has(key)) return key;
   }
   return `check${Date.now().toString(36)}`.slice(0, 40);
 }
 
 export function stepTypeLabel(type: string): string {
-  if (type === "source") return "Lead source";
-  if (type === "qualify") return "Check";
-  if (type === "note") return "Note";
-  return type.replaceAll("_", " ");
+  return STEP_TYPES.find((item) => item.id === type)?.label || type.replaceAll("_", " ");
+}
+
+export function isStepType(type: string): type is StepTypeId {
+  return TYPE_IDS.has(type);
+}
+
+export function suggestedLink(settings: Record<string, unknown> | null | undefined): { client_label: string; link_kind: string } | null {
+  const row = record(settings?.suggested_link);
+  const label = text(row?.client_label);
+  if (!label) return null;
+  const kind = text(row?.link_kind);
+  return {
+    client_label: label,
+    link_kind: kind === "leads_sold_to" || kind === "feeds" || kind === "related" ? kind : "related",
+  };
+}
+
+export function linkCallArgs(input: { sequenceId: string; linked: string | null; kind?: string; linkBack?: boolean }): Record<string, unknown> {
+  return {
+    p_sequence_id: input.sequenceId,
+    p_linked_sequence: input.linked,
+    p_link_kind: input.kind || "leads_sold_to",
+    p_link_back: input.linkBack === true,
+  };
+}
+
+export type SeatNotification = {
+  id: string;
+  title: string;
+  body: string;
+  ref: string | null;
+  at: string | null;
+};
+
+export function parseNotifications(value: unknown): SeatNotification[] {
+  if (!Array.isArray(value)) return [];
+  const notes: SeatNotification[] = [];
+  for (const item of value) {
+    const row = record(item);
+    if (!row) continue;
+    const id = text(row.notification_id);
+    if (!id) continue;
+    notes.push({
+      id,
+      title: text(row.title) || "Sequence update",
+      body: text(row.body),
+      ref: text(row.ref) || null,
+      at: text(row.created_at) || null,
+    });
+  }
+  return notes;
 }
 
 export function statusLabel(status: string): string {

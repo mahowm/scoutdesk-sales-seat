@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   isMissingSequenceRpc,
+  linkCallArgs,
   sequenceErrorText,
   type SequenceCard,
 } from "@/lib/sequences/model";
@@ -21,6 +22,8 @@ export const SEQUENCE_RPC = {
   setLink: "set_sequence_link",
   archive: "archive_sequence",
   comment: "comment_sequence",
+  listNotifications: "list_notifications",
+  markNotificationsRead: "mark_notifications_read",
   notificationCounts: "notification_counts",
   adminCounts: "admin_sequence_counts",
   adminQueue: "admin_sequence_queue",
@@ -92,13 +95,24 @@ export function diffSequenceVersion(supabase: SupabaseClient, session: string | 
 export function createSequenceDraft(
   supabase: SupabaseClient,
   session: string | null,
-  input: { clientId: string; name: string; clientLabel?: string; audience?: string },
+  input: {
+    clientId: string;
+    name: string;
+    clientLabel?: string;
+    audience?: string;
+    linked?: string | null;
+    linkKind?: string;
+    linkBack?: boolean;
+  },
 ) {
   return clientCall(supabase, SEQUENCE_RPC.createDraft, {
     p_client_id: input.clientId,
     p_name: input.name,
     p_client_label: input.clientLabel || null,
     p_audience_summary: input.audience || null,
+    p_linked_sequence: input.linked || null,
+    p_link_kind: input.linked ? (input.linkKind || "leads_sold_to") : null,
+    p_link_back: input.linkBack === true,
   }, session);
 }
 
@@ -151,13 +165,9 @@ export function resumeSequence(supabase: SupabaseClient, session: string | null,
 export function setSequenceLink(
   supabase: SupabaseClient,
   session: string | null,
-  input: { sequenceId: string; linked: string | null; kind?: string },
+  input: { sequenceId: string; linked: string | null; kind?: string; linkBack?: boolean },
 ) {
-  return clientCall(supabase, SEQUENCE_RPC.setLink, {
-    p_sequence_id: input.sequenceId,
-    p_linked_sequence: input.linked,
-    p_link_kind: input.kind || "leads_sold_to",
-  }, session);
+  return clientCall(supabase, SEQUENCE_RPC.setLink, linkCallArgs(input), session);
 }
 
 export function archiveSequence(supabase: SupabaseClient, session: string | null, sequenceId: string, reason: string) {
@@ -180,6 +190,17 @@ export function commentSequence(
 
 export function notificationCounts(supabase: SupabaseClient, session: string | null) {
   return clientCall(supabase, SEQUENCE_RPC.notificationCounts, {}, session);
+}
+
+export function listNotifications(supabase: SupabaseClient, session: string | null, unreadOnly = true) {
+  return clientCall(supabase, SEQUENCE_RPC.listNotifications, {
+    p_unread_only: unreadOnly,
+    p_limit: 20,
+  }, session);
+}
+
+export function markNotificationsRead(supabase: SupabaseClient, session: string | null, ids: string[] | null) {
+  return clientCall(supabase, SEQUENCE_RPC.markNotificationsRead, { p_ids: ids }, session);
 }
 
 export function adminSequenceCounts(supabase: SupabaseClient) {

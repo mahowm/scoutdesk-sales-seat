@@ -7,7 +7,7 @@ import {
   KeyboardSensor,
   PointerSensor,
   TouchSensor,
-  closestCenter,
+  closestCorners,
   useDraggable,
   useDroppable,
   useSensor,
@@ -16,7 +16,7 @@ import {
   type DragStartEvent,
 } from "@dnd-kit/core";
 import { Button } from "@/components/ui";
-import { moveStep, newStepKey, stepTypeLabel, type SequenceStep } from "@/lib/sequences/model";
+import { LANES, STEP_TYPES, newStepKey, placeStep, stepTypeLabel, type SequenceStep, type StepTypeId } from "@/lib/sequences/model";
 import { cx } from "@/components/ui";
 
 export function StepEditor({
@@ -29,6 +29,7 @@ export function StepEditor({
   onChange: (steps: SequenceStep[]) => void;
 }) {
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [addType, setAddType] = useState<StepTypeId>("qualify");
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 6 } }),
@@ -39,50 +40,99 @@ export function StepEditor({
   function onDragEnd(event: DragEndEvent) {
     setActiveKey(null);
     if (disabled || !event.over) return;
-    onChange(moveStep(steps, String(event.active.id), String(event.over.id)));
+    onChange(placeStep(steps, String(event.active.id), String(event.over.id)));
+  }
+
+  function addStep(lane: string) {
+    onChange([...steps, {
+      key: newStepKey(steps),
+      lane,
+      type: addType,
+      client_label: stepTypeLabel(addType),
+      client_settings: {},
+    }]);
   }
 
   return (
-    <div className="grid gap-3">
+    <div className="grid gap-4">
+      {disabled ? null : (
+        <label className="flex flex-wrap items-center gap-2 text-sm">
+          <span>Add a step</span>
+          <select className="select" value={addType} onChange={(event) => setAddType(event.target.value as StepTypeId)} aria-label="Step type">
+            {STEP_TYPES.map((item) => (
+              <option key={item.id} value={item.id}>{item.label}</option>
+            ))}
+          </select>
+        </label>
+      )}
       <DndContext
         sensors={sensors}
-        collisionDetection={closestCenter}
+        collisionDetection={closestCorners}
         onDragStart={(event: DragStartEvent) => setActiveKey(String(event.active.id))}
         onDragEnd={onDragEnd}
         onDragCancel={() => setActiveKey(null)}
       >
-        <ol className="grid gap-2">
-          {steps.map((step) => (
-            <StepRow
-              key={step.key}
-              step={step}
-              disabled={disabled}
-              onLabel={(client_label) => onChange(steps.map((item) => item.key === step.key ? { ...item, client_label } : item))}
-              onRemove={() => onChange(steps.filter((item) => item.key !== step.key))}
-            />
-          ))}
-        </ol>
+        {LANES.map((lane) => (
+          <Lane
+            key={lane.id}
+            id={lane.id}
+            label={lane.label}
+            steps={steps.filter((step) => step.lane === lane.id)}
+            disabled={disabled}
+            onLabel={(key, client_label) => onChange(steps.map((item) => item.key === key ? { ...item, client_label } : item))}
+            onRemove={(key) => onChange(steps.filter((item) => item.key !== key))}
+            onAdd={() => addStep(lane.id)}
+          />
+        ))}
         <DragOverlay>
           {active ? <div className="card px-3 py-2 text-sm shadow-lg">{active.client_label}</div> : null}
         </DragOverlay>
       </DndContext>
-      {disabled ? null : (
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => onChange([...steps, {
-            key: newStepKey(steps),
-            lane: "main",
-            type: "qualify",
-            client_label: "New check",
-            client_settings: {},
-          }])}
-        >
-          Add a check
-        </Button>
-      )}
-      <p className="sr-only">Drag a step by its handle, or use the keyboard to pick it up and move it.</p>
+      <p className="sr-only">Drag a step by its handle into another lane, or use the keyboard to pick it up and move it.</p>
     </div>
+  );
+}
+
+function Lane({
+  id,
+  label,
+  steps,
+  disabled,
+  onLabel,
+  onRemove,
+  onAdd,
+}: {
+  id: string;
+  label: string;
+  steps: SequenceStep[];
+  disabled: boolean;
+  onLabel: (key: string, label: string) => void;
+  onRemove: (key: string) => void;
+  onAdd: () => void;
+}) {
+  const droppable = useDroppable({ id: `lane:${id}`, disabled });
+  return (
+    <section
+      ref={droppable.setNodeRef}
+      className={cx("rounded-xl border border-line p-3", droppable.isOver && "outline outline-2 outline-copper")}
+    >
+      <h3 className="font-serif text-xl">{label}</h3>
+      <ol className="mt-2 grid gap-2">
+        {steps.length === 0 ? <li className="text-sm text-muted">Nothing in this lane yet.</li> : null}
+        {steps.map((step) => (
+          <StepRow
+            key={step.key}
+            step={step}
+            disabled={disabled}
+            onLabel={(client_label) => onLabel(step.key, client_label)}
+            onRemove={() => onRemove(step.key)}
+          />
+        ))}
+      </ol>
+      {disabled ? null : (
+        <Button type="button" variant="secondary" className="mt-2" onClick={onAdd}>Add step</Button>
+      )}
+    </section>
   );
 }
 

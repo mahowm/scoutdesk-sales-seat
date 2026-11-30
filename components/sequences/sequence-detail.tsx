@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { useDesk } from "@/components/desk-provider";
 import { StepEditor } from "@/components/sequences/step-editor";
@@ -9,6 +10,7 @@ import { formatWhen } from "@/lib/format";
 import {
   archiveSequence,
   commentSequence,
+  createSequenceDraft,
   diffSequenceVersion,
   getSequence,
   listSequences,
@@ -39,6 +41,7 @@ import {
   pendingLabel,
   refVersion,
   stepsEditable,
+  suggestedLink,
   type DiffLine,
   type SequenceCard,
   type SequenceStep,
@@ -49,6 +52,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
+  const router = useRouter();
   const { supabase, actAsSession, profile, readOnly } = useDesk();
   const role = profile?.memberships?.[0]?.role ?? "";
   const [card, setCard] = useState<SequenceCard | null>(null);
@@ -68,6 +72,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
   const [audience, setAudience] = useState("");
   const [linkTo, setLinkTo] = useState("");
   const [linkKind, setLinkKind] = useState("leads_sold_to");
+  const [linkBack, setLinkBack] = useState(false);
   const [submitNote, setSubmitNote] = useState("");
   const [pauseReason, setPauseReason] = useState("");
   const [comment, setComment] = useState("");
@@ -117,6 +122,8 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
 
   const writable = clientMayWrite({ role, canEdit, readOnly }) && Boolean(card);
   const editable = writable && card ? stepsEditable(versionStatus, card.status) : false;
+  const suggestion = suggestedLink(settings);
+  const clientId = profile?.memberships?.[0]?.client_id ?? "";
   const showLiveBanner = Boolean(
     card && (card.status === "live" || card.status === "paused") && (card.pending_update_status || versionStatus === "draft" || versionStatus === "changes_requested"),
   );
@@ -165,6 +172,30 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
       const message = err instanceof Error ? err.message : "The steps were not saved.";
       setError(message);
       if (message === SAVE_CONFLICT) load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startSuggested() {
+    if (!card || !suggestion || !clientId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await createSequenceDraft(supabase, actAsSession, {
+        clientId,
+        name: suggestion.client_label,
+        clientLabel: suggestion.client_label,
+        linked: card.ref,
+        linkKind: suggestion.link_kind,
+        linkBack: true,
+      });
+      const row = result && typeof result === "object" ? (result as Record<string, unknown>) : {};
+      const ref = typeof row.ref === "string" ? row.ref : "";
+      if (ref) router.push(`/sequences/${ref}`);
+      else setNotice("Draft started.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "The draft was not started.");
     } finally {
       setBusy(false);
     }
@@ -253,7 +284,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
               onChange={(event) => {
                 const next = event.target.value;
                 setLinkTo(next);
-                void run(() => setSequenceLink(supabase, actAsSession, { sequenceId: card.sequence_id, linked: next || null, kind: linkKind }), "Link saved.");
+                void run(() => setSequenceLink(supabase, actAsSession, { sequenceId: card.sequence_id, linked: next || null, kind: linkKind, linkBack }), "Link saved.");
               }}
             >
               <option value="">None</option>
@@ -268,24 +299,45 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
               onChange={(event) => {
                 const next = event.target.value;
                 setLinkKind(next);
-                void run(() => setSequenceLink(supabase, actAsSession, { sequenceId: card.sequence_id, linked: linkTo, kind: next }), "Link saved.");
+                void run(() => setSequenceLink(supabase, actAsSession, { sequenceId: card.sequence_id, linked: linkTo, kind: next, linkBack }), "Link saved.");
               }}
             >
               <option value="leads_sold_to">{linkKindLabel("leads_sold_to")}</option>
               <option value="feeds">{linkKindLabel("feeds")}</option>
               <option value="related">{linkKindLabel("related")}</option>
             </select>
+            <label className="flex min-h-11 items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={linkBack}
+                disabled={!writable || busy || !linkTo}
+                onChange={(event) => {
+                  const next = event.target.checked;
+                  setLinkBack(next);
+                  if (linkTo) void run(() => setSequenceLink(supabase, actAsSession, { sequenceId: card.sequence_id, linked: linkTo, kind: linkKind, linkBack: next }), "Link saved.");
+                }}
+              />
+              Link back
+            </label>
           </div>
         </Field>
+        {suggestion ? (
+          <div className="flex flex-wrap items-center gap-3 rounded-xl bg-moss px-3 py-2 text-sm text-pine">
+            <span>Suggested partner sequence: {suggestion.client_label}</span>
+            {writable ? (
+              <Button type="button" variant="secondary" disabled={busy || !clientId} onClick={() => void startSuggested()}>Start this draft</Button>
+            ) : null}
+          </div>
+        ) : null}
       </section>
 
       <section className="grid gap-3">
         <h2 className="font-serif text-2xl">Steps</h2>
         <StepEditor steps={steps} disabled={!editable || busy} onChange={setSteps} />
-        {Object.keys(settings).length > 0 ? (
+        {Object.entries(settings).some(([key, value]) => key !== "suggested_link" && typeof value === "string") ? (
           <div className="card grid gap-2 p-4">
             <h3 className="font-semibold">Settings</h3>
-            {Object.entries(settings).map(([key, value]) => (
+            {Object.entries(settings).filter(([key, value]) => key !== "suggested_link" && typeof value === "string").map(([key, value]) => (
               <Field key={key} label={key.replaceAll("_", " ")}>
                 <input
                   className="input"
