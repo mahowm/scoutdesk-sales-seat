@@ -2,6 +2,7 @@
 
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { pathUsingAccessStatus } from "@/lib/auth/access-status";
 import { emailCodeError, pathAfterEmailCode, resendCooldownSeconds } from "@/lib/auth/guard";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
@@ -74,7 +75,8 @@ function LoginForm() {
       supabase.auth.mfa.listFactors(),
     ]);
     const hasVerifiedFactor = (factors?.totp ?? []).length > 0;
-    const next = pathAfterEmailCode({ currentLevel: level?.currentLevel, hasVerifiedFactor });
+    const fallback = pathAfterEmailCode({ currentLevel: level?.currentLevel, hasVerifiedFactor });
+    const next = await pathUsingAccessStatus(supabase, fallback);
     setBusy(false);
     router.replace(next);
     router.refresh();

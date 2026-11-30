@@ -6,6 +6,7 @@ import {
   clientAalFailureAction,
   emailCodeError,
   mfaMode,
+  destinationFromAccess,
   pathAfterEmailCode,
   resendCooldownSeconds,
 } from "./guard";
@@ -46,6 +47,23 @@ test("email code sign-in steps up only when an authenticator is already enrolled
   assert.equal(pathAfterEmailCode({ currentLevel: "aal1", hasVerifiedFactor: false }), "/");
   assert.equal(pathAfterEmailCode({ currentLevel: "aal1", hasVerifiedFactor: true }), "/mfa");
   assert.equal(pathAfterEmailCode({ currentLevel: "aal2", hasVerifiedFactor: true }), "/");
+});
+
+test("totp_required from my_access_status overrides the factor guess, and its absence falls back", () => {
+  assert.equal(destinationFromAccess(null), null);
+  assert.equal(destinationFromAccess({ next_step: "open_desk" }), null);
+  assert.equal(destinationFromAccess({ totp_required: false, next_step: "open_desk" }), "/");
+  assert.equal(destinationFromAccess({ totp_required: true, next_step: "verify_totp" }), "/mfa");
+  assert.equal(destinationFromAccess({ totp_required: true, next_step: "set_up_totp" }), "/mfa?next=/admin");
+});
+
+test("the login screen is email-code only", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = await readFile(new URL("../../app/login/page.tsx", import.meta.url), "utf8");
+  assert.match(source, /signInWithOtp/);
+  assert.equal(source.includes("signInWithPassword"), false);
+  assert.equal(source.includes('type="password"'), false);
+  assert.equal(source.includes("shouldCreateUser: false"), true);
 });
 
 test("staff without a factor enrol, clients do not see a QR", () => {

@@ -1,5 +1,6 @@
 import { type EmailOtpType } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
+import { pathUsingAccessStatus } from "@/lib/auth/access-status";
 import { pathAfterEmailCode } from "@/lib/auth/guard";
 import { createClient } from "@/lib/supabase/server";
 
@@ -45,8 +46,9 @@ async function signedInPath(supabase: NonNullable<Awaited<ReturnType<typeof crea
     supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
     supabase.auth.mfa.listFactors(),
   ]);
-  return pathAfterEmailCode({
+  const fallback = pathAfterEmailCode({
     currentLevel: level?.currentLevel,
     hasVerifiedFactor: (factors?.totp ?? []).length > 0,
   });
+  return pathUsingAccessStatus(supabase, fallback);
 }

@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { onboardingSkipped, readActAsCookie } from "@/lib/act-as";
 import { createSalesClient } from "@/lib/sales/rpc";
-import { AAL_WAIT_MESSAGE, clientAalFailureAction, isAalStepUpMessage } from "@/lib/auth/guard";
+import { pathUsingAccessStatus, readAccessHint } from "@/lib/auth/access-status";
+import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
 import { isNotAClientUser, postAuthDestination } from "@/lib/sales/routing";
 import { createClient } from "@/lib/supabase/client";
 import { LoadingScreen } from "@/components/ui";
@@ -51,10 +52,19 @@ export default function HomePage() {
           return;
         }
         if (isAalStepUpMessage(message)) {
+          const hinted = destinationFromAccess(await readAccessHint(supabase));
+          if (hinted && hinted !== "/") {
+            router.replace(hinted);
+            return;
+          }
+          if (hinted === "/") {
+            setError(message);
+            return;
+          }
           const { data: factors } = await supabase.auth.mfa.listFactors();
           const hasVerifiedFactor = (factors?.totp ?? []).length > 0;
           if (clientAalFailureAction({ message, hasVerifiedFactor }) === "challenge") {
-            router.replace("/mfa");
+            router.replace(await pathUsingAccessStatus(supabase, "/mfa"));
             return;
           }
           setError(AAL_WAIT_MESSAGE);

@@ -19,7 +19,8 @@ import { PROFILE_BANNER, holdProfilePrompt, placeholderPrompt, profileGate } fro
 import { notificationCounts } from "@/lib/sequences/api";
 import { unreadCount } from "@/lib/sequences/model";
 import { NotificationMenu } from "@/components/sequences/notification-menu";
-import { AAL_WAIT_MESSAGE, clientAalFailureAction, isAalStepUpMessage } from "@/lib/auth/guard";
+import { readAccessHint } from "@/lib/auth/access-status";
+import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
 import { SecurityBanner } from "@/components/auth/security-banner";
 import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
@@ -132,6 +133,15 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
         }
         if (isAalStepUpMessage(message)) {
           if (!supabase) return;
+          const hinted = destinationFromAccess(await readAccessHint(supabase));
+          if (hinted && hinted !== "/") {
+            router.replace(hinted);
+            return;
+          }
+          if (hinted === "/") {
+            setError(message);
+            return;
+          }
           const { data: factors } = await supabase.auth.mfa.listFactors();
           const hasVerifiedFactor = (factors?.totp ?? []).length > 0;
           if (clientAalFailureAction({ message, hasVerifiedFactor }) === "challenge") {

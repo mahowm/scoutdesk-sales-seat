@@ -26,6 +26,19 @@ export function pathAfterEmailCode(input: { currentLevel: string | null | undefi
   return "/";
 }
 
+export type AccessHint = { totp_required?: boolean; next_step?: string } | null;
+
+/**
+ * Staging my_access_status().totp_required. Null means the field is absent
+ * (live, before 0070) and the caller should keep the factor check.
+ */
+export function destinationFromAccess(status: AccessHint): "/" | "/mfa" | "/mfa?next=/admin" | null {
+  if (!status || typeof status.totp_required !== "boolean") return null;
+  if (status.next_step === "set_up_totp") return STAFF_AUTHENTICATOR_PATH;
+  if (status.totp_required || status.next_step === "verify_totp") return "/mfa";
+  return "/";
+}
+
 export function mfaMode(input: { hasVerifiedFactor: boolean; nextPath: string | null }): "challenge" | "enroll" | "optional" {
   if (input.hasVerifiedFactor) return "challenge";
   if (input.nextPath && isAdminPath(input.nextPath)) return "enroll";
