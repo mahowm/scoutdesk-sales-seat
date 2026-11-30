@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { canEditClient, canManageUsers } from "@/lib/admin/access";
 import { adminGetClient, adminUpdateClient } from "@/lib/admin/api";
-import { AddBranchButton } from "@/components/admin/add-client";
+import { AddBranchButton, ClientReadinessPanel } from "@/components/admin/add-client";
+import { loadClientReadiness, type ClientReadiness } from "@/lib/admin/new-client";
 import { ActAsNow } from "@/components/admin/act-as-now";
 import { PreRegisterForm } from "@/components/admin/preregister-form";
 import { useAdmin } from "@/components/admin/context";
@@ -25,6 +26,7 @@ export default function AdminClientPage() {
   const [cap, setCap] = useState("");
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [readiness, setReadiness] = useState<ClientReadiness | null>(null);
 
   const load = useCallback(() => {
     void adminGetClient(supabase, params.id)
@@ -36,6 +38,7 @@ export default function AdminClientPage() {
         if (typeof client.cost_cap_per_lead_gbp === "number") setCap(String(client.cost_cap_per_lead_gbp));
       })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load this client."));
+    void loadClientReadiness(supabase, params.id).then(setReadiness);
   }, [supabase, params.id]);
 
   useEffect(() => {
@@ -85,6 +88,7 @@ export default function AdminClientPage() {
       <Link href="/admin/clients" className="text-sm text-muted hover:text-ink">All clients</Link>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {message ? <Notice tone="good">{message}</Notice> : null}
+      <ClientReadinessPanel readiness={readiness} />
       <div className="card overflow-x-auto">
         <table className="w-full text-left text-sm">
           <caption className="sr-only">Branches</caption>
