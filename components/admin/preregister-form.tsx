@@ -2,10 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { adminGetClient, adminListClients, adminPreregisterUser } from "@/lib/admin/api";
+import { NEW_CLIENT, NEW_CLIENTS_LATER, registerNewClientUser } from "@/lib/admin/new-client";
 import {
   branchChoices,
   clientChoices,
   preregisterFormError,
+  preregisterRpcArgs,
   roleForKind,
   roleLabel,
   rolesForKind,
@@ -24,9 +26,14 @@ export function PreRegisterForm({ initialClientId = "", onDone }: { initialClien
   const [clientId, setClientId] = useState(initialClientId);
   const [branchId, setBranchId] = useState("");
   const [allBranches, setAllBranches] = useState(false);
+  const [company, setCompany] = useState("");
+  const [website, setWebsite] = useState("");
+  const [branchName, setBranchName] = useState("");
+  const [postcode, setPostcode] = useState("");
   const [nextStep, setNextStep] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const creating = kind === "client" && clientId === NEW_CLIENT;
 
   useEffect(() => {
     let cancelled = false;
@@ -47,7 +54,7 @@ export function PreRegisterForm({ initialClientId = "", onDone }: { initialClien
   }, [initialClientId]);
 
   useEffect(() => {
-    if (kind !== "client" || !clientId) {
+    if (kind !== "client" || !clientId || clientId === NEW_CLIENT) {
       setBranches([]);
       return;
     }
@@ -67,18 +74,46 @@ export function PreRegisterForm({ initialClientId = "", onDone }: { initialClien
     };
   }, [clientId, kind, supabase]);
 
+  function clearForm() {
+    setKind("client");
+    setRole("member");
+    setAllBranches(false);
+    setBranchId("");
+    setCompany("");
+    setWebsite("");
+    setBranchName("");
+    setPostcode("");
+    if (!initialClientId) setClientId("");
+  }
+
+  function keepCreatedClient(clientIdCreated: string, branchIdCreated: string, message: string) {
+    setClients((current) => (
+      current.some((item) => item.id === clientIdCreated)
+        ? current
+        : [...current, { id: clientIdCreated, name: company.trim() || "New client" }]
+    ));
+    setBranches([{ id: branchIdCreated, name: branchName.trim() || "Head office" }]);
+    setClientId(clientIdCreated);
+    setBranchId(branchIdCreated);
+    setError(message);
+  }
+
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const form = event.currentTarget;
+    const data = new FormData(form);
     const input = {
-      email: String(form.get("email") || ""),
+      email: String(data.get("email") || ""),
       kind,
       role,
-      displayName: String(form.get("display_name") || ""),
+      displayName: String(data.get("display_name") || ""),
       clientId,
       branchId,
       allBranches,
-      note: String(form.get("note") || ""),
+      note: String(data.get("note") || ""),
+      creatingClient: creating,
+      companyName: company,
+      branchName,
     };
     const problem = preregisterFormError(input);
     setError(problem);
@@ -86,14 +121,54 @@ export function PreRegisterForm({ initialClientId = "", onDone }: { initialClien
     if (problem) return;
     setBusy(true);
     try {
+      if (creating) {
+        const outcome = await registerNewClientUser(
+          async (name, args) => {
+            const { data: payload, error: rpcError } = await supabase.schema("sales").rpc(name, args);
+            if (!rpcError) return { data: payload, error: null };
+            return { data: null, error: { code: rpcError.code, message: rpcError.message } };
+          },
+          {
+            company,
+            website,
+            branchName,
+            postcode,
+            note: input.note,
+            email: input.email,
+            role: input.role,
+            displayName: input.displayName,
+            allBranches: input.allBranches,
+          },
+          (ids) => preregisterRpcArgs({
+            email: input.email,
+            kind: "client",
+            role: input.role,
+            displayName: input.displayName,
+            clientId: ids.clientId,
+            branchId: ids.branchId,
+            allBranches: input.allBranches,
+            note: input.note,
+          }),
+        );
+        if (outcome.status === "unavailable") {
+          setError(NEW_CLIENTS_LATER);
+          return;
+        }
+        if (outcome.status === "created") {
+          keepCreatedClient(outcome.clientId, outcome.branchId, outcome.error);
+          return;
+        }
+        const result = (outcome.result ?? {}) as { next_step?: string };
+        setNextStep(result.next_step || "Access was recorded.");
+        form.reset();
+        clearForm();
+        onDone?.();
+        return;
+      }
       const result = await adminPreregisterUser(supabase, input);
-      setNextStep(result.next_step || "Access was recorded. No email was sent.");
-      event.currentTarget.reset();
-      setKind("client");
-      setRole("member");
-      setAllBranches(false);
-      setBranchId("");
-      if (!initialClientId) setClientId("");
+      setNextStep(result.next_step || "Access was recorded.");
+      form.reset();
+      clearForm();
       onDone?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "The user was not pre-registered.");
@@ -105,12 +180,10 @@ export function PreRegisterForm({ initialClientId = "", onDone }: { initialClien
   return (
     <form id="preregister" onSubmit={(event) => void submit(event)} className="card grid gap-3 p-4">
       <h2 className="font-serif text-2xl">Pre-register</h2>
-      <p className="text-sm text-muted">This grants access only. Compass sends the invite from Supabase Auth.</p>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {nextStep ? (
         <div className="rounded-xl border border-pine bg-moss p-4" role="status">
-          <p className="font-semibold text-pine">Next step</p>
-          <p className="mt-1">{nextStep}</p>
+          <p>{nextStep}</p>
         </div>
       ) : null}
       <Field label="Email"><input className="input" name="email" type="email" required autoComplete="off" /></Field>
@@ -122,6 +195,7 @@ export function PreRegisterForm({ initialClientId = "", onDone }: { initialClien
             const next = event.target.value as UserKind;
             setKind(next);
             setRole((current) => roleForKind(next, current));
+            setError(null);
           }}
         >
           <option value="client">Client</option>
@@ -139,17 +213,26 @@ export function PreRegisterForm({ initialClientId = "", onDone }: { initialClien
       {kind === "client" ? (
         <>
           <Field label="Client">
-            <select className="select" value={clientId} onChange={(event) => setClientId(event.target.value)}>
-              <option value="">Choose a client</option>
+            <select className="select" value={clientId} onChange={(event) => { setClientId(event.target.value); setError(null); }}>
+              <option value={NEW_CLIENT}>+ New client</option>
+              <option value="">Select</option>
               {clients.map((client) => (
                 <option key={client.id} value={client.id}>{client.name}</option>
               ))}
             </select>
           </Field>
+          {creating ? (
+            <>
+              <Field label="Company name"><input className="input" value={company} onChange={(event) => setCompany(event.target.value)} required /></Field>
+              <Field label="Website" hint="Optional."><input className="input" value={website} onChange={(event) => setWebsite(event.target.value)} /></Field>
+              <Field label="First branch name" hint="For example, Head office."><input className="input" value={branchName} onChange={(event) => setBranchName(event.target.value)} required /></Field>
+              <Field label="Branch postcode" hint="Optional."><input className="input" value={postcode} onChange={(event) => setPostcode(event.target.value)} /></Field>
+            </>
+          ) : null}
           <Field label="Branch">
-            <select className="select" value={branchId} disabled={allBranches} onChange={(event) => setBranchId(event.target.value)}>
-              <option value="">{allBranches ? "All branches" : "Choose a branch"}</option>
-              {branches.map((branch) => (
+            <select className="select" value={creating ? "new-branch" : branchId} disabled={allBranches || creating} onChange={(event) => setBranchId(event.target.value)}>
+              <option value={creating ? "new-branch" : ""}>{creating ? (branchName.trim() || "New branch") : allBranches ? "All branches" : "Select"}</option>
+              {creating ? null : branches.map((branch) => (
                 <option key={branch.id} value={branch.id}>{branch.name}</option>
               ))}
             </select>
