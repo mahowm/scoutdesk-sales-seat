@@ -57,6 +57,7 @@ export function preregisterFormError(input: {
   creatingClient?: boolean;
   companyName?: string;
   branchName?: string;
+  postcode?: string;
 }): string | null {
   if (!input.email.trim()) return "Email is required.";
   if (!rolesForKind(input.kind).includes(input.role)) return "Choose a role.";
@@ -64,6 +65,7 @@ export function preregisterFormError(input: {
   if (input.creatingClient) {
     if (!input.companyName?.trim()) return "Company name is required.";
     if (!input.branchName?.trim()) return "First branch name is required.";
+    if (!input.postcode?.trim()) return "Branch postcode is required.";
     return null;
   }
   if (!input.clientId) return "Choose a client.";

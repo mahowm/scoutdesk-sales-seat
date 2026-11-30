@@ -320,6 +320,17 @@ Lost and Rejected need `p_reason_code`. Meeting arranged needs `p_occurred_at`. 
 
 Rejected stays staff-undo only. Won and expired are locked. A lost lead can return to In outreach while its allocation is still active and no other open lead exists for the company.
 
+## 18. Create a client (0065, staging)
+`admin_create_client_and_user(p_name, p_email, p_role default 'admin', p_display_name, p_trading_name, p_website, p_first_branch_name, p_first_branch_postcode, p_all_branches, p_client_note, p_user_note)` is one transaction. It returns the client, the user, the invite fields and `readiness`. A client admin or approver defaults to all branches when `p_all_branches` is omitted. The pre-register form sends the checkbox, which starts ticked for those roles. This is the primary path when Kind is Client and the dropdown is "+ New client".
+
+`admin_create_client(p_name, p_trading_name, p_website, p_first_branch_name, p_first_branch_postcode, p_note)` returns `{ ok, client_id, branch_id, slug, status: 'paused', readiness, next_step }`. The Clients page Add client button uses this and shows "Client created (paused)". A first branch needs both a name and a UK postcode.
+
+`admin_create_branch(p_client_id, p_name, p_postcode, p_note, p_lat, p_lng)`. The seat omits lat and lng.
+
+`admin_client_readiness(p_client_id)` returns `{ engine_live, ready_to_activate, blockers[], warnings[], checks{} }`. The client page shows "Not producing leads yet" and the blockers in plain words.
+
+`23505` is "A client with that name already exists" or "That email is already linked". `22023` is shown as the database wrote it, including "not a valid UK postcode". `42501` is "You need to be a staff admin with MFA". If the create functions are missing, the form says "New clients arrive shortly". If invite fields come back null, the form says "Access granted" and does not claim an email was sent.
+
 ## Suggested admin menu
 | Menu item | Page | Functions |
 |---|---|---|
