@@ -1,0 +1,67 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { useParams } from "next/navigation";
+import { adminGetLead } from "@/lib/admin/api";
+import { BdmPreview } from "@/components/admin/bdm-preview";
+import { LeadActions } from "@/components/admin/lead-actions";
+import { useAdmin } from "@/components/admin/context";
+import { AdminPage } from "@/components/admin/ui";
+import { Notice } from "@/components/ui";
+import { formatGbp, formatWhen, stageLabel } from "@/lib/format";
+
+export default function AdminLeadPage() {
+  const params = useParams<{ id: string }>();
+  const { supabase } = useAdmin();
+  const [clientId, setClientId] = useState<string | null>(null);
+  const [name, setName] = useState("Lead");
+  const [history, setHistory] = useState<Record<string, unknown>[]>([]);
+  const [cost, setCost] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+
+  const load = useCallback(() => {
+    void adminGetLead(supabase, params.id)
+      .then((data) => {
+        const lead = (data.lead ?? {}) as Record<string, unknown>;
+        const company = (data.company ?? {}) as Record<string, unknown>;
+        const client = (data.client ?? {}) as Record<string, unknown>;
+        setName(text(company.name) || text(lead.company_name) || "Lead");
+        setClientId(text(lead.client_id) || text(client.client_id));
+        setHistory(Array.isArray(data.state_history) ? (data.state_history as Record<string, unknown>[]) : []);
+        const costs = (data.costs ?? {}) as Record<string, unknown>;
+        setCost(typeof costs.total_gbp === "number" ? costs.total_gbp : null);
+      })
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : "Could not load this lead."));
+  }, [supabase, params.id]);
+
+  useEffect(() => {
+    load();
+  }, [load, tick]);
+
+  return (
+    <AdminPage title={name} description="This is the lead the client's BDM will see. Approving it does not publish it.">
+      <Link href="/admin/leads" className="text-sm text-muted hover:text-ink">All leads</Link>
+      {error ? <Notice tone="danger">{error}</Notice> : null}
+      <BdmPreview leadId={params.id} clientId={clientId} />
+      <section>
+        <h2 className="font-serif text-2xl">Timeline</h2>
+        <ol className="mt-2 grid gap-2 text-sm">
+          {history.length === 0 ? <li className="text-muted">No timeline on this lead.</li> : null}
+          {history.map((item, index) => (
+            <li key={index}>
+              {stageLabel(text(item.to_state) || text(item.state))} · {formatWhen(text(item.at) || text(item.changed_at))}
+            </li>
+          ))}
+        </ol>
+      </section>
+      <p className="text-sm">Cost to date {cost != null ? formatGbp(cost) : "—"}</p>
+      <LeadActions leadId={params.id} onDone={() => setTick((value) => value + 1)} />
+    </AdminPage>
+  );
+}
+
+function text(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
+}

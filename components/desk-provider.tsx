@@ -1,0 +1,378 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import {
+  clearOnboardingSkip,
+  onboardingSkipped,
+  readActAsCookie,
+  writeActAsCookie,
+} from "@/lib/act-as";
+import { viewingAsLabel, viewingPlace } from "@/lib/admin/act-as-quick";
+import { exitActAs } from "@/components/admin/act-as-now";
+import { createSalesClient, SalesError, type SalesClient } from "@/lib/sales/rpc";
+import { londonDate } from "@/lib/format";
+import { dueTaskCount } from "@/lib/sales/task-due";
+import { PROFILE_BANNER, holdProfilePrompt, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
+import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
+import { readMyAccess } from "@/lib/signup/api";
+import { routeForNextStep } from "@/lib/signup/flow";
+import type { MyProfile } from "@/lib/sales/types";
+import { createClient } from "@/lib/supabase/client";
+import { BrandLogo } from "@/components/brand-logo";
+import { Button, cx, LoadingScreen } from "@/components/ui";
+
+type DeskContextValue = {
+  profile: MyProfile | null;
+  sales: SalesClient;
+  supabase: SupabaseClient;
+  actAsSession: string | null;
+  readOnly: boolean;
+  reloadProfile: () => Promise<void>;
+  endActAs: () => Promise<void>;
+  ending: boolean;
+};
+
+const DeskContext = createContext<DeskContextValue | null>(null);
+
+export function useDesk() {
+  const value = useContext(DeskContext);
+  if (!value) throw new Error("useDesk must be used inside the sales seat.");
+  return value;
+}
+
+const NAV = [...CLIENT_NAV, { href: "/act-as/history", label: "Act-as history" }];
+
+function ConfigMissing() {
+  return (
+    <div className="mx-auto max-w-lg px-6 py-20">
+      <BrandLogo tone="light" />
+      <h1 className="mt-4 text-xl">This seat needs its public environment variables.</h1>
+      <p className="mt-3 text-muted">
+        Set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, and NEXT_PUBLIC_SITE_URL, then rebuild.
+        The anon key is the public client key. Do not put a service-role key in this app.
+      </p>
+    </div>
+  );
+}
+
+export function DeskProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const supabase = useMemo(() => createClient(), []);
+  const [actAsSession, setActAsSession] = useState<string | null>(null);
+  const [cookieReady, setCookieReady] = useState(false);
+  const [profile, setProfile] = useState<MyProfile | null>(null);
+  const [staffWithoutClient, setStaffWithoutClient] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyChecked, setHistoryChecked] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [ending, setEnding] = useState(false);
+  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [unfilled, setUnfilled] = useState<string[]>([]);
+  const [todayCount, setTodayCount] = useState(0);
+  const [held, setHeld] = useState(false);
+
+  const sales = useMemo(
+    () => (supabase ? createSalesClient(supabase, actAsSession) : null),
+    [supabase, actAsSession],
+  );
+
+  useEffect(() => {
+    setActAsSession(readActAsCookie());
+    setCookieReady(true);
+  }, []);
+
+  const reloadProfile = useCallback(async () => {
+    if (!sales) return;
+    const next = await sales.getMyProfile();
+    setProfile(next);
+    setError(null);
+  }, [sales]);
+
+  useEffect(() => {
+    if (!cookieReady || !sales) return;
+    let cancelled = false;
+    void (async () => {
+      if (!supabase) return;
+      try {
+        const status = actAsSession ? null : await readMyAccess(supabase).catch(() => null);
+        if (cancelled) return;
+        const route = routeForNextStep(status?.next_step);
+        if (route) {
+          setHeld(true);
+          router.replace(route);
+          return;
+        }
+        const next = await sales.getMyProfile();
+        if (cancelled) return;
+        setProfile(next);
+        setStaffWithoutClient(false);
+        setError(null);
+        if (next.onboarding_required && !onboardingSkipped() && !actAsSession) router.replace("/onboarding");
+      } catch (err) {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : "Could not open the seat.";
+        if (isNotAClientUser(message)) {
+          if (actAsSession) {
+            setProfile(null);
+            setStaffWithoutClient(false);
+            setError("This act-as session could not open the client seat.");
+            return;
+          }
+          const status = await readMyAccess(supabase).catch(() => null);
+          if (cancelled) return;
+          const route = routeForNextStep(status?.next_step);
+          if (route) {
+            setHeld(true);
+            router.replace(route);
+            return;
+          }
+          setProfile(null);
+          setStaffWithoutClient(true);
+          setShowHistory(false);
+          setError(null);
+          if (!staffMayOpen(pathname, true)) router.replace("/admin");
+          return;
+        }
+        if (err instanceof SalesError && /aal2|mfa/i.test(message)) {
+          router.replace("/mfa");
+          return;
+        }
+        if (/sign-in required/i.test(message)) {
+          router.replace("/login");
+          return;
+        }
+        setError(message);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [cookieReady, sales, supabase, router, pathname, actAsSession]);
+
+  useEffect(() => {
+    if (!sales || staffWithoutClient || !profile) {
+      setShowHistory(false);
+      setHistoryChecked(staffWithoutClient);
+      return;
+    }
+    let cancelled = false;
+    setHistoryChecked(false);
+    void sales.listActAsSessions().then(
+      () => {
+        if (cancelled) return;
+        setShowHistory(true);
+        setHistoryChecked(true);
+      },
+      (err: unknown) => {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : "";
+        setShowHistory(!isActAsHistoryRefused(message));
+        setHistoryChecked(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [sales, staffWithoutClient, profile]);
+
+  useEffect(() => {
+    if (!sales || !profile) return;
+    let cancelled = false;
+    void sales.listLeads().then(async (leads) => {
+      const first = (leads ?? []).find((lead) => lead.published_lead_id);
+      if (!first || cancelled) return;
+      try {
+        const detail = await sales.getLead(first.published_lead_id);
+        if (cancelled) return;
+        setUnfilled(placeholderPrompt(detail.sender?.unfilled_placeholders));
+      } catch {
+        if (!cancelled) setUnfilled([]);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sales, profile, actAsSession]);
+
+  useEffect(() => {
+    if (!profile) return;
+    const gate = profileGate({
+      onboardingRequired: profile.onboarding_required,
+      skipped: onboardingSkipped(),
+      unfilled,
+    });
+    if (gate === "prompt" && pathname !== "/onboarding") {
+      holdProfilePrompt();
+      router.replace("/onboarding");
+    }
+  }, [profile, unfilled, pathname, router]);
+
+  useEffect(() => {
+    if (!sales || !profile) return;
+    let cancelled = false;
+    const refresh = () => {
+      void sales.listTasks().then((rows) => {
+        if (!cancelled) setTodayCount(dueTaskCount(rows ?? [], londonDate()));
+      }).catch(() => {
+        if (!cancelled) setTodayCount(0);
+      });
+    };
+    refresh();
+    window.addEventListener("sd-tasks-changed", refresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("sd-tasks-changed", refresh);
+    };
+  }, [sales, profile]);
+
+  useEffect(() => {
+    if (historyChecked && !showHistory && profile && pathname.startsWith("/act-as/history")) {
+      router.replace("/leads");
+    }
+  }, [historyChecked, showHistory, profile, pathname, router]);
+
+  async function endActAs() {
+    if (!supabase) return;
+    setEnding(true);
+    setBannerError(null);
+    try {
+      await exitActAs(supabase);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Could not exit.");
+      setEnding(false);
+    }
+  }
+
+  async function signOut() {
+    clearOnboardingSkip();
+    writeActAsCookie(null);
+    if (supabase) await supabase.auth.signOut();
+    window.location.href = "/login";
+  }
+
+  if (!supabase || !sales) return <ConfigMissing />;
+  if (held) return <LoadingScreen label="Opening the seat…" />;
+  if (!cookieReady || (!profile && !staffWithoutClient && !error)) {
+    return <LoadingScreen label="Opening the seat…" />;
+  }
+  if (staffWithoutClient && !staffMayOpen(pathname, true)) {
+    return <LoadingScreen label="Opening the admin console…" />;
+  }
+  if (!profile && !staffWithoutClient) {
+    return error ? (
+      <div className="mx-auto max-w-lg px-6 py-20">
+        <h1 className="font-serif text-3xl">The seat could not open</h1>
+        <p className="mt-3 text-muted">{error}</p>
+        <Button className="mt-6" onClick={() => void signOut()}>
+          Sign out
+        </Button>
+      </div>
+    ) : (
+      <LoadingScreen label="Opening the seat…" />
+    );
+  }
+
+  if (profile?.onboarding_required && !onboardingSkipped() && !staffWithoutClient) {
+    return <LoadingScreen label="Your profile needs a few details…" />;
+  }
+
+  const actingName = profile?.profile?.display_name || profile?.email || "this user";
+  const membership = profile?.memberships?.[0];
+  const viewingLabel = viewingAsLabel(
+    actingName,
+    viewingPlace(membership?.client_name ?? null, membership?.branch_name ?? null, Boolean(membership?.all_branches)),
+  );
+  const headerLine = seatHeaderLine(membership?.role, membership?.client_name);
+  const readOnly = profile?.acting_as?.mode === "read_only";
+  const showBanner = Boolean(profile?.acting_as || (actAsSession && profile));
+  const profileBanner = profile
+    ? profileGate({
+        onboardingRequired: profile.onboarding_required,
+        skipped: onboardingSkipped(),
+        unfilled,
+      }) === "banner"
+    : false;
+  const nav = NAV.filter((item) => (item.href === "/act-as/history" ? showHistory && !staffWithoutClient : true));
+
+  const value: DeskContextValue = {
+    profile,
+    sales,
+    supabase,
+    actAsSession,
+    readOnly,
+    reloadProfile,
+    endActAs,
+    ending,
+  };
+
+  return (
+    <DeskContext.Provider value={value}>
+      <div className="md:grid md:grid-cols-[15rem_1fr] md:min-h-screen">
+        <aside className="bg-rail text-paper md:min-h-screen">
+          <div className="flex items-end justify-between gap-3 px-4 py-4 md:block">
+            <div>
+              <BrandLogo tone="dark" href="/today" />
+              <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">{headerLine}</p>
+            </div>
+            <button className="btn btn-ghost text-sm text-paper md:mt-6 md:px-0" onClick={() => void signOut()}>
+              Sign out
+            </button>
+          </div>
+          <nav className="flex gap-1 overflow-x-auto px-2 pb-3 md:block md:px-2">
+            {nav.map((item) => {
+              const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  className={cx(
+                    "block whitespace-nowrap rounded-lg px-3 py-2 text-sm",
+                    active ? "bg-rail-soft text-white" : "text-paper/80 hover:bg-rail-soft",
+                  )}
+                >
+                  {item.label}
+                  {item.href === "/today" && todayCount > 0 ? (
+                    <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white">{todayCount}</span>
+                  ) : null}
+                </Link>
+              );
+            })}
+          </nav>
+          <div className="hidden px-4 pb-6 text-xs text-paper/60 md:block">
+            {(profile?.memberships ?? []).map((membership) => (
+              <p key={membership.client_id} className="mt-2">
+                {membership.client_name}
+                <span className="block text-paper/40">{membership.role}</span>
+              </p>
+            ))}
+          </div>
+        </aside>
+        <div className="min-w-0">
+          {profileBanner ? (
+            <div className="sticky top-0 z-20 bg-warn-bg px-4 py-3 text-sm text-warn">
+              <p className="font-semibold">Complete your profile</p>
+              <p className="mt-1">{PROFILE_BANNER}</p>
+              <Link href="/profile" className="mt-2 inline-block font-semibold underline-offset-2 hover:underline">
+                Complete your profile
+              </Link>
+            </div>
+          ) : null}
+          {showBanner ? (
+            <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 bg-warn-bg px-4 py-3 text-warn">
+              <p className="font-semibold">{viewingLabel}</p>
+              <Button variant="danger" onClick={() => void endActAs()} disabled={ending}>
+                {ending ? "Exiting…" : "Exit"}
+              </Button>
+              {bannerError ? <p className="w-full text-sm text-danger">{bannerError}</p> : null}
+            </div>
+          ) : null}
+          <main className="px-4 py-6 md:px-8 md:py-8">{children}</main>
+        </div>
+      </div>
+    </DeskContext.Provider>
+  );
+}

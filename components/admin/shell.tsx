@@ -1,0 +1,146 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
+import { clearOnboardingSkip, readActAsCookie, writeActAsCookie } from "@/lib/act-as";
+import { menuFor, normalizeCan } from "@/lib/admin/access";
+import { clientHomeDuringActAs } from "@/lib/sales/routing";
+import { adminWhoami, type AdminWhoami } from "@/lib/admin/api";
+import { AdminProvider } from "@/components/admin/context";
+import { createClient } from "@/lib/supabase/client";
+import { BrandLogo } from "@/components/brand-logo";
+import { cx, LoadingScreen } from "@/components/ui";
+
+function navActive(pathname: string, href: string): boolean {
+  if (href === "/admin") return pathname === "/admin";
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+export function AdminShell({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const supabase = useMemo(() => createClient(), []);
+  const [whoami, setWhoami] = useState<AdminWhoami | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [checked, setChecked] = useState(false);
+  const [acting, setActing] = useState(false);
+
+  useEffect(() => {
+    if (!supabase) {
+      setError("Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, then rebuild.");
+      return;
+    }
+    let cancelled = false;
+    void adminWhoami(supabase)
+      .then((identity) => {
+        if (cancelled) return;
+        setWhoami({ ...identity, can: normalizeCan(identity.can) });
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : "Could not open the admin console.";
+        if (/ScoutDesk staff|Opshand staff/i.test(message)) {
+          router.replace("/today");
+          return;
+        }
+        if (/authenticator|aal2|mfa/i.test(message)) {
+          router.replace("/mfa");
+          return;
+        }
+        if (/sign in to continue/i.test(message)) {
+          router.replace("/login");
+          return;
+        }
+        setError(message);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [router, supabase]);
+
+  useEffect(() => {
+    setMenuOpen(false);
+    const home = clientHomeDuringActAs(pathname, Boolean(readActAsCookie()));
+    setActing(Boolean(home));
+    setChecked(true);
+    if (home) router.replace(home);
+  }, [pathname, router]);
+
+  async function signOut() {
+    clearOnboardingSkip();
+    writeActAsCookie(null);
+    if (supabase) await supabase.auth.signOut();
+    window.location.href = "/login";
+  }
+
+  if (error || !supabase) {
+    return (
+      <main className="mx-auto max-w-lg px-6 py-20">
+        <h1 className="font-serif text-3xl">The admin console could not open</h1>
+        <p className="mt-3 text-muted">{error}</p>
+      </main>
+    );
+  }
+  if (!checked || acting) return <LoadingScreen label={acting ? "Opening the seat…" : "Opening the admin console…"} />;
+  if (!whoami) return <LoadingScreen label="Opening the admin console…" />;
+
+  const items = menuFor(whoami.can, whoami.role);
+  const nav = (
+    <nav id="admin-nav" aria-label="Admin" className={cx("px-2 pb-4", menuOpen ? "block" : "hidden md:block")}>
+      <ul className="grid gap-1">
+        {items.map((item) => {
+          const active = navActive(pathname, item.href);
+          return (
+            <li key={item.href}>
+              <Link
+                href={item.href}
+                aria-current={active ? "page" : undefined}
+                className={cx(
+                  "block rounded-lg px-3 py-2 text-sm",
+                  active ? "bg-rail-soft text-white" : "text-paper/80 hover:bg-rail-soft",
+                )}
+              >
+                {item.label}
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </nav>
+  );
+
+  return (
+    <AdminProvider value={{ supabase, whoami }}>
+      <div className="md:grid md:grid-cols-[16rem_1fr] md:min-h-screen">
+        <aside className="bg-rail text-paper md:min-h-screen" aria-label="Admin">
+          <div className="flex items-center justify-between gap-3 px-4 py-4">
+            <div>
+              <BrandLogo tone="dark" href="/admin" />
+              <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">
+                Admin · {whoami.role}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost text-sm text-paper md:hidden"
+              aria-expanded={menuOpen}
+              aria-controls="admin-nav"
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              {menuOpen ? "Close" : "Menu"}
+            </button>
+          </div>
+          {nav}
+          <div className={cx("px-4 pb-6", menuOpen ? "block" : "hidden md:block")}>
+            <button type="button" className="btn btn-ghost px-0 text-sm text-paper" onClick={() => void signOut()}>
+              Sign out
+            </button>
+          </div>
+        </aside>
+        <main className="min-w-0 px-4 py-6 md:px-8 md:py-8">{children}</main>
+      </div>
+    </AdminProvider>
+  );
+}
