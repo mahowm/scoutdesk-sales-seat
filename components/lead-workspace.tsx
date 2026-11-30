@@ -17,6 +17,8 @@ import { formatGbp, formatWhen, stageLabel, titleCaseKey } from "@/lib/format";
 import { dateInputToTimestamp, notifyTasksChanged } from "@/lib/sales/task-due";
 import type { BdmTask } from "@/lib/sales/types";
 import type { ReactNode } from "react";
+import { pickerReasons, type FeedbackReasonLoad } from "@/lib/sales/feedback-reasons";
+import { useFeedbackReasons } from "@/lib/sales/use-feedback-reasons";
 import { FEEDBACK_CATEGORIES, outcomeActionsFor, REASON_OPTIONS, STAFF_REVIEW_CATEGORIES } from "@/lib/sales/outcomes";
 import { labelledHandsets, officeSwitchboards } from "@/lib/sales/phones";
 import {
@@ -46,7 +48,8 @@ import { useDesk } from "@/components/desk-provider";
 import { Button, cx, EmptyState, Field, Notice } from "@/components/ui";
 
 export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) {
-  const { sales, profile, readOnly } = useDesk();
+  const { sales, profile, readOnly, supabase } = useDesk();
+  const reasonLoad = useFeedbackReasons(supabase);
   const [lead, setLead] = useState<LeadDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
@@ -179,6 +182,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
               locked={Boolean(lead.locked)}
               readOnly={readOnly}
               contacts={lead.contacts ?? []}
+              reasonLoad={reasonLoad}
               onRecord={record}
             />
             <div className="grid gap-4 lg:grid-cols-2">
@@ -886,12 +890,14 @@ function OutcomePanel({
   locked,
   readOnly,
   contacts,
+  reasonLoad,
   onRecord,
 }: {
   state: string;
   locked: boolean;
   readOnly: boolean;
   contacts: Contact[];
+  reasonLoad: FeedbackReasonLoad | null;
   onRecord: (input: {
     event: OutcomeEvent;
     reasonCode?: string | null;
@@ -913,7 +919,13 @@ function OutcomePanel({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
-  const reasons = event ? REASON_OPTIONS[event] : undefined;
+  const reasons =
+    event === "rejected" || event === "lost"
+      ? pickerReasons(reasonLoad, event, REASON_OPTIONS[event] ?? [])
+      : event
+        ? REASON_OPTIONS[event]
+        : undefined;
+  const reasonsPending = (event === "rejected" || event === "lost") && reasonLoad === null;
 
   async function submit() {
     if (!event) return;
@@ -1008,7 +1020,7 @@ function OutcomePanel({
           <Field label="Note">
             <textarea className="textarea" value={note} onChange={(event) => setNote(event.target.value)} maxLength={2000} />
           </Field>
-          <Button disabled={readOnly || busy || !event} onClick={() => void submit()}>
+          <Button disabled={readOnly || busy || !event || reasonsPending} onClick={() => void submit()}>
             {busy ? "Recording…" : "Record outcome"}
           </Button>
           {value && Number.isNaN(Number(value)) ? <p className="text-sm text-danger">Deal value needs to be a number.</p> : null}
