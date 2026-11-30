@@ -12,7 +12,7 @@ import { SearchBox } from "@/components/admin/search-box";
 import { AdminPage } from "@/components/admin/ui";
 import { actionConfirm } from "@/lib/admin/access";
 import { resendInvite } from "@/lib/signup/api";
-import { canResendInvite, invitedLabel } from "@/lib/signup/flow";
+import { canResendInvite, invitedLabel, isWebsiteBooking } from "@/lib/signup/flow";
 import { SignupRequests } from "@/components/admin/signup-requests";
 import { Field, Notice } from "@/components/ui";
 import { formatWhen } from "@/lib/format";
@@ -91,6 +91,7 @@ export default function AdminUsersPage() {
 
   const type = TABS.find((item) => item.id === tab)?.type;
   const visible = (rows ?? []).filter((row) => row.type === type);
+  const pendingCount = (rows ?? []).filter((row) => row.type === "pending").length;
 
   async function confirmRevoke() {
     if (!revoke) return;
@@ -151,6 +152,9 @@ export default function AdminUsersPage() {
             onClick={() => setTab(item.id)}
           >
             {item.label}
+            {item.id === "pending" && rows ? (
+              <span className="ml-2 inline-flex min-w-5 justify-center rounded-full bg-white px-1.5 py-0.5 text-xs font-semibold text-ink">{pendingCount}</span>
+            ) : null}
           </button>
         ))}
       </div>
@@ -173,9 +177,17 @@ export default function AdminUsersPage() {
                 </td>
               </tr>
             ) : visible.map((row) => (
-              <tr key={`${row.email}-${row.user_id ?? "pending"}`} className="border-b border-line last:border-0">
+              <tr key={`${row.request_id ?? row.email}-${row.user_id ?? "pending"}`} className="border-b border-line last:border-0">
                 <td className="px-3 py-3">
                   {row.name || "—"}
+                  {isWebsiteBooking(row) ? (
+                    <span className="mt-1 block text-xs">
+                      <span className="rounded-full bg-sky px-2 py-0.5 font-semibold">Website pilot</span>
+                      {row.booking_ref ? ` ${row.booking_ref}` : ""}
+                      {row.requested_company ? ` · ${row.requested_company}` : ""}
+                    </span>
+                  ) : null}
+                  {isWebsiteBooking(row) && row.role_note ? <span className="mt-1 block text-xs text-muted">{row.role_note}</span> : null}
                   {row.type === "client_user" && row.user_id ? (
                     <span className="mt-2 block">
                       <ActAsNow

@@ -3,16 +3,20 @@ import test from "node:test";
 import { isMissingRpc, parseMyAccess } from "./api";
 import {
   approveSignupArgs,
+  approveWebsiteBookingArgs,
   canResendInvite,
   captchaSiteKey,
   inviteNotice,
   invitedLabel,
   isSelfSignup,
+  isWebsiteBooking,
   loginErrorText,
   routeForNextStep,
   safeFormReset,
   signupChoiceError,
   signupDashboard,
+  websiteDecisionNotice,
+  websiteRejectNoteError,
 } from "./flow";
 
 test("the login page never shows Signups not allowed", () => {
@@ -45,6 +49,8 @@ test("a pre-register queues an invite and a failed status can be resent", () => 
   assert.equal(canResendInvite({ type: "pending", signup: false }), true);
   assert.equal(canResendInvite({ type: "pending", signup: true }), false);
   assert.equal(isSelfSignup({ type: "pending", status: "awaiting_approval", signup: true }), true);
+  assert.equal(isWebsiteBooking({ source: "website_pilot" }), true);
+  assert.equal(isSelfSignup({ type: "pending", status: "awaiting_approval", signup: true, source: "website_pilot" }), false);
 });
 
 test("resetting the pre-register form after a null target does not throw", () => {
@@ -77,6 +83,47 @@ test("approval takes one branch or all branches", () => {
   assert.equal(all.p_all_branches, true);
   assert.equal(signupChoiceError({ clientId: "c", branchId: "", allBranches: false, role: "member" }), "Choose a branch, or all branches.");
   assert.equal(signupChoiceError({ clientId: "c", branchId: "", allBranches: true, role: "member" }), null);
+});
+
+test("a website booking is approved onto an existing client and rejected with a note", () => {
+  assert.deepEqual(
+    approveWebsiteBookingArgs({
+      requestId: "request-1",
+      clientId: "client-1",
+      role: "member",
+      branchId: "branch-1",
+      allBranches: false,
+      displayName: " Ada ",
+      note: " pilot ",
+    }),
+    {
+      p_request_id: "request-1",
+      p_client_id: "client-1",
+      p_role: "member",
+      p_all_branches: false,
+      p_branch_id: "branch-1",
+      p_display_name: "Ada",
+      p_note: "pilot",
+    },
+  );
+  const all = approveWebsiteBookingArgs({
+    requestId: "request-1",
+    clientId: "client-1",
+    role: "",
+    branchId: "branch-1",
+    allBranches: true,
+  });
+  assert.equal(all.p_role, "member");
+  assert.equal(all.p_branch_id, null);
+  assert.equal(all.p_display_name, undefined);
+  assert.equal(websiteRejectNoteError("no"), "A note of at least 3 characters is required.");
+  assert.equal(websiteRejectNoteError("not a fit"), null);
+  assert.equal(
+    websiteDecisionNotice("approved", { booking_ref: "WP-1", email: "ada@client.example", preregistration: { invite_status: "queued" } }, {}),
+    "Website pilot WP-1 approved. Invite queued for ada@client.example.",
+  );
+  assert.equal(websiteDecisionNotice("rejected", { booking_ref: "WP-1" }, {}), "Website pilot WP-1 rejected. No account was created.");
+  assert.match(websiteDecisionNotice("approved", { preregistration: { invite_status: "failed" } }, { bookingRef: "WP-2" }), /Invite failed/);
 });
 
 test("the overview card reads the dashboard signup counts", () => {

@@ -352,6 +352,13 @@ Rejected stays staff-undo only. Won and expired are locked. A lost lead can retu
 
 `23505` is "A client with that name already exists" or "That email is already linked". `22023` is shown as the database wrote it, including "not a valid UK postcode". `42501` is "You need to be a staff admin with MFA". If the create functions are missing, the form says "New clients arrive shortly". If invite fields come back null, the form says "Access granted" and does not claim an email was sent.
 
+## 22. Website pilot bookings (0071, staging)
+`admin_list_users` adds trailing columns `request_id`, `source` and `booking_ref`. A website booking has `source = 'website_pilot'`, `user_id` null, `type = 'pending'` and `status = 'awaiting_approval'`. `name` is the contact, `requested_company` is the company, and `role_note` is the message. `admin_dashboard().users.pending_signups` counts these with the app sign-ups. `pending_website_bookings` is the booking count on its own.
+
+`admin_approve_website_booking(p_request_id, p_client_id, p_role default 'member', p_branch_id default null, p_all_branches default false, p_display_name default null, p_note default null)` pre-registers the email on the chosen client and returns `{ ok, request_id, booking_ref, email, status: 'approved', client_id, preregistration }`. The client must already exist. A member needs one branch or all branches. An empty display name keeps the contact name.
+
+`admin_reject_website_booking(p_request_id, p_note)` returns `{ ok, request_id, booking_ref, email, status: 'rejected', note }`. The note must be at least 3 characters. No account is created and no email is sent. `P0002` is an unknown booking. `22023` is shown as written, including a booking that was already decided.
+
 ## LinkedIn context (0057, live shape)
 `contact.linkedin_context` is on `get_lead`, `admin_preview_lead_as`, `admin_get_lead.client_view` contacts and `admin_get_lead.contacts`. The key is absent when there is no profile, the person opted out, or the card is locked. Nulls are stripped, so a missing key inside the object is null.
 

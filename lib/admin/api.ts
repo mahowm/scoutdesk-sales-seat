@@ -101,6 +101,9 @@ export type AdminUserRow = {
   phone?: string | null;
   invite_status?: string | null;
   invite_sent_at?: string | null;
+  request_id?: string | null;
+  source?: string | null;
+  booking_ref?: string | null;
 };
 
 export function adminListUsers(

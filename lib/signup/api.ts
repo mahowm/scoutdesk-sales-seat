@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { approveSignupArgs } from "@/lib/signup/flow";
+import { approveSignupArgs, approveWebsiteBookingArgs } from "@/lib/signup/flow";
 
 /** Names live here so the backend contract can move without a UI rewrite. */
 export const SIGNUP_RPC = {
@@ -8,6 +8,8 @@ export const SIGNUP_RPC = {
   requestAccess: "request_access",
   approveSignup: "admin_approve_signup",
   rejectSignup: "admin_reject_signup",
+  approveWebsiteBooking: "admin_approve_website_booking",
+  rejectWebsiteBooking: "admin_reject_website_booking",
   resendInvite: "admin_resend_invite",
 } as const;
 
@@ -113,6 +115,25 @@ export function approveSignup(
 
 export function rejectSignup(supabase: SupabaseClient, input: { userId: string; note: string }) {
   return callJson(supabase, SIGNUP_RPC.rejectSignup, { p_user_id: input.userId, p_note: input.note });
+}
+
+export function approveWebsiteBooking(
+  supabase: SupabaseClient,
+  input: {
+    requestId: string;
+    clientId: string;
+    role: string;
+    branchId: string | null;
+    allBranches: boolean;
+    displayName?: string | null;
+    note?: string | null;
+  },
+) {
+  return callJson(supabase, SIGNUP_RPC.approveWebsiteBooking, approveWebsiteBookingArgs(input));
+}
+
+export function rejectWebsiteBooking(supabase: SupabaseClient, input: { requestId: string; note: string }) {
+  return callJson(supabase, SIGNUP_RPC.rejectWebsiteBooking, { p_request_id: input.requestId, p_note: input.note.trim() });
 }
 
 export function resendInvite(supabase: SupabaseClient, input: { userId?: string | null; email?: string | null }) {

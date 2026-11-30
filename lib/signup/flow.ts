@@ -108,8 +108,55 @@ export function signupChoiceError(input: { clientId: string; branchId: string; a
   return null;
 }
 
-export function isSelfSignup(row: { signup?: boolean | null; type?: string | null; status?: string | null }): boolean {
+export function isWebsiteBooking(row: { source?: string | null }): boolean {
+  return row.source === "website_pilot";
+}
+
+export function isSelfSignup(row: { signup?: boolean | null; type?: string | null; status?: string | null; source?: string | null }): boolean {
+  if (isWebsiteBooking(row)) return false;
   return row.signup === true || (row.type === "pending" && row.status === "awaiting_approval");
+}
+
+/** Staging rejects a blank website-booking note. The field stays available to leave empty so that error stays visible. */
+export function websiteRejectNoteError(note: string): string | null {
+  if (note.trim().length < 3) return "A note of at least 3 characters is required.";
+  return null;
+}
+
+export function approveWebsiteBookingArgs(input: {
+  requestId: string;
+  clientId: string;
+  role: string;
+  branchId: string | null;
+  allBranches: boolean;
+  displayName?: string | null;
+  note?: string | null;
+}): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    p_request_id: input.requestId,
+    p_client_id: input.clientId,
+    p_role: input.role || "member",
+    p_all_branches: input.allBranches,
+    p_branch_id: input.allBranches ? null : input.branchId,
+  };
+  if (input.displayName?.trim()) args.p_display_name = input.displayName.trim();
+  if (input.note?.trim()) args.p_note = input.note.trim();
+  return args;
+}
+
+export function websiteDecisionNotice(
+  kind: "approved" | "rejected",
+  result: Record<string, unknown>,
+  fallback: { bookingRef?: string | null; email?: string | null },
+): string {
+  const ref = typeof result.booking_ref === "string" && result.booking_ref.trim() ? result.booking_ref.trim() : fallback.bookingRef?.trim() || "";
+  const label = ref ? `Website pilot ${ref}` : "Website pilot booking";
+  if (kind === "rejected") return `${label} rejected. No account was created.`;
+  const pre = result.preregistration && typeof result.preregistration === "object" ? (result.preregistration as Record<string, unknown>) : {};
+  const email = typeof result.email === "string" && result.email.trim() ? result.email.trim() : fallback.email?.trim() || "";
+  const status = typeof pre.invite_status === "string" ? pre.invite_status : "";
+  const invite = status === "failed" ? "Invite failed." : email ? `Invite queued for ${email}.` : "Access granted.";
+  return `${label} approved. ${invite}`;
 }
 
 export function canResendInvite(row: { signup?: boolean | null; type?: string | null }): boolean {
