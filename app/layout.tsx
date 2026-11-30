@@ -16,6 +16,7 @@ export const metadata: Metadata = {
   title: "ScoutDesk sales seat",
   description: "Client sales seat for ScoutDesk.",
   robots: { index: false, follow: false },
+  icons: { icon: "/favicon.svg" },
 };
 
 export const dynamic = "force-dynamic";

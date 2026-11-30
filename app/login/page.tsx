@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { siteOrigin } from "@/lib/supabase/env";
+import { BrandLogo } from "@/components/brand-logo";
 import { Button, Field, Notice } from "@/components/ui";
 
 function LoginForm() {
@@ -73,7 +74,7 @@ function LoginForm() {
   return (
     <main className="grid min-h-screen md:grid-cols-2">
       <section className="bg-rail px-8 py-12 text-paper md:px-12">
-        <p className="font-serif text-4xl">ScoutDesk</p>
+        <BrandLogo tone="dark" />
         <h1 className="mt-8 font-serif text-5xl leading-tight">The sales seat.</h1>
         <p className="mt-4 max-w-md text-paper/80">Leads, drafts, and outcomes for your allocation.</p>
       </section>

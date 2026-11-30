@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { BrandLogo } from "@/components/brand-logo";
 
 export function cx(...parts: Array<string | false | null | undefined>) {
   return parts.filter(Boolean).join(" ");
@@ -67,7 +68,7 @@ export function LoadingScreen({ label }: { label: string }) {
   return (
     <div className="grid min-h-screen place-items-center px-6">
       <div className="text-center">
-        <p className="font-serif text-3xl">ScoutDesk</p>
+        <BrandLogo tone="light" />
         <p className="mt-2 text-muted">{label}</p>
       </div>
     </div>

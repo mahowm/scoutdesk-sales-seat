@@ -19,6 +19,7 @@ import { PROFILE_BANNER, holdProfilePrompt, placeholderPrompt, profileGate } fro
 import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
+import { BrandLogo } from "@/components/brand-logo";
 import { Button, cx, LoadingScreen } from "@/components/ui";
 
 type DeskContextValue = {
@@ -45,7 +46,7 @@ const NAV = [...CLIENT_NAV, { href: "/act-as/history", label: "Act-as history" }
 function ConfigMissing() {
   return (
     <div className="mx-auto max-w-lg px-6 py-20">
-      <p className="font-serif text-4xl">ScoutDesk</p>
+      <BrandLogo tone="light" />
       <h1 className="mt-4 text-xl">This seat needs its public environment variables.</h1>
       <p className="mt-3 text-muted">
         Set NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, and NEXT_PUBLIC_SITE_URL, then rebuild.
@@ -299,7 +300,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
         <aside className="bg-rail text-paper md:min-h-screen">
           <div className="flex items-end justify-between gap-3 px-4 py-4 md:block">
             <div>
-              <p className="font-serif text-2xl leading-none">ScoutDesk</p>
+              <BrandLogo tone="dark" href="/today" />
               <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">{headerLine}</p>
             </div>
             <button className="btn btn-ghost text-sm text-paper md:mt-6 md:px-0" onClick={() => void signOut()}>

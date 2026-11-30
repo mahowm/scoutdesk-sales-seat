@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
+import { BrandLogo } from "@/components/brand-logo";
 import { Button, Field, Notice } from "@/components/ui";
 
 type EnrollState = {
@@ -104,7 +105,7 @@ export default function MfaPage() {
   return (
     <main className="mx-auto grid min-h-screen max-w-lg place-items-center px-6 py-12">
       <div className="w-full">
-        <p className="font-serif text-3xl">ScoutDesk</p>
+        <BrandLogo tone="light" />
         <h1 className="mt-3 font-serif text-4xl">{enroll ? "Set up your authenticator" : "Authenticator code"}</h1>
         <p className="mt-2 text-muted">
           {enroll ? "Scan the code, then enter the six digits from your app." : "Enter the six-digit code from your authenticator app."}

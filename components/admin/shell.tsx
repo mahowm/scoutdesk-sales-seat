@@ -9,6 +9,7 @@ import { clientHomeDuringActAs } from "@/lib/sales/routing";
 import { adminWhoami, type AdminWhoami } from "@/lib/admin/api";
 import { AdminProvider } from "@/components/admin/context";
 import { createClient } from "@/lib/supabase/client";
+import { BrandLogo } from "@/components/brand-logo";
 import { cx, LoadingScreen } from "@/components/ui";
 
 function navActive(pathname: string, href: string): boolean {
@@ -116,7 +117,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
         <aside className="bg-rail text-paper md:min-h-screen" aria-label="Admin">
           <div className="flex items-center justify-between gap-3 px-4 py-4">
             <div>
-              <p className="font-serif text-2xl leading-none">ScoutDesk</p>
+              <BrandLogo tone="dark" href="/admin" />
               <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">
                 Admin · {whoami.role}
               </p>
