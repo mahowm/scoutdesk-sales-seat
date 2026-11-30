@@ -16,8 +16,11 @@ import { createSalesClient, SalesError, type SalesClient } from "@/lib/sales/rpc
 import { londonDate } from "@/lib/format";
 import { dueTaskCount } from "@/lib/sales/task-due";
 import { PROFILE_BANNER, holdProfilePrompt, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
-import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
+import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
+import { readMyAccess } from "@/lib/signup/api";
+import { afterAuthDestination } from "@/lib/signup/flow";
 import type { MyProfile } from "@/lib/sales/types";
+import { adminWhoami } from "@/lib/admin/api";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button, cx, LoadingScreen } from "@/components/ui";
@@ -71,6 +74,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [unfilled, setUnfilled] = useState<string[]>([]);
   const [todayCount, setTodayCount] = useState(0);
+  const [held, setHeld] = useState(false);
 
   const sales = useMemo(
     () => (supabase ? createSalesClient(supabase, actAsSession) : null),
@@ -93,19 +97,27 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     if (!cookieReady || !sales) return;
     let cancelled = false;
     void (async () => {
+      if (!supabase) return;
       try {
+        const access = actAsSession ? null : await readMyAccess(supabase).catch(() => null);
+        if (cancelled) return;
         const next = await sales.getMyProfile();
         if (cancelled) return;
-        setProfile(next);
-        setStaffWithoutClient(false);
-        setError(null);
-        const destination = postAuthDestination({
+        const destination = afterAuthDestination({
+          access,
           profileError: null,
           onboardingRequired: next.onboarding_required,
           onboardingSkipped: onboardingSkipped(),
           actAsActive: Boolean(actAsSession),
         });
-        if (destination === "/onboarding") router.replace("/onboarding");
+        if (destination === "/onboarding" || destination === "/ready") {
+          setHeld(true);
+          router.replace(destination);
+          return;
+        }
+        setProfile(next);
+        setStaffWithoutClient(false);
+        setError(null);
       } catch (err) {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not open the seat.";
@@ -115,6 +127,23 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
             setStaffWithoutClient(false);
             setError("This act-as session could not open the client seat.");
             return;
+          }
+          const access = await readMyAccess(supabase).catch(() => null);
+          if (cancelled) return;
+          if (access === "pending" || access === "rejected") {
+            setHeld(true);
+            router.replace(onboardingSkipped() ? "/ready" : "/onboarding");
+            return;
+          }
+          if (access === null) {
+            try {
+              await adminWhoami(supabase);
+            } catch {
+              if (cancelled) return;
+              setHeld(true);
+              router.replace("/ready");
+              return;
+            }
           }
           setProfile(null);
           setStaffWithoutClient(true);
@@ -137,7 +166,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [cookieReady, sales, router, pathname, actAsSession]);
+  }, [cookieReady, sales, supabase, router, pathname, actAsSession]);
 
   useEffect(() => {
     if (!sales || staffWithoutClient || !profile) {
@@ -241,6 +270,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   }
 
   if (!supabase || !sales) return <ConfigMissing />;
+  if (held) return <LoadingScreen label="Opening the seat…" />;
   if (!cookieReady || (!profile && !staffWithoutClient && !error)) {
     return <LoadingScreen label="Opening the seat…" />;
   }

@@ -13,6 +13,7 @@ import {
   type UserKind,
 } from "@/lib/admin/preregister";
 import { useAdmin } from "@/components/admin/context";
+import { inviteNotice, safeFormReset } from "@/lib/signup/flow";
 import { Button, Field, Notice } from "@/components/ui";
 
 export function PreRegisterForm({ initialClientId = "", onDone }: { initialClientId?: string; onDone?: () => void }) {
@@ -24,7 +25,17 @@ export function PreRegisterForm({ initialClientId = "", onDone }: { initialClien
   const [clientId, setClientId] = useState(initialClientId);
   const [branchId, setBranchId] = useState("");
   const [allBranches, setAllBranches] = useState(false);
-  const [nextStep, setNextStep] = useState<string | null>(null);
+  const [invite, setInvite] = useState<{ sent: boolean; message: string } | null>(null);
+  const [lastInput, setLastInput] = useState<{
+    email: string;
+    kind: UserKind;
+    role: string;
+    displayName: string;
+    clientId: string;
+    branchId: string;
+    allBranches: boolean;
+    note: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -67,50 +78,79 @@ export function PreRegisterForm({ initialClientId = "", onDone }: { initialClien
     };
   }, [clientId, kind, supabase]);
 
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const input = {
-      email: String(form.get("email") || ""),
-      kind,
-      role,
-      displayName: String(form.get("display_name") || ""),
-      clientId,
-      branchId,
-      allBranches,
-      note: String(form.get("note") || ""),
-    };
-    const problem = preregisterFormError(input);
-    setError(problem);
-    setNextStep(null);
-    if (problem) return;
+  function clearForm() {
+    setKind("client");
+    setRole("member");
+    setAllBranches(false);
+    setBranchId("");
+    if (!initialClientId) setClientId("");
+  }
+
+  async function send(
+    input: {
+      email: string;
+      kind: UserKind;
+      role: string;
+      displayName: string;
+      clientId: string;
+      branchId: string;
+      allBranches: boolean;
+      note: string;
+    },
+    form: HTMLFormElement | null,
+  ) {
     setBusy(true);
+    setError(null);
+    setLastInput(input);
     try {
       const result = await adminPreregisterUser(supabase, input);
-      setNextStep(result.next_step || "Access was recorded. No email was sent.");
-      event.currentTarget.reset();
-      setKind("client");
-      setRole("member");
-      setAllBranches(false);
-      setBranchId("");
-      if (!initialClientId) setClientId("");
-      onDone?.();
+      const notice = inviteNotice(result, input.email);
+      setInvite(notice);
+      if (notice.sent) {
+        safeFormReset(form);
+        clearForm();
+        onDone?.();
+      }
     } catch (err) {
+      setInvite(null);
       setError(err instanceof Error ? err.message : "The user was not pre-registered.");
     } finally {
       setBusy(false);
     }
   }
 
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const input = {
+      email: String(data.get("email") || ""),
+      kind,
+      role,
+      displayName: String(data.get("display_name") || ""),
+      clientId,
+      branchId,
+      allBranches,
+      note: String(data.get("note") || ""),
+    };
+    const problem = preregisterFormError(input);
+    setError(problem);
+    if (problem) return;
+    await send(input, form);
+  }
+
   return (
     <form id="preregister" onSubmit={(event) => void submit(event)} className="card grid gap-3 p-4">
       <h2 className="font-serif text-2xl">Pre-register</h2>
-      <p className="text-sm text-muted">This grants access only. Compass sends the invite from Supabase Auth.</p>
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {nextStep ? (
-        <div className="rounded-xl border border-pine bg-moss p-4" role="status">
-          <p className="font-semibold text-pine">Next step</p>
-          <p className="mt-1">{nextStep}</p>
+      {invite ? (
+        <div role="status">
+          <Notice tone={invite.sent ? "good" : "danger"}>{invite.message}</Notice>
+          {!invite.sent && lastInput ? (
+            <Button className="mt-3" type="button" variant="secondary" disabled={busy} onClick={() => void send(lastInput, null)}>
+              Retry
+            </Button>
+          ) : null}
         </div>
       ) : null}
       <Field label="Email"><input className="input" name="email" type="email" required autoComplete="off" /></Field>

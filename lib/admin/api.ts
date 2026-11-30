@@ -94,6 +94,7 @@ export type AdminUserRow = {
   mfa_enrolled: boolean | null;
   invited_at: string | null;
   created_at: string | null;
+  sent_at?: string | null;
   note: string | null;
 };
 
@@ -126,7 +127,7 @@ export function adminPreregisterUser(
     note?: string;
   },
 ) {
-  return call<{ ok?: boolean; email?: string; linked?: boolean; next_step?: string }>(
+  return call<{ ok?: boolean; email?: string; linked?: boolean; next_step?: string; invite_sent?: boolean }>(
     supabase,
     "admin_preregister_user",
     preregisterRpcArgs(input),

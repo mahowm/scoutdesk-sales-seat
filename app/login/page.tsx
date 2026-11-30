@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { siteOrigin } from "@/lib/supabase/env";
+import { loginErrorText } from "@/lib/signup/flow";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button, Field, Notice } from "@/components/ui";
 
@@ -14,7 +15,7 @@ function LoginForm() {
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [message, setMessage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(params.get("error"));
+  const [error, setError] = useState<string | null>(loginErrorText(params.get("error")));
   const [busy, setBusy] = useState(false);
   const [codeSent, setCodeSent] = useState(false);
 
@@ -39,12 +40,13 @@ function LoginForm() {
       email: email.trim(),
       options: {
         emailRedirectTo: `${origin}/auth/callback`,
-        shouldCreateUser: false,
+        shouldCreateUser: true,
       },
     });
     setBusy(false);
     if (signInError) {
-      setError(signInError.message);
+      const text = loginErrorText(signInError.message);
+      if (text) setError(text);
       return;
     }
     setCodeSent(true);

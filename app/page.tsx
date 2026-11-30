@@ -4,7 +4,10 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { onboardingSkipped, readActAsCookie } from "@/lib/act-as";
 import { createSalesClient } from "@/lib/sales/rpc";
-import { isNotAClientUser, postAuthDestination } from "@/lib/sales/routing";
+import { isNotAClientUser } from "@/lib/sales/routing";
+import { adminWhoami } from "@/lib/admin/api";
+import { readMyAccess } from "@/lib/signup/api";
+import { afterAuthDestination } from "@/lib/signup/flow";
 import { createClient } from "@/lib/supabase/client";
 import { LoadingScreen } from "@/components/ui";
 
@@ -22,33 +25,54 @@ export default function HomePage() {
     // Role is the signed-in user. An act-as cookie must not make staff look like a client.
     const sales = createSalesClient(supabase, null);
     let cancelled = false;
-    void sales
-      .getMyProfile()
-      .then((profile) => {
-        if (cancelled) return;
-        router.replace(
-          postAuthDestination({
-            profileError: null,
-            onboardingRequired: profile.onboarding_required,
-            onboardingSkipped: onboardingSkipped(),
-            actAsActive,
-          }),
+    void readMyAccess(supabase)
+      .catch(() => null)
+      .then((access) => {
+        if (cancelled) return null;
+        return sales.getMyProfile().then(
+          (profile) => {
+            if (cancelled) return;
+            router.replace(
+              afterAuthDestination({
+                access,
+                profileError: null,
+                onboardingRequired: profile.onboarding_required,
+                onboardingSkipped: onboardingSkipped(),
+                actAsActive,
+              }),
+            );
+          },
+          async (err: unknown) => {
+            if (cancelled) return;
+            const message = err instanceof Error ? err.message : "Could not open the seat.";
+            if (isNotAClientUser(message)) {
+              if (access === null && !actAsActive) {
+                try {
+                  await adminWhoami(supabase);
+                } catch {
+                  if (!cancelled) router.replace("/ready");
+                  return;
+                }
+              }
+              router.replace(
+                afterAuthDestination({
+                  access,
+                  profileError: message,
+                  onboardingRequired: access === "pending" || access === "rejected",
+                  onboardingSkipped: onboardingSkipped(),
+                  actAsActive,
+                }),
+              );
+              return;
+            }
+            throw err;
+          },
         );
       })
       .catch((err: unknown) => {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not open the seat.";
-        if (isNotAClientUser(message)) {
-          router.replace(
-            postAuthDestination({
-              profileError: message,
-              onboardingRequired: false,
-              onboardingSkipped: false,
-              actAsActive,
-            }),
-          );
-          return;
-        }
+        if (isNotAClientUser(message)) return;
         if (/aal2|mfa/i.test(message)) {
           router.replace("/mfa");
           return;

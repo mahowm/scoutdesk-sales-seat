@@ -11,6 +11,9 @@ import { PreRegisterForm } from "@/components/admin/preregister-form";
 import { SearchBox } from "@/components/admin/search-box";
 import { AdminPage } from "@/components/admin/ui";
 import { actionConfirm } from "@/lib/admin/access";
+import { APPROVALS_LATER, resendInvite } from "@/lib/signup/api";
+import { invitedLabel } from "@/lib/signup/flow";
+import { SignupRequests } from "@/components/admin/signup-requests";
 import { Field, Notice } from "@/components/ui";
 import { formatWhen } from "@/lib/format";
 
@@ -34,6 +37,8 @@ export default function AdminUsersPage() {
   const [revoke, setRevoke] = useState<AdminUserRow | null>(null);
   const [reason, setReason] = useState("");
   const [tick, setTick] = useState(0);
+  const [sentAt, setSentAt] = useState<Record<string, string>>({});
+  const [resendNote, setResendNote] = useState<string | null>(null);
   const manage = canManageUsers(whoami.can);
 
   useEffect(() => {
@@ -107,9 +112,11 @@ export default function AdminUsersPage() {
   return (
     <AdminPage
       title="Users"
-      description="Staff, client users and people waiting for an invite. Pre-register does not send email."
+      description="Staff, client users, sign-up requests, and people waiting for an invite."
     >
+      <SignupRequests onChanged={() => setTick((value) => value + 1)} />
       {error ? <Notice tone="danger">{error}</Notice> : null}
+      {resendNote ? <Notice>{resendNote}</Notice> : null}
       <SearchBox
         label="Search"
         hint="Name or email. Results update as you type."
@@ -194,7 +201,36 @@ export default function AdminUsersPage() {
                       Revoke
                     </button>
                   ) : null}
-                  <span className="block text-xs text-muted">{row.mfa_enrolled ? "MFA enrolled" : "MFA not enrolled"} · {formatWhen(row.last_sign_in_at)}</span>
+                  {manage && row.type === "pending" && row.user_id ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost px-2"
+                      onClick={() => {
+                        const userId = row.user_id;
+                        if (!userId) return;
+                        void resendInvite(supabase, userId)
+                          .then((result) => {
+                            if (!result.available) {
+                              setResendNote(APPROVALS_LATER);
+                              return;
+                            }
+                            setSentAt((current) => ({ ...current, [userId]: new Date().toISOString() }));
+                            setResendNote(row.email ? `Invite sent to ${row.email}` : "Invite sent");
+                          })
+                          .catch((err: unknown) => {
+                            setError(err instanceof Error ? err.message : "Invite couldn't be sent");
+                          });
+                      }}
+                    >
+                      Resend invite
+                    </button>
+                  ) : null}
+                  <span className="block text-xs text-muted">
+                    {row.mfa_enrolled ? "MFA enrolled" : "MFA not enrolled"} · {formatWhen(row.last_sign_in_at)}
+                    {invitedLabel(row.user_id ? sentAt[row.user_id] ?? row.sent_at : row.sent_at) ? (
+                      <> · {invitedLabel(row.user_id ? sentAt[row.user_id] ?? row.sent_at : row.sent_at)}</>
+                    ) : null}
+                  </span>
                 </td>
               </tr>
             ))}

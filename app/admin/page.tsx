@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { adminDashboard } from "@/lib/admin/api";
+import { APPROVALS_LATER, listSignupRequests } from "@/lib/signup/api";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
 import { Notice } from "@/components/ui";
@@ -19,6 +21,7 @@ export default function AdminDashboardPage() {
   const { supabase } = useAdmin();
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [signups, setSignups] = useState<{ available: boolean; count: number } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -28,6 +31,20 @@ export default function AdminDashboardPage() {
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "Could not load the overview.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listSignupRequests(supabase)
+      .then((result) => {
+        if (!cancelled) setSignups({ available: result.available, count: result.rows.length });
+      })
+      .catch(() => {
+        if (!cancelled) setSignups({ available: true, count: 0 });
       });
     return () => {
       cancelled = true;
@@ -54,6 +71,15 @@ export default function AdminDashboardPage() {
         <Metric label="Spend today" value={money(spend.today)} />
         <Metric label="Spend this month" value={money(spend.this_month)} />
         <Metric label="Clients" value={num(data?.clients)} />
+        <li className="card p-4">
+          <p className="text-sm text-muted">Pending requests</p>
+          {signups && !signups.available ? (
+            <p className="mt-2 text-sm text-muted">{APPROVALS_LATER}</p>
+          ) : (
+            <p className="mt-2 font-serif text-3xl">{signups ? String(signups.count) : "—"}</p>
+          )}
+          <Link href="/admin/users" className="mt-2 inline-block text-sm text-copper">Open users</Link>
+        </li>
       </ul>
       <section className="grid gap-3 lg:grid-cols-2">
         <div className="card p-4">
