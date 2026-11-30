@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { fitLinkedInConnectNote, safeLinkedInProfileUrl } from "@/lib/compliance";
-import { londonDate, stageLabel } from "@/lib/format";
+import { formatWhen, londonDate, stageLabel } from "@/lib/format";
+import { markSentResult } from "@/lib/sales/mark-sent";
 import { allocationLabel, isOpenLead, queueCandidates, type QueuePerson } from "@/lib/sales/present";
 import type { LeadDetail, LeadSummary } from "@/lib/sales/types";
 import { seatStore } from "@/lib/seat/store";
@@ -19,6 +20,8 @@ export function LinkedInQueue() {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [sentAt, setSentAt] = useState<Record<string, string>>({});
+  const [success, setSuccess] = useState<string | null>(null);
   const today = londonDate();
 
   useEffect(() => {
@@ -86,18 +89,24 @@ export function LinkedInQueue() {
         personId: person.personId,
         note: "LinkedIn note copied and sent by the seat holder.",
       });
-      if (!result.applied) throw new Error(result.error || "Contacted was not recorded.");
-      seatStore.markLinkedInSent(userId, person.personId);
-      seatStore.addOutcome({
-        userId,
-        publishedLeadId: person.publishedLeadId,
-        event: "contacted",
-        at: new Date().toISOString(),
-        note: "LinkedIn note sent by the seat holder.",
-        personName: person.name,
-        leadState: result.lead_state ?? null,
-      });
-      setPeople((current) => (current ?? []).filter((item) => item.personId !== person.personId));
+      const marked = markSentResult(result, new Date().toISOString());
+      if (!marked.ok) throw new Error(marked.message);
+      try {
+        seatStore.markLinkedInSent(userId, person.personId);
+        seatStore.addOutcome({
+          userId,
+          publishedLeadId: person.publishedLeadId,
+          event: "contacted",
+          at: marked.at,
+          note: "LinkedIn note sent by the seat holder.",
+          personName: person.name,
+          leadState: result.lead_state ?? null,
+        });
+      } catch {
+        // The outcome is already stored.
+      }
+      setSentAt((current) => ({ ...current, [person.personId]: marked.at }));
+      setSuccess(`Marked as sent · ${person.name}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not record that this was sent.");
     } finally {
@@ -112,6 +121,7 @@ export function LinkedInQueue() {
         <p className="mt-2 max-w-2xl text-muted">Your {DAILY_CAP} LinkedIn messages for today, ready to review and send.</p>
       </header>
       {note ? <Notice>{note}</Notice> : null}
+      {success ? <Notice tone="good">{success}</Notice> : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {readOnly ? <Notice>This act-as session is read only, so Mark sent stays disabled.</Notice> : null}
       {people === null && !error ? <p className="text-muted">Building today's queue…</p> : null}
@@ -157,8 +167,8 @@ export function LinkedInQueue() {
                     No LinkedIn link
                   </button>
                 )}
-                <Button variant="secondary" disabled={readOnly || busyId === person.personId} onClick={() => void markSent(person)}>
-                  {busyId === person.personId ? "Recording…" : "Mark sent"}
+                <Button variant="secondary" disabled={readOnly || busyId === person.personId || Boolean(sentAt[person.personId])} onClick={() => void markSent(person)}>
+                  {sentAt[person.personId] ? `Sent · ${formatWhen(sentAt[person.personId])}` : busyId === person.personId ? "Recording…" : "Mark sent"}
                 </Button>
                 <Link className="btn btn-ghost" href={`/leads/${person.publishedLeadId}`}>
                   Open lead

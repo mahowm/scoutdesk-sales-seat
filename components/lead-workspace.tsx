@@ -36,6 +36,7 @@ import {
   visibleEmail,
   type DraftView,
 } from "@/lib/sales/present";
+import { markSentResult } from "@/lib/sales/mark-sent";
 import type { Contact, LeadDetail, OutcomeEvent } from "@/lib/sales/types";
 import { seatStore, type SeatOutcome } from "@/lib/seat/store";
 import { listSenders, senderById } from "@/lib/sender";
@@ -110,20 +111,29 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
     followUpAt?: string | null;
   }) {
     const result = await sales.recordOutcome({ publishedLeadId, ...input });
-    if (!result.applied) throw new Error(result.error || "The outcome was not recorded.");
+    const marked = markSentResult(result, new Date().toISOString());
+    if (!marked.ok) throw new Error(marked.message);
     const person = contactById(lead as LeadDetail, input.personId ?? null);
-    seatStore.addOutcome({
-      userId,
-      publishedLeadId,
-      event: input.event,
-      at: new Date().toISOString(),
-      note: input.note ?? null,
-      personName: person ? personName(person.name) : null,
-      leadState: result.lead_state ?? null,
-    });
-    reloadSeat();
-    await reloadLead();
-    return result;
+    try {
+      seatStore.addOutcome({
+        userId,
+        publishedLeadId,
+        event: input.event,
+        at: marked.at,
+        note: input.note ?? null,
+        personName: person ? personName(person.name) : null,
+        leadState: result.lead_state ?? null,
+      });
+      reloadSeat();
+    } catch {
+      // The outcome is already stored. A local mirror must not look like a failed send.
+    }
+    try {
+      await reloadLead();
+    } catch {
+      // Same: the write succeeded even if the lead refresh did not.
+    }
+    return { ...result, sent_at: marked.at };
   }
 
   return (
@@ -653,6 +663,8 @@ function DraftCard({
   const [remember, setRemember] = useState(false);
   const [preference, setPreference] = useState("");
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
+  const [sentAt, setSentAt] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   async function copyText(value: string) {
     try {
@@ -781,12 +793,30 @@ function DraftCard({
           </Button>
         ) : null}
         {onMarkSent ? (
-          <Button variant="secondary" disabled={readOnly || busy} onClick={() => void onMarkSent().catch((err: unknown) => setSendMessage(err instanceof Error ? err.message : "Not recorded."))}>
-            Mark sent
+          <Button
+            variant="secondary"
+            disabled={readOnly || busy || Boolean(sentAt)}
+            onClick={() => {
+              setBusy(true);
+              setSendError(null);
+              void onMarkSent()
+                .then((result) => {
+                  const at = result && typeof result === "object" && "sent_at" in result && typeof result.sent_at === "string"
+                    ? result.sent_at
+                    : new Date().toISOString();
+                  setSentAt(at);
+                  setSendMessage("Marked as sent.");
+                })
+                .catch((err: unknown) => setSendError(err instanceof Error ? err.message : "The outcome was not recorded."))
+                .finally(() => setBusy(false));
+            }}
+          >
+            {sentAt ? `Sent · ${formatWhen(sentAt)}` : busy ? "Recording…" : "Mark sent"}
           </Button>
         ) : null}
       </div>
-      {sendMessage ? <p className="mt-2 text-sm">{sendMessage}</p> : null}
+      {sendMessage ? <div className="mt-2"><Notice tone="good">{sendMessage}</Notice></div> : null}
+      {sendError ? <div className="mt-2"><Notice tone="danger">{sendError}</Notice></div> : null}
 
       <div className="mt-4 grid gap-3 border-t border-line pt-3">
         <p className="text-sm font-semibold">Draft feedback</p>
