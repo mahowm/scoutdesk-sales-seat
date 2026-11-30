@@ -95,7 +95,7 @@ export function BdmPreview({ leadId, clientId }: { leadId: string; clientId?: st
       </p>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {loading && !lead ? <p className="text-muted">Loading the client view…</p> : null}
-      {lead ? <LeadBrief lead={lead} showStaffNotes={false} /> : null}
+      {lead ? <LeadBrief lead={lead} showStaffNotes /> : null}
     </div>
   );
 }

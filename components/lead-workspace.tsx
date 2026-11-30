@@ -8,10 +8,14 @@ import {
   safeHttpUrl,
   safeLinkedInProfileUrl,
 } from "@/lib/compliance";
+import { GlanceIcons } from "@/components/admin/glance-icons";
 import { LinkedInBackground } from "@/components/linkedin-background";
+import { contractLines, glanceForBrief, rankedContacts, textList } from "@/lib/sales/brief";
+import { listLeadGlance } from "@/lib/sales/list-glance";
 import { formatGbp, formatWhen, stageLabel, titleCaseKey } from "@/lib/format";
 import { dateInputToTimestamp, notifyTasksChanged } from "@/lib/sales/task-due";
 import type { BdmTask } from "@/lib/sales/types";
+import type { ReactNode } from "react";
 import { FEEDBACK_CATEGORIES, outcomeActionsFor, REASON_OPTIONS, STAFF_REVIEW_CATEGORIES } from "@/lib/sales/outcomes";
 import { labelledHandsets, officeSwitchboards } from "@/lib/sales/phones";
 import {
@@ -29,7 +33,6 @@ import {
   staffVerifiedEmail,
   unfilledPlaceholders,
   visibleEmail,
-  visiblePhone,
   type DraftView,
 } from "@/lib/sales/present";
 import type { Contact, LeadDetail, OutcomeEvent } from "@/lib/sales/types";
@@ -94,7 +97,6 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
 
   const drafts = collectDrafts(lead);
   const placeholders = unfilledPlaceholders(lead, drafts);
-  const tone = allocationTone(lead.allocation?.days_left, Boolean(lead.allocation?.released_at));
   const state = lead.lead_state ?? "published";
 
   async function record(input: {
@@ -125,33 +127,9 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
 
   return (
     <div className="grid gap-6">
-      <div>
-        <Link href="/leads" className="text-sm text-muted hover:text-ink">
-          Back to leads
-        </Link>
-        <div className="mt-2 flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h1 className="font-serif text-4xl">{lead.company_name || "Company"}</h1>
-            <p className="mt-1 text-muted">
-              {[lead.company_type, lead.branch_name, lead.companies_house_number].filter(Boolean).join(" · ")}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-full bg-ink px-3 py-1 text-sm text-paper">{stageLabel(state)}</span>
-            <span
-              className={cx(
-                "rounded-full px-3 py-1 text-sm font-semibold",
-                tone === "urgent" || tone === "closed" ? "bg-danger-bg text-danger" : tone === "watch" ? "bg-warn-bg text-warn" : "bg-moss text-pine",
-              )}
-            >
-              {allocationLabel(lead.allocation?.days_left, Boolean(lead.allocation?.released_at))}
-              {allocationHint(tone) ? ` · ${allocationHint(tone)}` : ""}
-            </span>
-          </div>
-        </div>
-        {lead.headline ? <p className="mt-4 max-w-3xl text-lg text-ink-soft">{lead.headline}</p> : null}
-      </div>
-
+      <Link href="/leads" className="text-sm text-muted hover:text-ink">
+        Back to leads
+      </Link>
       {lead.locked ? (
         <Notice tone="warn">
           This allocation has expired. Contact details and drafts stay hidden. You can still record an opt-out or bad data.
@@ -182,67 +160,66 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
           if (!result.applied) throw new Error(result.error || result.detail || "Feedback was not saved.");
           return result.needs_staff_review === true;
         }}
+        activity={
+          <div className="grid gap-4">
+            <OutcomePanel
+              state={state}
+              locked={Boolean(lead.locked)}
+              readOnly={readOnly}
+              contacts={lead.contacts ?? []}
+              onRecord={record}
+            />
+            <div className="grid gap-4 lg:grid-cols-2">
+              <div className="card p-4">
+                <h2 className="font-serif text-2xl">Recorded here</h2>
+                <ol className="mt-4 grid gap-3">
+                  <li className="border-l-2 border-line pl-3">
+                    <p className="font-semibold">{stageLabel(state)}</p>
+                    <p className="text-sm text-muted">{formatWhen(lead.state_changed_at)}</p>
+                  </li>
+                  {outcomes.map((outcome) => (
+                    <li key={outcome.id} className="border-l-2 border-copper pl-3">
+                      <p className="font-semibold">{titleCaseKey(outcome.event)}</p>
+                      <p className="text-sm text-muted">
+                        {formatWhen(outcome.at)}
+                        {outcome.personName ? ` · ${outcome.personName}` : ""}
+                        {outcome.leadState ? ` · now ${stageLabel(outcome.leadState)}` : ""}
+                      </p>
+                      {outcome.note ? <p className="text-sm">{outcome.note}</p> : null}
+                    </li>
+                  ))}
+                </ol>
+              </div>
+              <SeatPanel
+                tasks={tasks}
+                readOnly={readOnly}
+                onAddTask={async (title, dueOn) => {
+                  const result = await sales.createTask({
+                    leadId: publishedLeadId,
+                    title,
+                    dueAt: dueOn ? dateInputToTimestamp(dueOn) : null,
+                  });
+                  if (!result.applied) throw new Error(result.error || "The task was not saved.");
+                  notifyTasksChanged();
+                  reloadSeat();
+                }}
+                onToggleTask={async (taskId, done) => {
+                  const result = await sales.updateTask({ taskId, status: done ? "done" : "open" });
+                  if (!result.applied) throw new Error(result.error || "The task was not updated.");
+                  notifyTasksChanged();
+                  reloadSeat();
+                }}
+                onSnooze={async (taskId, until) => {
+                  const result = await sales.updateTask({ taskId, snoozedUntil: dateInputToTimestamp(until) });
+                  if (!result.applied) throw new Error(result.error || "The task was not snoozed.");
+                  notifyTasksChanged();
+                  reloadSeat();
+                }}
+              />
+            </div>
+          </div>
+        }
       />
-
-      <OutcomePanel
-        state={state}
-        locked={Boolean(lead.locked)}
-        readOnly={readOnly}
-        contacts={lead.contacts ?? []}
-        onRecord={record}
-      />
-
-      <section className="grid gap-4 lg:grid-cols-2">
-        <div className="card p-4">
-          <h2 className="font-serif text-2xl">Activity</h2>
-          <p className="mt-1 text-sm text-muted">
-            The stage comes from ScoutDesk. Outcomes you record on this browser are listed under it. A full server history is not returned by the sales API yet.
-          </p>
-          <ol className="mt-4 grid gap-3">
-            <li className="border-l-2 border-line pl-3">
-              <p className="font-semibold">{stageLabel(state)}</p>
-              <p className="text-sm text-muted">{formatWhen(lead.state_changed_at)}</p>
-            </li>
-            {outcomes.map((outcome) => (
-              <li key={outcome.id} className="border-l-2 border-copper pl-3">
-                <p className="font-semibold">{titleCaseKey(outcome.event)}</p>
-                <p className="text-sm text-muted">
-                  {formatWhen(outcome.at)}
-                  {outcome.personName ? ` · ${outcome.personName}` : ""}
-                  {outcome.leadState ? ` · now ${stageLabel(outcome.leadState)}` : ""}
-                </p>
-                {outcome.note ? <p className="text-sm">{outcome.note}</p> : null}
-              </li>
-            ))}
-          </ol>
-        </div>
-        <SeatPanel
-          tasks={tasks}
-          readOnly={readOnly}
-          onAddTask={async (title, dueOn) => {
-            const result = await sales.createTask({
-              leadId: publishedLeadId,
-              title,
-              dueAt: dueOn ? dateInputToTimestamp(dueOn) : null,
-            });
-            if (!result.applied) throw new Error(result.error || "The task was not saved.");
-            notifyTasksChanged();
-            reloadSeat();
-          }}
-          onToggleTask={async (taskId, done) => {
-            const result = await sales.updateTask({ taskId, status: done ? "done" : "open" });
-            if (!result.applied) throw new Error(result.error || "The task was not updated.");
-            notifyTasksChanged();
-            reloadSeat();
-          }}
-          onSnooze={async (taskId, until) => {
-            const result = await sales.updateTask({ taskId, snoozedUntil: dateInputToTimestamp(until) });
-            if (!result.applied) throw new Error(result.error || "The task was not snoozed.");
-            notifyTasksChanged();
-            reloadSeat();
-          }}
-        />
-      </section>
     </div>
   );
 }
@@ -272,6 +249,7 @@ export function LeadBrief({
   readOnly = true,
   showStaffNotes = false,
   warnings = [],
+  activity = null,
   onRecord,
   onFeedback,
 }: {
@@ -280,32 +258,109 @@ export function LeadBrief({
   readOnly?: boolean;
   showStaffNotes?: boolean;
   warnings?: string[];
+  activity?: ReactNode;
   onRecord?: (input: RecordInput) => Promise<unknown>;
   onFeedback?: (draft: DraftView, payload: FeedbackPayload) => Promise<boolean>;
 }) {
-  const drafts = collectDrafts(lead);
+  const drafts = lead.locked ? [] : collectDrafts(lead);
   const placeholders = unfilledPlaceholders(lead, drafts);
-  const signals = collectSignals(lead);
+  const signals = collectSignals(lead).filter((signal) => !textList(lead.why_now).includes(signal.text) && !textList(lead.talking_points).includes(signal.text));
   const facts = companyFacts(lead.company_card);
   const summary = companySummary(lead.company_card);
   const switchboards = lead.locked ? [] : officeSwitchboards(lead);
   const sources = sourceLinks(lead);
   const emailPermitted = lead.email_permitted !== false;
+  const people = rankedContacts(lead);
+  const points = textList(lead.talking_points);
+  const suggested = textList(lead.suggested_message);
+  const briefing = textList(lead.why_now);
+  const contract = contractLines(lead);
+  const counts = glanceForBrief(lead, listLeadGlance(lead as unknown as Record<string, unknown>).counts);
+  const tone = allocationTone(lead.allocation?.days_left, Boolean(lead.allocation?.released_at));
+  const state = lead.lead_state ?? "published";
+  const companyVisible = Boolean(summary) || facts.length > 0 || switchboards.length > 0;
+  const whyVisible = briefing.length > 0 || signals.length > 0 || sources.length > 0 || points.length > 0;
+  const pointsVisible = points.length > 0 || suggested.length > 0;
+  const outreachVisible = drafts.length > 0;
+  const sections = [
+    { id: "glance", label: "At a glance" },
+    whyVisible ? { id: "why", label: "Why now" } : null,
+    companyVisible ? { id: "company", label: "Company" } : null,
+    people.length ? { id: "people", label: "Who to contact" } : null,
+    pointsVisible ? { id: "points", label: "Talking points" } : null,
+    outreachVisible ? { id: "outreach", label: "Outreach" } : null,
+    activity ? { id: "activity", label: "Activity" } : null,
+  ].filter((item): item is { id: string; label: string } => Boolean(item));
 
   return (
     <div className="grid gap-6">
+      <nav className="sticky top-0 z-10 -mx-4 flex gap-2 overflow-x-auto bg-paper/95 px-4 py-2 backdrop-blur md:-mx-8 md:px-8" aria-label="Lead sections">
+        {sections.map((section) => (
+          <a key={section.id} href={`#${section.id}`} className="shrink-0 rounded-full border border-line bg-card px-3 py-2 text-sm font-semibold">
+            {section.label}
+          </a>
+        ))}
+      </nav>
       {warnings.length > 0 ? <Notice tone="warn">{warnings.join(" ")}</Notice> : null}
       {placeholders.length > 0 ? (
         <Notice tone="warn">These placeholders are still in the drafts: {placeholders.join(", ")}.</Notice>
       ) : null}
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-        <section className="card p-4">
+      <section id="glance" className="scroll-mt-16 grid gap-3">
+        <h2 className="font-serif text-3xl">{lead.company_name || "Company"}</h2>
+        {lead.headline ? <p className="text-lg text-ink-soft">{lead.headline}</p> : null}
+        <div className="flex flex-wrap gap-2">
+          <span className="rounded-full bg-ink px-3 py-1 text-sm text-paper">{stageLabel(state)}</span>
+          <span className={cx("rounded-full px-3 py-1 text-sm font-semibold", tone === "urgent" || tone === "closed" ? "bg-danger-bg text-danger" : tone === "watch" ? "bg-warn-bg text-warn" : "bg-moss text-pine")}>
+            {allocationLabel(lead.allocation?.days_left, Boolean(lead.allocation?.released_at))}
+            {allocationHint(tone) ? ` · ${allocationHint(tone)}` : ""}
+          </span>
+        </div>
+        {contract.length > 0 ? (
+          <dl className="grid gap-2 text-sm sm:grid-cols-2">
+            {contract.map((line) => (
+              <div key={line.label}>
+                <dt className="text-xs uppercase tracking-wide text-muted">{line.label}</dt>
+                <dd>{line.value}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
+        {lead.branch_name ? <p className="text-sm">Nearest branch · {lead.branch_name}</p> : null}
+        <GlanceIcons counts={counts} profiles={[]} />
+      </section>
+      {whyVisible ? (
+        <section id="why" className="scroll-mt-16 grid gap-3">
+          <h2 className="font-serif text-2xl">Why now</h2>
+          {briefing.map((line) => <p key={line} className="text-ink-soft">{line}</p>)}
+          {points.length > 0 ? (
+            <div>
+              <h3 className="text-sm font-semibold">Why this matters for van hire</h3>
+              <ul className="mt-1 grid gap-1 text-sm">{points.map((point) => <li key={point}>{point}</li>)}</ul>
+            </div>
+          ) : null}
+          {signals.map((signal) => (
+            <div key={`${signal.text}${signal.source ?? ""}`} className="rounded-lg bg-paper px-3 py-2 text-sm">
+              <p>{signal.text}</p>
+              {signal.source ? <SourceLink href={signal.source} /> : null}
+            </div>
+          ))}
+          {sources.length > 0 ? (
+            <ul className="grid gap-1 text-sm">
+              {sources.map((source) => (
+                <li key={source.href}>
+                  <a className="text-copper underline-offset-2 hover:underline" href={source.href} target="_blank" rel="noreferrer">{source.label}</a>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      ) : null}
+      {companyVisible ? (
+        <section id="company" className="scroll-mt-16 card grid gap-3 p-4">
           <h2 className="font-serif text-2xl">Company</h2>
-          <p className="mt-1 text-sm text-muted">{[lead.company_type, lead.branch_name, lead.companies_house_number].filter(Boolean).join(" · ")}</p>
-          {lead.headline ? <p className="mt-3 text-lg text-ink-soft">{lead.headline}</p> : null}
-          {summary ? <p className="mt-3 text-ink-soft">{summary}</p> : null}
+          {summary ? <p className="text-ink-soft">{summary}</p> : null}
           {facts.length > 0 ? (
-            <dl className="mt-3 grid gap-2">
+            <dl className="grid gap-2 text-sm">
               {facts.map((fact) => (
                 <div key={fact.label}>
                   <dt className="text-xs uppercase tracking-wide text-muted">{fact.label}</dt>
@@ -315,42 +370,18 @@ export function LeadBrief({
             </dl>
           ) : null}
           {switchboards.length > 0 ? (
-            <div className="mt-4">
+            <div>
               <h3 className="text-sm font-semibold">Office switchboard</h3>
-              <ul className="mt-1 grid gap-1 text-sm">
-                {switchboards.map((number) => (
-                  <li key={number}>{number}</li>
-                ))}
-              </ul>
+              <ul className="mt-1 grid gap-1 text-sm">{switchboards.map((number) => <li key={number}>{number}</li>)}</ul>
               <p className="mt-1 text-xs text-muted">Company number, not a personal direct line.</p>
             </div>
           ) : null}
-          <h3 className="mt-5 text-sm font-semibold">Signals</h3>
-          {signals.length === 0 ? <p className="mt-2 text-sm text-muted">No signals on this version.</p> : null}
-          <ul className="mt-2 grid gap-2">
-            {signals.map((signal) => (
-              <li key={`${signal.text}${signal.source ?? ""}`} className="rounded-lg bg-paper px-3 py-2 text-sm">
-                <p>{signal.text}</p>
-                {signal.source ? <SourceLink href={signal.source} /> : null}
-              </li>
-            ))}
-          </ul>
-          <h3 className="mt-5 text-sm font-semibold">Sources</h3>
-          {sources.length === 0 ? <p className="mt-2 text-sm text-muted">No public sources attached.</p> : null}
-          <ul className="mt-2 grid gap-1 text-sm">
-            {sources.map((source) => (
-              <li key={source.href}>
-                <a className="text-copper underline-offset-2 hover:underline" href={source.href} target="_blank" rel="noreferrer">
-                  {source.label}
-                </a>
-              </li>
-            ))}
-          </ul>
         </section>
-        <section className="grid gap-3">
-          <h2 className="font-serif text-2xl">Contacts</h2>
-          {(lead.contacts ?? []).length === 0 ? <p className="text-sm text-muted">No contacts on this lead.</p> : null}
-          {(lead.contacts ?? []).map((contact, index) => (
+      ) : null}
+      {people.length > 0 ? (
+        <section id="people" className="scroll-mt-16 grid gap-3">
+          <h2 className="font-serif text-2xl">Who to contact</h2>
+          {people.map((contact, index) => (
             <ContactCard
               key={contact.person_id ?? index}
               contact={contact}
@@ -360,43 +391,57 @@ export function LeadBrief({
               interactive={interactive}
               showStaffNotes={showStaffNotes}
               onOptOut={onRecord ? () => onRecord({ event: "opted_out", personId: contact.person_id }) : undefined}
-              onBadData={
-                onRecord
-                  ? (reasonCode, note) => onRecord({ event: "bad_data", personId: contact.person_id, reasonCode, note })
-                  : undefined
-              }
+              onBadData={onRecord ? (reasonCode, note) => onRecord({ event: "bad_data", personId: contact.person_id, reasonCode, note }) : undefined}
             />
           ))}
         </section>
-      </div>
-      <section className="grid gap-3">
-        <div>
-          <h2 className="font-serif text-2xl">Drafts</h2>
-          <p className="mt-1 max-w-3xl text-sm text-muted">
-            {interactive
-              ? "You review every draft and send it yourself. Email opens in your own mailbox. LinkedIn notes are copied for you to paste. ScoutDesk does not send them, and it does not track opens."
-              : "These are the drafts the client will see, including any placeholders the lead still contains."}
-          </p>
-        </div>
-        {lead.locked ? <p className="text-sm text-muted">Drafts stay hidden on an expired lead.</p> : null}
-        {!lead.locked && drafts.length === 0 ? <p className="text-sm text-muted">No drafts on this version yet.</p> : null}
-        {drafts.map((draft) => (
-          <DraftCard
-            key={draft.id}
-            draft={draft}
-            lead={lead}
-            readOnly={readOnly}
-            interactive={interactive}
-            onFeedback={onFeedback ? (payload) => onFeedback(draft, payload) : undefined}
-            onMarkSent={
-              interactive && onRecord && draft.personId
-                ? () => onRecord({ event: "contacted", personId: draft.personId, note: `${draft.title} sent by the seat holder.` })
-                : undefined
-            }
-          />
-        ))}
-      </section>
+      ) : null}
+      {pointsVisible ? (
+        <section id="points" className="scroll-mt-16 grid gap-3">
+          <h2 className="font-serif text-2xl">Talking points</h2>
+          {points.length > 0 ? <ul className="grid gap-2 text-sm">{points.map((point) => <li key={point} className="rounded-lg bg-paper px-3 py-2">{point}</li>)}</ul> : null}
+          {suggested.map((line) => <p key={line} className="text-ink-soft">{line}</p>)}
+        </section>
+      ) : null}
+      {outreachVisible ? (
+        <section id="outreach" className="scroll-mt-16 grid gap-3">
+          <h2 className="font-serif text-2xl">Outreach</h2>
+          <p className="text-sm text-muted">You review every draft and send it yourself. Placeholders are highlighted.</p>
+          {drafts.map((draft) => (
+            <DraftCard
+              key={draft.id}
+              draft={draft}
+              lead={lead}
+              readOnly={readOnly}
+              interactive={interactive}
+              onFeedback={onFeedback ? (payload) => onFeedback(draft, payload) : undefined}
+              onMarkSent={interactive && onRecord && draft.personId ? () => onRecord({ event: "contacted", personId: draft.personId, note: `${draft.title} sent by the seat holder.` }) : undefined}
+            />
+          ))}
+        </section>
+      ) : null}
+      {activity ? (
+        <section id="activity" className="scroll-mt-16 grid gap-3">
+          <h2 className="font-serif text-2xl">Activity</h2>
+          {activity}
+        </section>
+      ) : null}
     </div>
+  );
+}
+
+function Highlighted({ text }: { text: string }) {
+  const parts = text.split(/(\[[^\]]+\]|\{\{[^}]+\}\})/g);
+  return (
+    <>
+      {parts.map((part, index) =>
+        part.startsWith("[") || part.startsWith("{{") ? (
+          <mark key={index} className="rounded bg-warn-bg px-0.5 text-warn">{part}</mark>
+        ) : (
+          <span key={index}>{part}</span>
+        ),
+      )}
+    </>
   );
 }
 
@@ -447,8 +492,7 @@ function ContactCard({
   const [problem, setProblem] = useState<string | null>(null);
   const seatEmail = locked ? null : visibleEmail(emailPermitted, contact);
   const email = seatEmail ?? (showStaffNotes && !locked && emailPermitted ? staffVerifiedEmail(contact) : null);
-  const phone = locked ? null : visiblePhone(contact);
-  const handsets = showStaffNotes && !locked ? labelledHandsets(contact) : [];
+  const handsets = locked ? [] : labelledHandsets(contact);
   const profileUrl = locked ? null : safeLinkedInProfileUrl(contact.linkedin_url);
   const name = personName(contact.name);
   const title = typeof contact.job_title === "string" ? contact.job_title : null;
@@ -487,22 +531,16 @@ function ContactCard({
         <div>
           <dt className="text-muted">Phone</dt>
           <dd>
-            {showStaffNotes && !locked ? (
-              handsets.length > 0 ? (
-                <ul className="grid gap-1">
-                  {handsets.map((item) => (
-                    <li key={`${item.label}-${item.text}`}>
-                      {item.label} · {item.text}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                phoneHiddenReason(contact) ?? "No direct line to show."
-              )
-            ) : locked ? (
+            {locked ? (
               "Hidden because the lead has expired."
+            ) : handsets.length > 0 ? (
+              <ul className="grid gap-1">
+                {handsets.map((item) => (
+                  <li key={`${item.label}-${item.text}`}>{item.label} · {item.text}</li>
+                ))}
+              </ul>
             ) : (
-              phone ?? phoneHiddenReason(contact)
+              phoneHiddenReason(contact) ?? "No direct line to show."
             )}
           </dd>
         </div>
@@ -521,7 +559,7 @@ function ContactCard({
             </dd>
         </div>
       </dl>
-      <LinkedInBackground value={contact.linkedin_context} />
+      <LinkedInBackground value={contact.linkedin_context} showStaff={showStaffNotes} />
       {interactive && onOptOut && onBadData && !contact.opted_out && contact.person_id ? (
         <div className="mt-4 grid gap-3 border-t border-line pt-3">
           <div className="flex flex-wrap gap-2">
@@ -698,7 +736,8 @@ function DraftCard({
       </div>
       <p className="mt-2 text-sm text-pine">A person reviews this and sends it. Nothing leaves ScoutDesk on its own.</p>
       {draft.subject ? <p className="mt-3 text-sm"><span className="text-muted">Subject · </span>{draft.subject}</p> : null}
-      <pre className="mt-3 whitespace-pre-wrap rounded-xl bg-paper p-3 font-sans text-sm">{prepared.text}</pre>
+      <pre className="mt-3 whitespace-pre-wrap rounded-xl bg-paper p-3 font-sans text-sm"><Highlighted text={prepared.text} /></pre>
+      <Button className="mt-3" variant="secondary" onClick={() => void copyNote()}>Copy</Button>
       {draft.firstMessage ? (
         <p className="mt-2 text-xs text-muted">
           {prepared.appended

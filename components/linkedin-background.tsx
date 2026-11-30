@@ -1,17 +1,22 @@
 "use client";
 
-import { readLinkedInContext } from "@/lib/sales/linkedin-context";
+import { safeHttpUrl } from "@/lib/compliance";
 import { formatWhen } from "@/lib/format";
+import { conversationHook, readLinkedInContext, relativeAge, type LinkedInContext } from "@/lib/sales/linkedin-context";
 
-export function LinkedInBackground({ value }: { value: unknown }) {
+export function LinkedInBackground({ value, showStaff = false }: { value: unknown; showStaff?: boolean }) {
   const context = readLinkedInContext(value);
   if (!context) return null;
-  const expandable = context.about || context.previous.length || context.skills.length || context.education.length || context.posts.length;
+  const hook = conversationHook(context);
+  const expandable = context.about || context.previous.length || context.skills.length || context.education.length;
   return (
     <div className="mt-3 grid gap-2 text-sm">
       {context.headline ? <p className="font-semibold">{context.headline}</p> : null}
       {context.roleLine ? <p>{context.roleLine}</p> : null}
       {context.seniority ? <p className="text-muted">{context.seniority}</p> : null}
+      {hook ? <p className="text-ink-soft">{hook}</p> : null}
+      {context.posts.length > 0 ? <RecentPosts posts={context.posts} /> : null}
+      {showStaff && context.postsStatus ? <p className="text-xs text-muted">Posts {context.postsStatus}</p> : null}
       {expandable ? (
         <details>
           <summary className="cursor-pointer font-semibold">LinkedIn background</summary>
@@ -47,30 +52,48 @@ export function LinkedInBackground({ value }: { value: unknown }) {
                 ))}
               </ul>
             ) : null}
-            {context.posts.length > 0 ? (
-              <ul className="grid gap-2">
-                {context.posts.map((post) => (
-                  <li key={`${post.date}-${post.summary}`}>
-                    {post.url ? (
-                      <a className="text-copper underline-offset-2 hover:underline" href={post.url} target="_blank" rel="noreferrer">
-                        {post.summary || "Post"}
-                      </a>
-                    ) : (
-                      post.summary
-                    )}
-                    {post.date ? <span className="text-muted"> · {post.date}</span> : null}
-                  </li>
-                ))}
-              </ul>
-            ) : null}
           </div>
         </details>
       ) : null}
       <p className="text-xs text-muted">
         {context.stale ? "This LinkedIn background is stale. " : ""}
-        {context.source ? `Source ${context.source}. ` : ""}
-        {context.fetchedAt ? `Fetched ${formatWhen(context.fetchedAt)}.` : ""}
+        {context.source ? `Profile source ${context.source}. ` : ""}
+        {context.fetchedAt ? `Profile fetched ${formatWhen(context.fetchedAt)}. ` : ""}
+        {context.postsSource ? `Posts source ${context.postsSource}. ` : ""}
+        {context.postsFetchedAt ? `Posts fetched ${formatWhen(context.postsFetchedAt)}.` : ""}
       </p>
+    </div>
+  );
+}
+
+function RecentPosts({ posts }: { posts: LinkedInContext["posts"] }) {
+  return (
+    <div>
+      <p className="text-xs uppercase tracking-wide text-muted">Recent activity</p>
+      <ul className="mt-1 grid gap-2">
+        {posts.map((post) => {
+          const age = post.date ? relativeAge(post.date) : null;
+          const href = safeHttpUrl(post.url);
+          return (
+            <li key={`${post.date}-${post.summary}`}>
+              <p>
+                {post.repost ? <span className="text-muted">Reposted with comment. </span> : null}
+                {age ? <span title={post.date ?? undefined}>{age}</span> : null}
+                {post.summary ? <span>{age ? " · " : ""}{post.summary}</span> : null}
+              </p>
+              <p className="text-xs text-muted">
+                {typeof post.reactions === "number" ? <span className="mr-2">{post.reactions} reactions</span> : null}
+                {typeof post.comments === "number" ? <span className="mr-2">{post.comments} comments</span> : null}
+                {href ? (
+                  <a className="text-copper underline-offset-2 hover:underline" href={href} target="_blank" rel="noreferrer">
+                    Open link
+                  </a>
+                ) : null}
+              </p>
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }
