@@ -1,28 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { AuthenticatorPanel } from "@/components/auth/authenticator-panel";
+import { mfaMode, safeNextPath } from "@/lib/auth/guard";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
-import { Button, Field, Notice } from "@/components/ui";
+import { Button, Notice } from "@/components/ui";
 
-type EnrollState = {
-  factorId: string;
-  qr: string;
-  secret: string;
-};
-
-export default function MfaPage() {
+function MfaScreen() {
   const router = useRouter();
-  const [enroll, setEnroll] = useState<EnrollState | null>(null);
-  const [factorId, setFactorId] = useState<string | null>(null);
-  const [code, setCode] = useState("");
+  const params = useSearchParams();
+  const nextPath = safeNextPath(params.get("next"));
+  const [mode, setMode] = useState<"challenge" | "enroll" | "optional" | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [ready, setReady] = useState(false);
+  const supabase = useMemo(() => createClient(), []);
 
   useEffect(() => {
-    const supabase = createClient();
     if (!supabase) {
       setError("Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, then rebuild.");
       return;
@@ -36,112 +30,68 @@ export default function MfaPage() {
       }
       const { data: level } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
       if (level?.currentLevel === "aal2") {
-        router.replace("/");
+        router.replace(nextPath ?? "/");
         return;
       }
       const { data: factors, error: factorError } = await supabase.auth.mfa.listFactors();
+      if (cancelled) return;
       if (factorError) {
-        if (!cancelled) setError(factorError.message);
+        setError(factorError.message);
         return;
       }
-      const verified = factors?.totp?.[0];
-      if (verified) {
-        if (!cancelled) {
-          setFactorId(verified.id);
-          setReady(true);
-        }
-        return;
-      }
-      for (const factor of factors?.all ?? []) {
-        if (factor.status !== "verified" && factor.factor_type === "totp") {
-          await supabase.auth.mfa.unenroll({ factorId: factor.id });
-        }
-      }
-      const { data, error: enrollError } = await supabase.auth.mfa.enroll({
-        factorType: "totp",
-        friendlyName: "ScoutDesk",
-      });
-      if (enrollError || !data || data.type !== "totp") {
-        if (!cancelled) setError(enrollError?.message ?? "Could not start authenticator setup.");
-        return;
-      }
-      if (!cancelled) {
-        setEnroll({ factorId: data.id, qr: data.totp.qr_code, secret: data.totp.secret });
-        setFactorId(data.id);
-        setReady(true);
-      }
+      const hasVerifiedFactor = (factors?.totp ?? []).length > 0;
+      setMode(mfaMode({ hasVerifiedFactor, nextPath }));
     })();
     return () => {
       cancelled = true;
     };
-  }, [router]);
-
-  async function verify(event: React.FormEvent) {
-    event.preventDefault();
-    const supabase = createClient();
-    if (!supabase || !factorId) return;
-    setBusy(true);
-    setError(null);
-    const challenge = await supabase.auth.mfa.challenge({ factorId });
-    if (challenge.error || !challenge.data) {
-      setBusy(false);
-      setError(challenge.error?.message ?? "Could not start the authenticator check.");
-      return;
-    }
-    const verified = await supabase.auth.mfa.verify({
-      factorId,
-      challengeId: challenge.data.id,
-      code: code.trim(),
-    });
-    setBusy(false);
-    if (verified.error) {
-      setError(verified.error.message);
-      return;
-    }
-    router.replace("/");
-    router.refresh();
-  }
+  }, [nextPath, router, supabase]);
 
   return (
     <main className="mx-auto grid min-h-screen max-w-lg place-items-center px-6 py-12">
       <div className="w-full">
         <BrandLogo tone="light" />
-        <h1 className="mt-3 font-serif text-4xl">{enroll ? "Set up your authenticator" : "Authenticator code"}</h1>
+        <h1 className="mt-3 font-serif text-4xl">
+          {mode === "enroll" ? "Set up your authenticator" : mode === "optional" ? "Authenticator" : "Authenticator code"}
+        </h1>
         <p className="mt-2 text-muted">
-          {enroll ? "Scan the code, then enter the six digits from your app." : "Enter the six-digit code from your authenticator app."}
+          {mode === "enroll"
+            ? "Staff sign-in needs an authenticator app. Scan the code, then enter the six digits."
+            : mode === "optional"
+              ? "This account does not need an authenticator to use the seat."
+              : "Enter the six-digit code from your authenticator app."}
         </p>
-        {!ready && !error ? <p className="mt-6 text-muted">Checking your sign-in…</p> : null}
-        {error ? (
-          <div className="mt-4">
-            <Notice tone="danger">{error}</Notice>
-          </div>
-        ) : null}
-        {enroll ? (
+        {error ? <div className="mt-4"><Notice tone="danger">{error}</Notice></div> : null}
+        {mode === null && !error ? <p className="mt-6 text-muted">Checking your sign-in…</p> : null}
+        {mode === "optional" ? (
           <div className="mt-6">
-            {/* The QR is a data URL from Supabase Auth, not a remote image. */}
-            <img src={enroll.qr} alt="Authenticator QR code" className="h-48 w-48 rounded-xl bg-white p-2" />
-            <p className="mt-3 text-xs text-muted">Or enter this setup key in your authenticator app.</p>
-            <code className="mt-1 block break-all rounded-lg bg-white px-3 py-2 text-sm">{enroll.secret}</code>
+            <Button type="button" onClick={() => router.replace("/")}>Continue to the seat</Button>
           </div>
         ) : null}
-        {ready ? (
-          <form onSubmit={(event) => void verify(event)} className="mt-6 grid gap-3">
-            <Field label="Six-digit code">
-              <input
-                className="input"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                value={code}
-                onChange={(event) => setCode(event.target.value)}
-                required
-              />
-            </Field>
-            <Button type="submit" disabled={busy}>
-              {busy ? "Checking…" : "Continue"}
-            </Button>
-          </form>
+        {mode && mode !== "optional" && supabase ? (
+          <AuthenticatorPanel
+            supabase={supabase}
+            mode={mode}
+            onVerified={() => {
+              router.replace(nextPath ?? "/");
+              router.refresh();
+            }}
+          />
+        ) : null}
+        {mode === "enroll" ? (
+          <p className="mt-6 text-sm text-muted">
+            <button type="button" className="underline" onClick={() => router.replace("/")}>Back to the seat</button>
+          </p>
         ) : null}
       </div>
     </main>
+  );
+}
+
+export default function MfaPage() {
+  return (
+    <Suspense fallback={<p className="p-8 text-muted">Checking your sign-in…</p>}>
+      <MfaScreen />
+    </Suspense>
   );
 }
