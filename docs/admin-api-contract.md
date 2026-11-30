@@ -344,13 +344,13 @@ Rejected stays staff-undo only. Won and expired are locked. A lost lead can retu
 | **Act as** (existing) | A picker fed by `admin_list_users` with `type='client_user'` | `admin_list_users`, `start_act_as`, `end_act_as`, `list_act_as_sessions` |
 | **Spend** | Totals, by provider, by day (chart), by client, top leads and credit balances | `admin_spend` |
 | **Connections** | Agents, stage dispatch, scouts and sources, providers, Vault key presence and cron jobs | `admin_connections` |
-| **Sequences** | Empty state for now | `admin_sequences` |
+| **Sequences** (0066, staging) | Approval queue with a badge, a side-by-side review, approve / ask for changes / reject, and pause or resume | `admin_sequence_counts`, `admin_sequence_queue`, `admin_get_sequence_review`, `admin_approve_sequence_version`, `admin_request_sequence_changes`, `admin_reject_sequence_version` |
 | **Settings** | Caps and switches, each edit with a reason | `admin_settings_get`, `admin_settings_set` |
 | **Activity** | The audit log, filtered | `admin_audit_log` |
 | **Tasks** | Every BDM's tasks, by client, user or lead | `admin_list_tasks` |
 
 ## Gaps and notes
-- **No sequences yet.** There are no outreach sequence or cadence tables. `admin_sequences` returns an empty set until we design them.
+- **Lead source sequences (0066, staging only).** The client seat lists and edits them at `/sequences`. Approval is the admin queue. Live still has the empty `admin_sequences` stub until 0066 is applied, and the seat then says sequences arrive shortly.
 - **Auth settings can't be read from SQL.** That covers SMTP, URL configuration and MFA policy, which are managed in the Supabase dashboard.
 - **Pipeline stages are read-only.** Stage definitions can't be edited from the console on purpose.
 - **No invite emails.** `admin_preregister_user` only grants access. Compass sends invites himself.

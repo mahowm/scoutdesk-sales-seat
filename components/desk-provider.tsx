@@ -16,6 +16,8 @@ import { createSalesClient, SalesError, type SalesClient } from "@/lib/sales/rpc
 import { londonDate } from "@/lib/format";
 import { dueTaskCount } from "@/lib/sales/task-due";
 import { PROFILE_BANNER, holdProfilePrompt, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
+import { notificationCounts } from "@/lib/sequences/api";
+import { unreadCount } from "@/lib/sequences/model";
 import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
@@ -71,6 +73,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [unfilled, setUnfilled] = useState<string[]>([]);
   const [todayCount, setTodayCount] = useState(0);
+  const [sequenceUnread, setSequenceUnread] = useState(0);
 
   const sales = useMemo(
     () => (supabase ? createSalesClient(supabase, actAsSession) : null),
@@ -216,6 +219,21 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   }, [sales, profile]);
 
   useEffect(() => {
+    if (!supabase || !profile) return;
+    let cancelled = false;
+    void notificationCounts(supabase, actAsSession)
+      .then((counts) => {
+        if (!cancelled) setSequenceUnread(unreadCount(counts));
+      })
+      .catch(() => {
+        if (!cancelled) setSequenceUnread(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, profile, actAsSession]);
+
+  useEffect(() => {
     if (historyChecked && !showHistory && profile && pathname.startsWith("/act-as/history")) {
       router.replace("/leads");
     }
@@ -322,6 +340,9 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
                   {item.label}
                   {item.href === "/today" && todayCount > 0 ? (
                     <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white">{todayCount}</span>
+                  ) : null}
+                  {item.href === "/sequences" && sequenceUnread > 0 ? (
+                    <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white">{sequenceUnread}</span>
                   ) : null}
                 </Link>
               );

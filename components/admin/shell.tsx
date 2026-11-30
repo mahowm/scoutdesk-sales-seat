@@ -7,6 +7,8 @@ import { clearOnboardingSkip, readActAsCookie, writeActAsCookie } from "@/lib/ac
 import { menuFor, normalizeCan } from "@/lib/admin/access";
 import { clientHomeDuringActAs } from "@/lib/sales/routing";
 import { adminWhoami, type AdminWhoami } from "@/lib/admin/api";
+import { adminSequenceCounts } from "@/lib/sequences/api";
+import { approvalBadge } from "@/lib/sequences/model";
 import { AdminProvider } from "@/components/admin/context";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
@@ -26,6 +28,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [checked, setChecked] = useState(false);
   const [acting, setActing] = useState(false);
+  const [sequenceBadge, setSequenceBadge] = useState(0);
 
   useEffect(() => {
     if (!supabase) {
@@ -68,6 +71,21 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     if (home) router.replace(home);
   }, [pathname, router]);
 
+  useEffect(() => {
+    if (!supabase || !whoami) return;
+    let cancelled = false;
+    void adminSequenceCounts(supabase)
+      .then((counts) => {
+        if (!cancelled) setSequenceBadge(approvalBadge(counts));
+      })
+      .catch(() => {
+        if (!cancelled) setSequenceBadge(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, whoami, pathname]);
+
   async function signOut() {
     clearOnboardingSkip();
     writeActAsCookie(null);
@@ -103,6 +121,9 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 {item.label}
+                {item.href === "/admin/sequences" && sequenceBadge > 0 ? (
+                  <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white">{sequenceBadge}</span>
+                ) : null}
               </Link>
             </li>
           );

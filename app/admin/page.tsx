@@ -1,7 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { adminDashboard } from "@/lib/admin/api";
+import { adminSequenceCounts } from "@/lib/sequences/api";
+import { approvalBadge } from "@/lib/sequences/model";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
 import { Notice } from "@/components/ui";
@@ -19,6 +22,7 @@ export default function AdminDashboardPage() {
   const { supabase } = useAdmin();
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [sequenceQueue, setSequenceQueue] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -28,6 +32,20 @@ export default function AdminDashboardPage() {
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "Could not load the overview.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void adminSequenceCounts(supabase)
+      .then((counts) => {
+        if (!cancelled) setSequenceQueue(approvalBadge(counts));
+      })
+      .catch(() => {
+        if (!cancelled) setSequenceQueue(null);
       });
     return () => {
       cancelled = true;
@@ -54,6 +72,11 @@ export default function AdminDashboardPage() {
         <Metric label="Spend today" value={money(spend.today)} />
         <Metric label="Spend this month" value={money(spend.this_month)} />
         <Metric label="Clients" value={num(data?.clients)} />
+        <li className="card p-4">
+          <p className="text-sm text-muted">Sequences awaiting approval</p>
+          <p className="mt-2 font-serif text-3xl">{sequenceQueue === null ? "—" : String(sequenceQueue)}</p>
+          <Link href="/admin/sequences" className="mt-2 inline-block text-sm text-copper">Open the queue</Link>
+        </li>
       </ul>
       <section className="grid gap-3 lg:grid-cols-2">
         <div className="card p-4">

@@ -5,6 +5,9 @@ export type AdminCan = {
   manage_users: boolean;
   settings: boolean;
   publish: boolean;
+  approve_sequences?: boolean;
+  edit_sequences?: boolean;
+  pause_sequences?: boolean;
 };
 
 export type AdminMenuItem = {
@@ -39,6 +42,9 @@ export function normalizeCan(value: unknown): AdminCan {
     manage_users: Boolean(can.manage_users),
     settings: Boolean(can.settings),
     publish: Boolean(can.publish),
+    approve_sequences: Boolean(can.approve_sequences),
+    edit_sequences: Boolean(can.edit_sequences),
+    pause_sequences: Boolean(can.pause_sequences),
   };
 }
 
