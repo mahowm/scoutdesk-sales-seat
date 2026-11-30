@@ -1,30 +1,27 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { adminGetClient, adminListClients } from "@/lib/admin/api";
+import { adminGetClient, adminListClients, adminListUsers, type AdminUserRow } from "@/lib/admin/api";
 import { branchChoices, clientChoices, roleLabel, rolesForKind, type NamedId } from "@/lib/admin/preregister";
-import { APPROVALS_LATER, approveSignup, listSignupRequests, rejectSignup, type SignupRequest } from "@/lib/signup/api";
-import { signupChoiceError } from "@/lib/signup/flow";
+import { APPROVALS_LATER, approveSignup, rejectSignup } from "@/lib/signup/api";
+import { isSelfSignup, signupChoiceError } from "@/lib/signup/flow";
 import { useAdmin } from "@/components/admin/context";
 import { Button, Field, Notice } from "@/components/ui";
 import { formatWhen } from "@/lib/format";
 
-export function SignupRequests({ onChanged }: { onChanged?: () => void }) {
+export function SignupRequests({ refreshKey = 0, onChanged }: { refreshKey?: number; onChanged?: () => void }) {
   const { supabase } = useAdmin();
-  const [available, setAvailable] = useState(true);
-  const [rows, setRows] = useState<SignupRequest[] | null>(null);
+  const [rows, setRows] = useState<AdminUserRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [approving, setApproving] = useState<SignupRequest | null>(null);
-  const [rejecting, setRejecting] = useState<SignupRequest | null>(null);
-  const [tick, setTick] = useState(0);
+  const [unavailable, setUnavailable] = useState(false);
+  const [approving, setApproving] = useState<AdminUserRow | null>(null);
+  const [rejecting, setRejecting] = useState<AdminUserRow | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    void listSignupRequests(supabase)
-      .then((result) => {
-        if (cancelled) return;
-        setAvailable(result.available);
-        setRows(result.rows);
+    void adminListUsers(supabase)
+      .then((next) => {
+        if (!cancelled) setRows((next ?? []).filter(isSelfSignup));
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "Could not load sign-up requests.");
@@ -32,10 +29,9 @@ export function SignupRequests({ onChanged }: { onChanged?: () => void }) {
     return () => {
       cancelled = true;
     };
-  }, [supabase, tick]);
+  }, [supabase, refreshKey]);
 
   function refresh() {
-    setTick((value) => value + 1);
     onChanged?.();
   }
 
@@ -43,41 +39,38 @@ export function SignupRequests({ onChanged }: { onChanged?: () => void }) {
     <section className="grid gap-3">
       <h2 className="font-serif text-2xl">Pending requests</h2>
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {!available ? <p className="text-sm text-muted">{APPROVALS_LATER}</p> : null}
-      {available && rows === null && !error ? <p className="text-sm text-muted">Loading requests…</p> : null}
-      {available && rows && rows.length === 0 ? <p className="text-sm text-muted">No pending requests.</p> : null}
-      {available && rows && rows.length > 0 ? (
+      {unavailable ? <p className="text-sm text-muted">{APPROVALS_LATER}</p> : null}
+      {rows === null && !error ? <p className="text-sm text-muted">Loading requests…</p> : null}
+      {rows && rows.length === 0 ? <p className="text-sm text-muted">No pending requests.</p> : null}
+      {rows && rows.length > 0 ? (
         <ul className="grid gap-3">
           {rows.map((row) => (
-            <li key={row.userId} className="card grid gap-2 p-4">
+            <li key={row.user_id ?? row.email ?? "signup"} className="card grid gap-2 p-4">
               <p className="font-semibold">{row.email || "No email"}</p>
               <p className="text-sm">{row.name || "No name yet"}</p>
-              <p className="text-sm text-muted">{row.company || "No company given"}</p>
-              <p className="text-xs text-muted">{formatWhen(row.signedUpAt)}</p>
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" onClick={() => { setRejecting(null); setApproving(row); }}>Approve</Button>
-                <Button type="button" variant="secondary" onClick={() => { setApproving(null); setRejecting(row); }}>Reject</Button>
-              </div>
-              {approving?.userId === row.userId ? (
+              <p className="text-sm text-muted">{row.requested_company || "No company given"}</p>
+              {row.role_note ? <p className="text-sm text-muted">{row.role_note}</p> : null}
+              <p className="text-xs text-muted">{formatWhen(row.created_at)}</p>
+              {row.user_id ? (
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" onClick={() => { setRejecting(null); setApproving(row); }}>Approve</Button>
+                  <Button type="button" variant="secondary" onClick={() => { setApproving(null); setRejecting(row); }}>Reject</Button>
+                </div>
+              ) : null}
+              {approving?.user_id === row.user_id ? (
                 <ApprovePanel
                   request={row}
                   onClose={() => setApproving(null)}
-                  onDone={() => {
-                    setApproving(null);
-                    refresh();
-                  }}
-                  onUnavailable={() => setAvailable(false)}
+                  onDone={() => { setApproving(null); refresh(); }}
+                  onUnavailable={() => setUnavailable(true)}
                 />
               ) : null}
-              {rejecting?.userId === row.userId ? (
+              {rejecting?.user_id === row.user_id ? (
                 <RejectPanel
                   request={row}
                   onClose={() => setRejecting(null)}
-                  onDone={() => {
-                    setRejecting(null);
-                    refresh();
-                  }}
-                  onUnavailable={() => setAvailable(false)}
+                  onDone={() => { setRejecting(null); refresh(); }}
+                  onUnavailable={() => setUnavailable(true)}
                 />
               ) : null}
             </li>
@@ -94,7 +87,7 @@ function ApprovePanel({
   onDone,
   onUnavailable,
 }: {
-  request: SignupRequest;
+  request: AdminUserRow;
   onClose: () => void;
   onDone: () => void;
   onUnavailable: () => void;
@@ -103,9 +96,10 @@ function ApprovePanel({
   const [clients, setClients] = useState<NamedId[]>([]);
   const [branches, setBranches] = useState<NamedId[]>([]);
   const [clientId, setClientId] = useState("");
-  const [branchIds, setBranchIds] = useState<string[]>([]);
+  const [branchId, setBranchId] = useState("");
   const [allBranches, setAllBranches] = useState(false);
   const [role, setRole] = useState("member");
+  const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -126,13 +120,16 @@ function ApprovePanel({
   useEffect(() => {
     if (!clientId) {
       setBranches([]);
-      setBranchIds([]);
+      setBranchId("");
       return;
     }
     let cancelled = false;
     void adminGetClient(supabase, clientId)
       .then((data) => {
-        if (!cancelled) setBranches(branchChoices(data));
+        if (cancelled) return;
+        const next = branchChoices(data);
+        setBranches(next);
+        setBranchId((current) => (next.some((item) => item.id === current) ? current : ""));
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "Could not load branches.");
@@ -142,19 +139,23 @@ function ApprovePanel({
     };
   }, [clientId, supabase]);
 
-  function toggleBranch(id: string) {
-    setBranchIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id]));
-  }
-
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    const problem = signupChoiceError({ clientId, branchIds, allBranches, role });
+    if (!request.user_id) return;
+    const problem = signupChoiceError({ clientId, branchId, allBranches, role });
     setError(problem);
     if (problem) return;
     setBusy(true);
     try {
-      const result = await approveSignup(supabase, { userId: request.userId, clientId, branchIds, allBranches, role });
-      if (!result.available) {
+      const result = await approveSignup(supabase, {
+        userId: request.user_id,
+        clientId,
+        branchId: allBranches ? null : branchId,
+        allBranches,
+        role,
+        note,
+      });
+      if (result.available === false) {
         onUnavailable();
         return;
       }
@@ -171,7 +172,7 @@ function ApprovePanel({
       <h3 className="font-semibold">Approve {request.name || request.email || "this account"}</h3>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       <Field label="Client">
-        <select className="select" value={clientId} onChange={(event) => { setClientId(event.target.value); setBranchIds([]); }}>
+        <select className="select" value={clientId} onChange={(event) => setClientId(event.target.value)}>
           <option value="">Choose a client</option>
           {clients.map((client) => (
             <option key={client.id} value={client.id}>{client.name}</option>
@@ -186,28 +187,20 @@ function ApprovePanel({
         </select>
       </Field>
       <label className="flex min-h-11 items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={allBranches}
-          onChange={(event) => {
-            setAllBranches(event.target.checked);
-            if (event.target.checked) setBranchIds([]);
-          }}
-        />
+        <input type="checkbox" checked={allBranches} onChange={(event) => setAllBranches(event.target.checked)} />
         All branches
       </label>
-      {!allBranches ? (
-        <fieldset className="grid gap-2">
-          <legend className="text-sm font-medium">Branches</legend>
-          {branches.length === 0 ? <p className="text-sm text-muted">Choose a client to see its branches.</p> : null}
+      <Field label="Branch">
+        <select className="select" value={branchId} disabled={allBranches} onChange={(event) => setBranchId(event.target.value)}>
+          <option value="">{allBranches ? "All branches" : "Choose a branch"}</option>
           {branches.map((branch) => (
-            <label key={branch.id} className="flex min-h-11 items-center gap-2 text-sm">
-              <input type="checkbox" checked={branchIds.includes(branch.id)} onChange={() => toggleBranch(branch.id)} />
-              {branch.name}
-            </label>
+            <option key={branch.id} value={branch.id}>{branch.name}</option>
           ))}
-        </fieldset>
-      ) : null}
+        </select>
+      </Field>
+      <Field label="Note" hint="Optional.">
+        <textarea className="textarea" value={note} onChange={(event) => setNote(event.target.value)} />
+      </Field>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={busy}>{busy ? "Approving…" : "Approve"}</Button>
         <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
@@ -222,7 +215,7 @@ function RejectPanel({
   onDone,
   onUnavailable,
 }: {
-  request: SignupRequest;
+  request: AdminUserRow;
   onClose: () => void;
   onDone: () => void;
   onUnavailable: () => void;
@@ -234,11 +227,12 @@ function RejectPanel({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
+    if (!request.user_id) return;
     setBusy(true);
     setError(null);
     try {
-      const result = await rejectSignup(supabase, { userId: request.userId, note: note.trim() });
-      if (!result.available) {
+      const result = await rejectSignup(supabase, { userId: request.user_id, note: note.trim() });
+      if (result.available === false) {
         onUnavailable();
         return;
       }

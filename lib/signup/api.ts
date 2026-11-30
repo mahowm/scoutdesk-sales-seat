@@ -1,11 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { AccessStatus } from "@/lib/signup/flow";
 import { approveSignupArgs } from "@/lib/signup/flow";
 
 /** Names live here so the backend contract can move without a UI rewrite. */
 export const SIGNUP_RPC = {
   myAccessStatus: "my_access_status",
-  listSignups: "admin_list_signups",
+  setSignupProfile: "set_signup_profile",
+  requestAccess: "request_access",
   approveSignup: "admin_approve_signup",
   rejectSignup: "admin_reject_signup",
   resendInvite: "admin_resend_invite",
@@ -13,12 +13,23 @@ export const SIGNUP_RPC = {
 
 export const APPROVALS_LATER = "Approvals arrive shortly";
 
-export type SignupRequest = {
-  userId: string;
+export type AccessProfile = {
+  display_name: string | null;
+  phone: string | null;
+  job_title: string | null;
+};
+
+export type MyAccess = {
+  status: "pending" | "approved" | "rejected";
+  kind: string | null;
   email: string | null;
-  name: string | null;
-  company: string | null;
-  signedUpAt: string | null;
+  client_name: string | null;
+  requested_company: string | null;
+  role_note: string | null;
+  profile: AccessProfile;
+  mfa_enrolled: boolean;
+  aal: string | null;
+  next_step: string | null;
 };
 
 type RpcError = { code?: string | null; message?: string | null };
@@ -30,87 +41,83 @@ export function isMissingRpc(error: RpcError | null | undefined): boolean {
   return /could not find the function|schema cache|function .+ does not exist/i.test(message);
 }
 
-function asRpc(error: unknown): RpcError {
-  if (error && typeof error === "object") return error as RpcError;
-  return { message: error instanceof Error ? error.message : "" };
+function text(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-export function parseAccessStatus(data: unknown): AccessStatus | null {
-  const row = data && typeof data === "object" ? (data as Record<string, unknown>) : null;
-  const status = row?.status;
-  if (status === "pending" || status === "approved" || status === "rejected") return status;
-  return null;
+export function parseMyAccess(data: unknown): MyAccess | null {
+  if (!data || typeof data !== "object") return null;
+  const row = data as Record<string, unknown>;
+  const status = row.status;
+  if (status !== "pending" && status !== "approved" && status !== "rejected") return null;
+  const profile = row.profile && typeof row.profile === "object" ? (row.profile as Record<string, unknown>) : {};
+  return {
+    status,
+    kind: text(row.kind),
+    email: text(row.email),
+    client_name: text(row.client_name),
+    requested_company: text(row.requested_company),
+    role_note: text(row.role_note),
+    profile: {
+      display_name: text(profile.display_name),
+      phone: text(profile.phone),
+      job_title: text(profile.job_title),
+    },
+    mfa_enrolled: row.mfa_enrolled === true,
+    aal: text(row.aal),
+    next_step: text(row.next_step),
+  };
 }
 
-export async function readMyAccess(supabase: SupabaseClient): Promise<AccessStatus | null> {
+export async function readMyAccess(supabase: SupabaseClient): Promise<MyAccess | null> {
   const { data, error } = await supabase.schema("sales").rpc(SIGNUP_RPC.myAccessStatus);
   if (error) {
     if (isMissingRpc(error)) return null;
     throw new Error(error.message);
   }
-  return parseAccessStatus(data);
+  return parseMyAccess(data);
 }
 
-function text(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-
-export function signupRequestsFrom(data: unknown): SignupRequest[] {
-  const rows = Array.isArray(data) ? data : [];
-  const requests: SignupRequest[] = [];
-  for (const item of rows) {
-    if (!item || typeof item !== "object") continue;
-    const row = item as Record<string, unknown>;
-    const userId = text(row.user_id);
-    if (!userId) continue;
-    requests.push({
-      userId,
-      email: text(row.email),
-      name: text(row.name) ?? text(row.display_name),
-      company: text(row.requested_company) ?? text(row.company) ?? text(row.company_name),
-      signedUpAt: text(row.signed_up_at) ?? text(row.created_at),
-    });
-  }
-  return requests;
-}
-
-export async function listSignupRequests(supabase: SupabaseClient): Promise<{ available: boolean; rows: SignupRequest[] }> {
-  try {
-    const { data, error } = await supabase.schema("sales").rpc(SIGNUP_RPC.listSignups);
-    if (error) {
-      if (isMissingRpc(error)) return { available: false, rows: [] };
-      throw new Error(error.message);
-    }
-    return { available: true, rows: signupRequestsFrom(data) };
-  } catch (err) {
-    if (isMissingRpc(asRpc(err))) return { available: false, rows: [] };
-    throw err;
-  }
-}
-
-async function callAvailable(supabase: SupabaseClient, name: string, args: Record<string, unknown>): Promise<{ available: boolean }> {
-  const { error } = await supabase.schema("sales").rpc(name, args);
+async function callJson(supabase: SupabaseClient, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const { data, error } = await supabase.schema("sales").rpc(name, args);
   if (error) {
     if (isMissingRpc(error)) return { available: false };
     throw new Error(error.message);
   }
-  return { available: true };
+  const row = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+  return { available: true, ...row };
+}
+
+export function setSignupProfile(
+  supabase: SupabaseClient,
+  input: { displayName: string; phone: string; jobTitle: string },
+) {
+  const args: Record<string, unknown> = { p_display_name: input.displayName.trim() };
+  if (input.phone.trim()) args.p_phone = input.phone.trim();
+  if (input.jobTitle.trim()) args.p_job_title = input.jobTitle.trim();
+  return callJson(supabase, SIGNUP_RPC.setSignupProfile, args);
+}
+
+export function requestAccess(supabase: SupabaseClient, input: { company: string; roleNote: string }) {
+  const args: Record<string, unknown> = { p_company: input.company.trim() };
+  if (input.roleNote.trim()) args.p_role_note = input.roleNote.trim();
+  return callJson(supabase, SIGNUP_RPC.requestAccess, args);
 }
 
 export function approveSignup(
   supabase: SupabaseClient,
-  input: { userId: string; clientId: string; branchIds: string[]; allBranches: boolean; role: string },
+  input: { userId: string; clientId: string; branchId: string | null; allBranches: boolean; role: string; note?: string | null },
 ) {
-  return callAvailable(supabase, SIGNUP_RPC.approveSignup, approveSignupArgs(input));
+  return callJson(supabase, SIGNUP_RPC.approveSignup, approveSignupArgs(input));
 }
 
 export function rejectSignup(supabase: SupabaseClient, input: { userId: string; note: string }) {
-  return callAvailable(supabase, SIGNUP_RPC.rejectSignup, {
-    p_user_id: input.userId,
-    p_note: input.note,
-  });
+  return callJson(supabase, SIGNUP_RPC.rejectSignup, { p_user_id: input.userId, p_note: input.note });
 }
 
-export function resendInvite(supabase: SupabaseClient, userId: string) {
-  return callAvailable(supabase, SIGNUP_RPC.resendInvite, { p_user_id: userId });
+export function resendInvite(supabase: SupabaseClient, input: { userId?: string | null; email?: string | null }) {
+  const args: Record<string, unknown> = {};
+  if (input.userId) args.p_user_id = input.userId;
+  if (input.email?.trim()) args.p_email = input.email.trim();
+  return callJson(supabase, SIGNUP_RPC.resendInvite, args);
 }

@@ -18,9 +18,8 @@ import { dueTaskCount } from "@/lib/sales/task-due";
 import { PROFILE_BANNER, holdProfilePrompt, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
 import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
 import { readMyAccess } from "@/lib/signup/api";
-import { afterAuthDestination } from "@/lib/signup/flow";
+import { routeForNextStep } from "@/lib/signup/flow";
 import type { MyProfile } from "@/lib/sales/types";
-import { adminWhoami } from "@/lib/admin/api";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button, cx, LoadingScreen } from "@/components/ui";
@@ -99,25 +98,20 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     void (async () => {
       if (!supabase) return;
       try {
-        const access = actAsSession ? null : await readMyAccess(supabase).catch(() => null);
+        const status = actAsSession ? null : await readMyAccess(supabase).catch(() => null);
         if (cancelled) return;
-        const next = await sales.getMyProfile();
-        if (cancelled) return;
-        const destination = afterAuthDestination({
-          access,
-          profileError: null,
-          onboardingRequired: next.onboarding_required,
-          onboardingSkipped: onboardingSkipped(),
-          actAsActive: Boolean(actAsSession),
-        });
-        if (destination === "/onboarding" || destination === "/ready") {
+        const route = routeForNextStep(status?.next_step);
+        if (route) {
           setHeld(true);
-          router.replace(destination);
+          router.replace(route);
           return;
         }
+        const next = await sales.getMyProfile();
+        if (cancelled) return;
         setProfile(next);
         setStaffWithoutClient(false);
         setError(null);
+        if (next.onboarding_required && !onboardingSkipped() && !actAsSession) router.replace("/onboarding");
       } catch (err) {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not open the seat.";
@@ -128,22 +122,13 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
             setError("This act-as session could not open the client seat.");
             return;
           }
-          const access = await readMyAccess(supabase).catch(() => null);
+          const status = await readMyAccess(supabase).catch(() => null);
           if (cancelled) return;
-          if (access === "pending" || access === "rejected") {
+          const route = routeForNextStep(status?.next_step);
+          if (route) {
             setHeld(true);
-            router.replace(onboardingSkipped() ? "/ready" : "/onboarding");
+            router.replace(route);
             return;
-          }
-          if (access === null) {
-            try {
-              await adminWhoami(supabase);
-            } catch {
-              if (cancelled) return;
-              setHeld(true);
-              router.replace("/ready");
-              return;
-            }
           }
           setProfile(null);
           setStaffWithoutClient(true);

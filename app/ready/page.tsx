@@ -2,10 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { clearOnboardingSkip, onboardingSkipped, readActAsCookie, writeActAsCookie } from "@/lib/act-as";
-import { createSalesClient } from "@/lib/sales/rpc";
+import { clearOnboardingSkip, writeActAsCookie } from "@/lib/act-as";
 import { readMyAccess } from "@/lib/signup/api";
-import { afterAuthDestination } from "@/lib/signup/flow";
+import { routeForNextStep } from "@/lib/signup/flow";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button, LoadingScreen } from "@/components/ui";
@@ -23,40 +22,26 @@ export default function ReadyPage() {
 
     async function look() {
       if (!supabase) return;
-      const { data } = await supabase.auth.getUser();
-      if (!cancelled) setEmail(data.user?.email ?? null);
-      const access = await readMyAccess(supabase).catch(() => null);
+      const status = await readMyAccess(supabase).catch(() => null);
       if (cancelled) return;
-      if (access === "approved") {
-        try {
-          const profile = await createSalesClient(supabase, null).getMyProfile();
-          router.replace(
-            afterAuthDestination({
-              access: "approved",
-              profileError: null,
-              onboardingRequired: profile.onboarding_required,
-              onboardingSkipped: onboardingSkipped(),
-              actAsActive: Boolean(readActAsCookie()),
-            }),
-          );
-        } catch {
-          router.replace("/today");
-        }
+      const route = routeForNextStep(status?.next_step);
+      if (status?.next_step === "contact_opshand") {
+        setEmail(status.email);
+        setRejected(true);
+        setChecked(true);
         return;
       }
-      if (access === "rejected") setRejected(true);
-      if (access === "pending") {
-        try {
-          const profile = await createSalesClient(supabase, null).getMyProfile();
-          if (!cancelled && profile.onboarding_required && !onboardingSkipped()) {
-            router.replace("/onboarding");
-            return;
-          }
-        } catch {
-          // Profile setup already ran, or it is not available yet. Stay on this screen.
-        }
+      if (route && route !== "/ready") {
+        router.replace(route);
+        return;
       }
-      if (!cancelled) setChecked(true);
+      if (status?.next_step === "open_desk" || (status && !route && status.next_step !== "wait_for_approval")) {
+        router.replace("/");
+        return;
+      }
+      setEmail(status?.email ?? null);
+      setRejected(false);
+      setChecked(true);
     }
 
     void look();
@@ -85,11 +70,7 @@ export default function ReadyPage() {
           {rejected ? "This account wasn't approved" : "We're getting your account ready"}
         </h1>
         {email ? <p className="mt-3 text-muted">{email}</p> : null}
-        {rejected ? (
-          <p className="mt-4">If that seems wrong, contact the person who invited you.</p>
-        ) : (
-          <p className="mt-4 text-muted">This usually takes a little while.</p>
-        )}
+        {rejected ? <p className="mt-4">If that seems wrong, contact the person who invited you.</p> : null}
         <Button className="mt-6" variant="secondary" onClick={() => void signOut()}>
           Sign out
         </Button>

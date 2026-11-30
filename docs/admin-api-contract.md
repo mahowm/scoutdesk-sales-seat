@@ -306,7 +306,33 @@ Expired leads show only names, so `decision_makers` is the number of names and e
 ## 15. `admin_list_tasks({ p_client_id?, p_user_id?, p_lead_id?, p_status?, p_due_before?, p_limit? = 200, p_offset? = 0 })` → rows
 Staff only and read-only. `p_lead_id` accepts a lead id or a published lead id. `decision_makers` is also on `admin_list_leads`, `admin_review_queue` and `admin_get_lead.contact_counts`.
 
-## 16. LinkedIn context (0057, live shape)
+## 16. Self sign-up (0063, staging)
+`sales.my_access_status()` works before MFA. It returns `{ status: pending|approved|rejected, kind, email, client_name?, requested_company?, role_note?, profile{display_name,phone,job_title}, mfa_enrolled, aal, next_step }`. Route on `next_step`, not on a local guess:
+
+| `next_step` | Screen |
+|---|---|
+| `set_up_profile` | Name, phone and job title via `sales.set_signup_profile(p_display_name, p_phone, p_job_title)`. Do not call `upsert_my_profile`; it refuses a pending account. |
+| `request_access` | Company and optional "Your role" via `sales.request_access(p_company, p_role_note default null)`. |
+| `set_up_totp` or `verify_totp` | The existing authenticator page. |
+| `wait_for_approval` | "We're getting your account ready." Poll `my_access_status` on load and every 30 seconds. |
+| `contact_opshand` | A short message that the account was not approved. |
+| `open_desk` | The existing seat or admin console. |
+
+The email-code request uses the Supabase Auth captcha when `NEXT_PUBLIC_CAPTCHA_SITE_KEY` is set, and hides it when that variable is empty.
+
+`admin_list_users` gains trailing columns `signup`, `requested_company`, `role_note`, `phone`, `invite_status`, `invite_sent_at`. A self sign-up is `type = 'pending'` and `status = 'awaiting_approval'` with `signup = true`.
+
+`admin_approve_signup(p_user_id, p_client_id, p_branch_ids uuid[] default null, p_all_branches bool default false, p_role default 'member', p_note default null)`. At most one branch id. A member needs that one id or `p_all_branches: true`.
+
+`admin_reject_signup(p_user_id, p_note)`.
+
+`admin_preregister_user` now also returns `invite_sent` (queued, not delivered), `sent_at`, `invite_status`, `invite_kind`, `invite_id` and `invite_error`. The call does not fail because the invite failed. Show "Invite queued for {email}", then read `admin_list_users` a few seconds later. If `invite_status` is `failed`, show "Invite failed" and Resend.
+
+`admin_resend_invite(p_user_id default null, p_email default null)` only works for a pending pre-registration (`signup` is false). Pass the email when the row has no user id.
+
+`admin_dashboard().users` adds `pending_signups`, `pending_signups_with_request`, `oldest_pending_signup_at` and `signups_today`. `invites` is `{ enabled, sent_24h, queued, failed_or_not_sent_24h, last_error }`. The overview count card reads `users.pending_signups`.
+
+## LinkedIn context (0057, live shape)
 `contact.linkedin_context` is on `get_lead`, `admin_preview_lead_as`, `admin_get_lead.client_view` contacts and `admin_get_lead.contacts`. The key is absent when there is no profile, the person opted out, or the card is locked. Nulls are stripped, so a missing key inside the object is null.
 
 `{ headline, about_summary, current_title, current_company, current_title_since, seniority, previous_roles[{company,title,from,to}], skills[], education[{school,degree,to}], recent_posts[], sources{profile}, fetched_at{profile}, stale }`. There is no `posting_frequency`. `sources` and `fetched_at` have only `profile`. `recent_posts` is empty for now. Do not show reaction or comment counts. `has_career_history` is on `admin_list_leads` and `admin_review_queue`. It is not on `sales.list_leads` until 0058, where it will be the last column.
@@ -333,7 +359,7 @@ Staff only and read-only. `p_lead_id` accepts a lead id or a published lead id. 
 - **No sequences yet.** There are no outreach sequence or cadence tables. `admin_sequences` returns an empty set until we design them.
 - **Auth settings can't be read from SQL.** That covers SMTP, URL configuration and MFA policy, which are managed in the Supabase dashboard.
 - **Pipeline stages are read-only.** Stage definitions can't be edited from the console on purpose.
-- **No invite emails.** `admin_preregister_user` only grants access. Compass sends invites himself.
+- **0063 queues invite emails.** `admin_preregister_user` does not fail when the invite cannot be sent. `invite_sent` means queued. Resend with `admin_resend_invite` for a pending pre-registration.
 - **`admin_lead_action('requeue_phones')` costs money.** It spends FullEnrich credits within the caps.
 - **Publishing makes leads visible to the client's BDMs straight away.** As of 23:36 UK on 29 Nov, 2 leads are published on live (Munnings Construction at 22:22 and Horticon at 22:40) and 23 are ready. 0055 and 0056 published nothing, and `core.bdm_tasks` was empty on live at that time.
 - **`sales.list_leads` glance columns (0055, plus `next_follow_up_at` from 0056):** `decision_makers`, `linkedin_profiles`, `verified_emails`, `callable_mobiles`, `office_switchboard`, `withheld_phones`, `next_follow_up_at`. These are computed from the published cards the BDM sees. `contacts_total` is not the decision-maker count.

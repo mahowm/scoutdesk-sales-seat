@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { siteOrigin } from "@/lib/supabase/env";
-import { loginErrorText } from "@/lib/signup/flow";
+import { captchaSiteKey, loginErrorText } from "@/lib/signup/flow";
+import { AuthCaptcha } from "@/components/auth-captcha";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button, Field, Notice } from "@/components/ui";
 
@@ -18,6 +19,9 @@ function LoginForm() {
   const [error, setError] = useState<string | null>(loginErrorText(params.get("error")));
   const [busy, setBusy] = useState(false);
   const [codeSent, setCodeSent] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const siteKey = captchaSiteKey(process.env.NEXT_PUBLIC_CAPTCHA_SITE_KEY);
+  const onCaptcha = useCallback((token: string | null) => setCaptchaToken(token), []);
 
   function client() {
     const supabase = createClient();
@@ -32,6 +36,10 @@ function LoginForm() {
     event.preventDefault();
     const supabase = client();
     if (!supabase) return;
+    if (siteKey && !captchaToken) {
+      setError("Complete the check, then send the email.");
+      return;
+    }
     setBusy(true);
     setError(null);
     setMessage(null);
@@ -41,6 +49,7 @@ function LoginForm() {
       options: {
         emailRedirectTo: `${origin}/auth/callback`,
         shouldCreateUser: true,
+        captchaToken: captchaToken ?? undefined,
       },
     });
     setBusy(false);
@@ -96,6 +105,7 @@ function LoginForm() {
                 required
               />
             </Field>
+            <AuthCaptcha onToken={onCaptcha} />
             <Button type="submit" disabled={busy}>
               {busy ? "Sending…" : "Email me a link"}
             </Button>

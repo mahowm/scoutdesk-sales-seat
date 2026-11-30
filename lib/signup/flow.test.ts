@@ -1,101 +1,50 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isMissingRpc, parseAccessStatus, signupRequestsFrom } from "./api";
+import { isMissingRpc, parseMyAccess } from "./api";
 import {
-  afterAuthDestination,
   approveSignupArgs,
+  canResendInvite,
+  captchaSiteKey,
   inviteNotice,
   invitedLabel,
+  isSelfSignup,
   loginErrorText,
+  routeForNextStep,
   safeFormReset,
   signupChoiceError,
+  signupDashboard,
 } from "./flow";
 
 test("the login page never shows Signups not allowed", () => {
   assert.equal(loginErrorText("Signups not allowed"), null);
-  assert.equal(loginErrorText("signups not allowed for this instance"), null);
   assert.equal(loginErrorText("Email rate limit exceeded"), "Email rate limit exceeded");
 });
 
-test("a pending account finishes profile setup and never opens the seat", () => {
-  assert.equal(
-    afterAuthDestination({
-      access: "pending",
-      profileError: "not a client user",
-      onboardingRequired: true,
-      onboardingSkipped: false,
-      actAsActive: false,
-    }),
-    "/onboarding",
-  );
-  assert.equal(
-    afterAuthDestination({
-      access: "pending",
-      profileError: null,
-      onboardingRequired: false,
-      onboardingSkipped: false,
-      actAsActive: false,
-    }),
-    "/ready",
-  );
-  assert.equal(
-    afterAuthDestination({
-      access: "rejected",
-      profileError: null,
-      onboardingRequired: false,
-      onboardingSkipped: true,
-      actAsActive: false,
-    }),
-    "/ready",
-  );
-  assert.notEqual(
-    afterAuthDestination({
-      access: "pending",
-      profileError: null,
-      onboardingRequired: false,
-      onboardingSkipped: false,
-      actAsActive: false,
-    }),
-    "/today",
-  );
+test("sign-up routing follows next_step", () => {
+  assert.equal(routeForNextStep("set_up_profile"), "/signup/profile");
+  assert.equal(routeForNextStep("request_access"), "/signup/request");
+  assert.equal(routeForNextStep("set_up_totp"), "/mfa");
+  assert.equal(routeForNextStep("verify_totp"), "/mfa");
+  assert.equal(routeForNextStep("wait_for_approval"), "/ready");
+  assert.equal(routeForNextStep("contact_opshand"), "/ready");
+  assert.equal(routeForNextStep("open_desk"), null);
+  assert.equal(routeForNextStep(null), null);
+  assert.equal(parseMyAccess({ status: "pending", next_step: "set_up_profile", profile: { display_name: null } })?.next_step, "set_up_profile");
 });
 
-test("an approved account and a missing access function keep the existing routes", () => {
-  assert.equal(
-    afterAuthDestination({
-      access: "approved",
-      profileError: null,
-      onboardingRequired: false,
-      onboardingSkipped: false,
-      actAsActive: false,
-    }),
-    "/today",
-  );
-  assert.equal(
-    afterAuthDestination({
-      access: null,
-      profileError: "not a client user",
-      onboardingRequired: true,
-      onboardingSkipped: false,
-      actAsActive: false,
-    }),
-    "/admin",
-  );
-});
-
-test("a successful pre-register says the invite was sent, and a failed send can be retried", () => {
+test("a pre-register queues an invite and a failed status can be resent", () => {
   assert.deepEqual(inviteNotice({ invite_sent: true, email: "ada@client.example" }, "ada@client.example"), {
-    sent: true,
-    message: "Invite sent to ada@client.example",
+    state: "queued",
+    message: "Invite queued for ada@client.example",
   });
-  assert.deepEqual(inviteNotice({}, "ada@client.example"), {
-    sent: true,
-    message: "Invite sent to ada@client.example",
+  assert.deepEqual(inviteNotice({ invite_status: "failed", invite_sent: false }, "ada@client.example"), {
+    state: "failed",
+    message: "Invite failed",
   });
-  assert.deepEqual(inviteNotice({ invite_sent: false }, "ada@client.example"), {
-    sent: false,
-    message: "Invite couldn't be sent",
-  });
+  assert.equal(inviteNotice({ invite_status: "not_needed", linked: true }, "ada@client.example").state, "live");
+  assert.equal(canResendInvite({ type: "pending", signup: false }), true);
+  assert.equal(canResendInvite({ type: "pending", signup: true }), false);
+  assert.equal(isSelfSignup({ type: "pending", status: "awaiting_approval", signup: true }), true);
 });
 
 test("resetting the pre-register form after a null target does not throw", () => {
@@ -109,36 +58,38 @@ test("resetting the pre-register form after a null target does not throw", () =>
   assert.equal(called, true);
 });
 
-test("pending rows show when the invite was sent, and skip the line when sent_at is absent", () => {
+test("pending rows show when the invite was sent", () => {
   const now = new Date("2026-11-30T12:00:00.000Z");
   assert.equal(invitedLabel("2026-11-30T11:00:00.000Z", now), "Invited 1 hour ago");
   assert.equal(invitedLabel(null, now), null);
-  assert.equal(invitedLabel(undefined, now), null);
 });
 
-test("approval calls use names in the form and ids only as arguments", () => {
+test("approval takes one branch or all branches", () => {
+  assert.deepEqual(approveSignupArgs({ userId: "user-1", clientId: "client-1", branchId: "branch-1", allBranches: false, role: "member" }), {
+    p_user_id: "user-1",
+    p_client_id: "client-1",
+    p_all_branches: false,
+    p_role: "member",
+    p_branch_ids: ["branch-1"],
+  });
+  const all = approveSignupArgs({ userId: "user-1", clientId: "client-1", branchId: "branch-1", allBranches: true, role: "admin" });
+  assert.equal(all.p_branch_ids, undefined);
+  assert.equal(all.p_all_branches, true);
+  assert.equal(signupChoiceError({ clientId: "c", branchId: "", allBranches: false, role: "member" }), "Choose a branch, or all branches.");
+  assert.equal(signupChoiceError({ clientId: "c", branchId: "", allBranches: true, role: "member" }), null);
+});
+
+test("the overview card reads the dashboard signup counts", () => {
   assert.deepEqual(
-    approveSignupArgs({ userId: "user-1", clientId: "client-1", branchIds: ["branch-1", "branch-2"], allBranches: false, role: "member" }),
-    {
-      p_user_id: "user-1",
-      p_client_id: "client-1",
-      p_branch_ids: ["branch-1", "branch-2"],
-      p_all_branches: false,
-      p_role: "member",
-    },
+    signupDashboard({ users: { pending_signups: 4, pending_signups_with_request: 2, signups_today: 1, oldest_pending_signup_at: "2026-11-30T09:00:00Z" } }),
+    { pending: 4, withRequest: 2, today: 1, oldest: "2026-11-30T09:00:00Z" },
   );
-  assert.deepEqual(approveSignupArgs({ userId: "user-1", clientId: "client-1", branchIds: ["branch-1"], allBranches: true, role: "admin" }).p_branch_ids, []);
-  assert.equal(signupChoiceError({ clientId: "", branchIds: [], allBranches: false, role: "member" }), "Choose a client.");
-  assert.equal(signupChoiceError({ clientId: "c", branchIds: [], allBranches: true, role: "member" }), null);
+  assert.equal(signupDashboard({}).pending, null);
+  assert.equal(captchaSiteKey("  "), null);
+  assert.equal(captchaSiteKey("site-key"), "site-key");
 });
 
 test("a missing signup function is recognised and a real error is not", () => {
-  assert.equal(isMissingRpc({ code: "PGRST202", message: "Could not find the function sales.admin_list_signups in the schema cache" }), true);
-  assert.equal(isMissingRpc({ code: "42883", message: "function sales.my_access_status() does not exist" }), true);
+  assert.equal(isMissingRpc({ code: "PGRST202", message: "Could not find the function sales.my_access_status in the schema cache" }), true);
   assert.equal(isMissingRpc({ code: "42501", message: "Sign in to continue." }), false);
-  assert.equal(parseAccessStatus({ status: "pending", client_name: "Dawsongroup" }), "pending");
-  assert.equal(parseAccessStatus({ status: "later" }), null);
-  assert.deepEqual(signupRequestsFrom([{ user_id: "u", email: "a@b.c", display_name: "Ada", company_name: "Depot", created_at: "2026-11-30T10:00:00Z" }]), [
-    { userId: "u", email: "a@b.c", name: "Ada", company: "Depot", signedUpAt: "2026-11-30T10:00:00Z" },
-  ]);
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { adminGetClient, adminListClients, adminPreregisterUser } from "@/lib/admin/api";
+import { adminGetClient, adminListClients, adminListUsers, adminPreregisterUser } from "@/lib/admin/api";
 import {
   branchChoices,
   clientChoices,
@@ -13,6 +13,7 @@ import {
   type UserKind,
 } from "@/lib/admin/preregister";
 import { useAdmin } from "@/components/admin/context";
+import { resendInvite } from "@/lib/signup/api";
 import { inviteNotice, safeFormReset } from "@/lib/signup/flow";
 import { Button, Field, Notice } from "@/components/ui";
 
@@ -25,7 +26,7 @@ export function PreRegisterForm({ initialClientId = "", onDone }: { initialClien
   const [clientId, setClientId] = useState(initialClientId);
   const [branchId, setBranchId] = useState("");
   const [allBranches, setAllBranches] = useState(false);
-  const [invite, setInvite] = useState<{ sent: boolean; message: string } | null>(null);
+  const [invite, setInvite] = useState<{ state: "queued" | "failed" | "live"; message: string } | null>(null);
   const [lastInput, setLastInput] = useState<{
     email: string;
     kind: UserKind;
@@ -106,10 +107,21 @@ export function PreRegisterForm({ initialClientId = "", onDone }: { initialClien
       const result = await adminPreregisterUser(supabase, input);
       const notice = inviteNotice(result, input.email);
       setInvite(notice);
-      if (notice.sent) {
+      if (notice.state !== "failed") {
         safeFormReset(form);
         clearForm();
         onDone?.();
+      }
+      if (notice.state === "queued") {
+        const email = input.email.trim().toLowerCase();
+        window.setTimeout(() => {
+          void adminListUsers(supabase, { search: input.email })
+            .then((rows) => {
+              const match = (rows ?? []).find((row) => row.email?.toLowerCase() === email);
+              if (match?.invite_status === "failed") setInvite({ state: "failed", message: "Invite failed" });
+            })
+            .catch(() => undefined);
+        }, 4000);
       }
     } catch (err) {
       setInvite(null);
@@ -145,10 +157,28 @@ export function PreRegisterForm({ initialClientId = "", onDone }: { initialClien
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {invite ? (
         <div role="status">
-          <Notice tone={invite.sent ? "good" : "danger"}>{invite.message}</Notice>
-          {!invite.sent && lastInput ? (
-            <Button className="mt-3" type="button" variant="secondary" disabled={busy} onClick={() => void send(lastInput, null)}>
-              Retry
+          <Notice tone={invite.state === "failed" ? "danger" : "good"}>{invite.message}</Notice>
+          {invite.state === "failed" && lastInput ? (
+            <Button
+              className="mt-3"
+              type="button"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => {
+                setBusy(true);
+                void resendInvite(supabase, { email: lastInput.email })
+                  .then((result) => {
+                    if (result.available === false) {
+                      setError("Resend isn't available yet.");
+                      return;
+                    }
+                    setInvite({ state: "queued", message: `Invite queued for ${lastInput.email.trim()}` });
+                  })
+                  .catch((err: unknown) => setError(err instanceof Error ? err.message : "Invite failed"))
+                  .finally(() => setBusy(false));
+              }}
+            >
+              Resend
             </Button>
           ) : null}
         </div>

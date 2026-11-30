@@ -5,9 +5,9 @@ import { useRouter } from "next/navigation";
 import { onboardingSkipped, readActAsCookie, skipOnboarding } from "@/lib/act-as";
 import { PROFILE_BANNER, clearProfilePrompt, profilePromptHeld } from "@/lib/sales/profile-gate";
 import { createSalesClient } from "@/lib/sales/rpc";
-import { isNotAClientUser } from "@/lib/sales/routing";
+import { isNotAClientUser, postAuthDestination } from "@/lib/sales/routing";
 import { readMyAccess } from "@/lib/signup/api";
-import { afterAuthDestination } from "@/lib/signup/flow";
+import { routeForNextStep } from "@/lib/signup/flow";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
@@ -29,48 +29,40 @@ export default function OnboardingPage() {
     let cancelled = false;
     void readMyAccess(supabase)
       .catch(() => null)
-      .then((access) => sales.getMyProfile().then(
-        (next) => {
-          if (cancelled) return;
-          if (!next.onboarding_required && !profilePromptHeld()) {
-            router.replace(
-              afterAuthDestination({
-                access,
-                profileError: null,
-                onboardingRequired: false,
-                onboardingSkipped: onboardingSkipped(),
-                actAsActive: Boolean(readActAsCookie()),
-              }),
-            );
-            return;
-          }
-          setProfile(next);
-        },
-        async (err: unknown) => {
-          if (cancelled) return;
-          const message = err instanceof Error ? err.message : "Could not load your profile.";
-          if (isNotAClientUser(message) && (access === "pending" || access === "rejected")) {
-            const { data } = await supabase.auth.getUser();
+      .then((status) => {
+        if (cancelled) return;
+        const route = routeForNextStep(status?.next_step);
+        if (route) {
+          router.replace(route);
+          return;
+        }
+        return sales.getMyProfile().then(
+          (next) => {
             if (cancelled) return;
-            setProfile({
-              user_id: data.user?.id ?? "",
-              email: data.user?.email ?? null,
-              memberships: [],
-              profile: null,
-              onboarding_required: true,
-              missing_required: [],
-              missing_recommended: [],
-              acting_as: null,
-            });
-            return;
-          }
-          if (isNotAClientUser(message)) {
-            router.replace(readActAsCookie() ? "/today" : "/admin");
-            return;
-          }
-          setError(message);
-        },
-      ));
+            if (!next.onboarding_required && !profilePromptHeld()) {
+              router.replace(
+                postAuthDestination({
+                  profileError: null,
+                  onboardingRequired: false,
+                  onboardingSkipped: onboardingSkipped(),
+                  actAsActive: Boolean(readActAsCookie()),
+                }),
+              );
+              return;
+            }
+            setProfile(next);
+          },
+          (err: unknown) => {
+            if (cancelled) return;
+            const message = err instanceof Error ? err.message : "Could not load your profile.";
+            if (isNotAClientUser(message)) {
+              router.replace(readActAsCookie() ? "/today" : "/admin");
+              return;
+            }
+            setError(message);
+          },
+        );
+      });
     return () => {
       cancelled = true;
     };
@@ -102,15 +94,15 @@ export default function OnboardingPage() {
               }
               void readMyAccess(supabase)
                 .catch(() => null)
-                .then((access) => {
+                .then((status) => {
                   router.replace(
-                    afterAuthDestination({
-                      access,
-                      profileError: null,
-                      onboardingRequired: false,
-                      onboardingSkipped: true,
-                      actAsActive: Boolean(readActAsCookie()),
-                    }),
+                    routeForNextStep(status?.next_step) ??
+                      postAuthDestination({
+                        profileError: null,
+                        onboardingRequired: false,
+                        onboardingSkipped: true,
+                        actAsActive: Boolean(readActAsCookie()),
+                      }),
                   );
                 });
             }}
@@ -127,15 +119,15 @@ export default function OnboardingPage() {
                   return;
                 }
                 clearProfilePrompt();
-                const access = await readMyAccess(supabase).catch(() => null);
+                const status = await readMyAccess(supabase).catch(() => null);
                 router.replace(
-                  afterAuthDestination({
-                    access,
-                    profileError: null,
-                    onboardingRequired: false,
-                    onboardingSkipped: onboardingSkipped(),
-                    actAsActive: Boolean(readActAsCookie()),
-                  }),
+                  routeForNextStep(status?.next_step) ??
+                    postAuthDestination({
+                      profileError: null,
+                      onboardingRequired: false,
+                      onboardingSkipped: onboardingSkipped(),
+                      actAsActive: Boolean(readActAsCookie()),
+                    }),
                 );
               } catch (err) {
                 setError(err instanceof Error ? err.message : "The profile was not saved.");

@@ -44,15 +44,17 @@ export async function updateSession(request: NextRequest) {
   const isAuth = path.startsWith("/auth");
   const isLogin = path === "/login";
   const isMfa = path === "/mfa";
+  const isSignup = path.startsWith("/signup") || path === "/ready" || path === "/";
 
   if (!claims) {
     if (isAuth || isLogin) return supabaseResponse;
     return carry(NextResponse.redirect(new URL("/login", request.url)), supabaseResponse);
   }
 
+  // my_access_status works before MFA. Profile and the company request happen first.
   if (claims.aal !== "aal2") {
-    if (isMfa || isAuth) return supabaseResponse;
-    return carry(NextResponse.redirect(new URL("/mfa", request.url)), supabaseResponse);
+    if (isMfa || isAuth || isLogin || isSignup) return supabaseResponse;
+    return carry(NextResponse.redirect(new URL("/", request.url)), supabaseResponse);
   }
 
   if (isLogin || isMfa) {

@@ -11,8 +11,8 @@ import { PreRegisterForm } from "@/components/admin/preregister-form";
 import { SearchBox } from "@/components/admin/search-box";
 import { AdminPage } from "@/components/admin/ui";
 import { actionConfirm } from "@/lib/admin/access";
-import { APPROVALS_LATER, resendInvite } from "@/lib/signup/api";
-import { invitedLabel } from "@/lib/signup/flow";
+import { resendInvite } from "@/lib/signup/api";
+import { canResendInvite, invitedLabel } from "@/lib/signup/flow";
 import { SignupRequests } from "@/components/admin/signup-requests";
 import { Field, Notice } from "@/components/ui";
 import { formatWhen } from "@/lib/format";
@@ -114,7 +114,7 @@ export default function AdminUsersPage() {
       title="Users"
       description="Staff, client users, sign-up requests, and people waiting for an invite."
     >
-      <SignupRequests onChanged={() => setTick((value) => value + 1)} />
+      <SignupRequests refreshKey={tick} onChanged={() => setTick((value) => value + 1)} />
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {resendNote ? <Notice>{resendNote}</Notice> : null}
       <SearchBox
@@ -201,24 +201,24 @@ export default function AdminUsersPage() {
                       Revoke
                     </button>
                   ) : null}
-                  {manage && row.type === "pending" && row.user_id ? (
+                  {manage && canResendInvite(row) ? (
                     <button
                       type="button"
                       className="btn btn-ghost px-2"
                       onClick={() => {
-                        const userId = row.user_id;
-                        if (!userId) return;
-                        void resendInvite(supabase, userId)
+                        const key = row.email ?? row.user_id ?? "";
+                        void resendInvite(supabase, { userId: row.user_id, email: row.email })
                           .then((result) => {
-                            if (!result.available) {
-                              setResendNote(APPROVALS_LATER);
+                            if (result.available === false) {
+                              setResendNote("Resend isn't available yet.");
                               return;
                             }
-                            setSentAt((current) => ({ ...current, [userId]: new Date().toISOString() }));
-                            setResendNote(row.email ? `Invite sent to ${row.email}` : "Invite sent");
+                            if (key) setSentAt((current) => ({ ...current, [key]: new Date().toISOString() }));
+                            setResendNote(row.email ? `Invite queued for ${row.email}` : "Invite queued");
+                            window.setTimeout(() => setTick((value) => value + 1), 4000);
                           })
                           .catch((err: unknown) => {
-                            setError(err instanceof Error ? err.message : "Invite couldn't be sent");
+                            setError(err instanceof Error ? err.message : "Invite failed");
                           });
                       }}
                     >
@@ -227,9 +227,10 @@ export default function AdminUsersPage() {
                   ) : null}
                   <span className="block text-xs text-muted">
                     {row.mfa_enrolled ? "MFA enrolled" : "MFA not enrolled"} · {formatWhen(row.last_sign_in_at)}
-                    {invitedLabel(row.user_id ? sentAt[row.user_id] ?? row.sent_at : row.sent_at) ? (
-                      <> · {invitedLabel(row.user_id ? sentAt[row.user_id] ?? row.sent_at : row.sent_at)}</>
+                    {invitedLabel((row.email ? sentAt[row.email] : undefined) ?? row.invite_sent_at) ? (
+                      <> · {invitedLabel((row.email ? sentAt[row.email] : undefined) ?? row.invite_sent_at)}</>
                     ) : null}
+                    {row.invite_status === "failed" ? " · Invite failed" : null}
                   </span>
                 </td>
               </tr>

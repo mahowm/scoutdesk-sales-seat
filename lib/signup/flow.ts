@@ -1,8 +1,15 @@
-import { postAuthDestination, type SeatDestination } from "@/lib/sales/routing";
+import type { SeatDestination } from "@/lib/sales/routing";
 
-export type AccessStatus = "pending" | "approved" | "rejected";
+export type AccessStep =
+  | "set_up_profile"
+  | "request_access"
+  | "set_up_totp"
+  | "verify_totp"
+  | "wait_for_approval"
+  | "contact_opshand"
+  | "open_desk";
 
-export type AccountDestination = SeatDestination | "/ready";
+export type AccountDestination = SeatDestination | "/ready" | "/signup/profile" | "/signup/request" | "/mfa";
 
 /** The login page must not surface Supabase's signup switch. */
 export function loginErrorText(message: string | null | undefined): string | null {
@@ -12,31 +19,44 @@ export function loginErrorText(message: string | null | undefined): string | nul
   return text;
 }
 
-/**
- * Pending and rejected accounts finish profile setup, then wait.
- * A missing access function (null) keeps the existing staff and client routes.
- */
-export function afterAuthDestination(input: {
-  access: AccessStatus | null;
-  profileError: string | null;
-  onboardingRequired: boolean;
-  onboardingSkipped: boolean;
-  actAsActive: boolean;
-}): AccountDestination {
-  if (!input.actAsActive && (input.access === "pending" || input.access === "rejected")) {
-    if (input.onboardingRequired && !input.onboardingSkipped) return "/onboarding";
-    return "/ready";
+/** Where my_access_status().next_step sends the signed-in person. Null means use the existing desk routes. */
+export function routeForNextStep(step: string | null | undefined): AccountDestination | null {
+  switch (step) {
+    case "set_up_profile":
+      return "/signup/profile";
+    case "request_access":
+      return "/signup/request";
+    case "set_up_totp":
+    case "verify_totp":
+      return "/mfa";
+    case "wait_for_approval":
+    case "contact_opshand":
+      return "/ready";
+    case "open_desk":
+      return null;
+    default:
+      return null;
   }
-  return postAuthDestination(input);
 }
 
+export function captchaSiteKey(value: string | null | undefined): string | null {
+  const key = value?.trim() ?? "";
+  return key || null;
+}
+
+export type InviteNotice = { state: "queued" | "failed" | "live"; message: string };
+
 export function inviteNotice(
-  result: { invite_sent?: boolean; email?: string | null } | null | undefined,
+  result: { invite_sent?: boolean; invite_status?: string | null; email?: string | null; linked?: boolean } | null | undefined,
   email: string,
-): { sent: boolean; message: string } {
-  if (result?.invite_sent === false) return { sent: false, message: "Invite couldn't be sent" };
+): InviteNotice {
   const to = result?.email?.trim() || email.trim();
-  return { sent: true, message: `Invite sent to ${to}` };
+  const status = result?.invite_status ?? "";
+  if (status === "failed" || (result?.invite_sent === false && status && status !== "not_needed")) {
+    return { state: "failed", message: "Invite failed" };
+  }
+  if (status === "not_needed" || result?.linked) return { state: "live", message: `Access is live for ${to}` };
+  return { state: "queued", message: `Invite queued for ${to}` };
 }
 
 /** currentTarget is null after an await, so only reset a form captured beforehand. */
@@ -65,22 +85,49 @@ function relativeTime(then: Date, now: Date): string {
 export function approveSignupArgs(input: {
   userId: string;
   clientId: string;
-  branchIds: string[];
+  branchId: string | null;
   allBranches: boolean;
   role: string;
+  note?: string | null;
 }): Record<string, unknown> {
-  return {
+  const args: Record<string, unknown> = {
     p_user_id: input.userId,
     p_client_id: input.clientId,
-    p_branch_ids: input.allBranches ? [] : input.branchIds,
     p_all_branches: input.allBranches,
-    p_role: input.role,
+    p_role: input.role || "member",
   };
+  if (!input.allBranches && input.branchId) args.p_branch_ids = [input.branchId];
+  if (input.note?.trim()) args.p_note = input.note.trim();
+  return args;
 }
 
-export function signupChoiceError(input: { clientId: string; branchIds: string[]; allBranches: boolean; role: string }): string | null {
+export function signupChoiceError(input: { clientId: string; branchId: string; allBranches: boolean; role: string }): string | null {
   if (!input.clientId) return "Choose a client.";
   if (!input.role) return "Choose a role.";
-  if (!input.allBranches && input.branchIds.length === 0) return "Choose a branch, or all branches.";
+  if (input.role === "member" && !input.allBranches && !input.branchId) return "Choose a branch, or all branches.";
   return null;
+}
+
+export function isSelfSignup(row: { signup?: boolean | null; type?: string | null; status?: string | null }): boolean {
+  return row.signup === true || (row.type === "pending" && row.status === "awaiting_approval");
+}
+
+export function canResendInvite(row: { signup?: boolean | null; type?: string | null }): boolean {
+  return row.type === "pending" && row.signup !== true;
+}
+
+export function signupDashboard(data: Record<string, unknown> | null): {
+  pending: number | null;
+  withRequest: number | null;
+  today: number | null;
+  oldest: string | null;
+} {
+  const users = data?.users;
+  const row = users && typeof users === "object" ? (users as Record<string, unknown>) : null;
+  return {
+    pending: typeof row?.pending_signups === "number" ? row.pending_signups : null,
+    withRequest: typeof row?.pending_signups_with_request === "number" ? row.pending_signups_with_request : null,
+    today: typeof row?.signups_today === "number" ? row.signups_today : null,
+    oldest: typeof row?.oldest_pending_signup_at === "string" ? row.oldest_pending_signup_at : null,
+  };
 }
