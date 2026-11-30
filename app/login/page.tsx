@@ -1,22 +1,31 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense } from "react";
+import { pathUsingAccessStatus } from "@/lib/auth/access-status";
+import { emailCodeError, pathAfterEmailCode, resendCooldownSeconds } from "@/lib/auth/guard";
 import { createClient } from "@/lib/supabase/client";
-import { siteOrigin } from "@/lib/supabase/env";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button, Field, Notice } from "@/components/ui";
 
 function LoginForm() {
   const router = useRouter();
   const params = useSearchParams();
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(params.get("email") ?? "");
   const [code, setCode] = useState("");
-  const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(params.get("error"));
   const [busy, setBusy] = useState(false);
-  const [codeSent, setCodeSent] = useState(false);
+  const [codeSent, setCodeSent] = useState(params.get("step") === "code" || Boolean(params.get("email")));
+  const [sentAt, setSentAt] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!codeSent || sentAt == null) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [codeSent, sentAt]);
+
+  const cooldown = sentAt == null ? 0 : resendCooldownSeconds(sentAt, now);
 
   function client() {
     const supabase = createClient();
@@ -27,28 +36,22 @@ function LoginForm() {
     return supabase;
   }
 
-  async function sendLink(event: React.FormEvent) {
-    event.preventDefault();
+  async function sendCode() {
     const supabase = client();
     if (!supabase) return;
     setBusy(true);
     setError(null);
-    setMessage(null);
-    const origin = siteOrigin();
     const { error: signInError } = await supabase.auth.signInWithOtp({
       email: email.trim(),
-      options: {
-        emailRedirectTo: `${origin}/auth/callback`,
-        shouldCreateUser: false,
-      },
+      options: { shouldCreateUser: false },
     });
     setBusy(false);
     if (signInError) {
-      setError(signInError.message);
+      setError(emailCodeError(signInError.message));
       return;
     }
     setCodeSent(true);
-    setMessage("A sign-in link and a code are on their way.");
+    setSentAt(Date.now());
   }
 
   async function verifyCode(event: React.FormEvent) {
@@ -62,12 +65,20 @@ function LoginForm() {
       token: code.trim(),
       type: "email",
     });
-    setBusy(false);
     if (verifyError) {
-      setError(verifyError.message);
+      setBusy(false);
+      setError(emailCodeError(verifyError.message));
       return;
     }
-    router.replace("/mfa");
+    const [{ data: level }, { data: factors }] = await Promise.all([
+      supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
+      supabase.auth.mfa.listFactors(),
+    ]);
+    const hasVerifiedFactor = (factors?.totp ?? []).length > 0;
+    const fallback = pathAfterEmailCode({ currentLevel: level?.currentLevel, hasVerifiedFactor });
+    const next = await pathUsingAccessStatus(supabase, fallback);
+    setBusy(false);
+    router.replace(next);
     router.refresh();
   }
 
@@ -80,41 +91,46 @@ function LoginForm() {
       </section>
       <section className="flex items-center px-6 py-12 md:px-12">
         <div className="mx-auto grid w-full max-w-md gap-4">
-          <h2 className="font-serif text-3xl">Sign in</h2>
+          <h2 className="font-serif text-3xl">{codeSent ? "Enter your code" : "Sign in"}</h2>
           {error ? <Notice tone="danger">{error}</Notice> : null}
-          {message ? <Notice tone="good">{message}</Notice> : null}
-          <form onSubmit={(event) => void sendLink(event)} className="grid gap-3">
-            <Field label="Email">
-              <input
-                className="input"
-                type="email"
-                autoComplete="email"
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                required
-              />
-            </Field>
-            <Button type="submit" disabled={busy}>
-              {busy ? "Sending…" : "Email me a link"}
-            </Button>
-          </form>
           {codeSent ? (
-            <form onSubmit={(event) => void verifyCode(event)} className="grid gap-3 border-t border-line pt-4">
-              <Field label="Or enter the code from the email">
+            <form onSubmit={(event) => void verifyCode(event)} className="grid gap-3">
+              <p className="text-sm text-muted">We sent a 6-digit code to {email.trim() || "your email"}.</p>
+              <Field label="Email">
+                <input className="input" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" />
+              </Field>
+              <Field label="6-digit code">
                 <input
-                  className="input"
+                  className="input tracking-[0.3em]"
                   inputMode="numeric"
                   autoComplete="one-time-code"
+                  maxLength={6}
+                  pattern="[0-9]{6}"
                   value={code}
-                  onChange={(event) => setCode(event.target.value)}
+                  onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
                   required
                 />
               </Field>
-              <Button type="submit" variant="secondary" disabled={busy}>
-                Continue with code
+              <Button type="submit" disabled={busy || code.length !== 6}>{busy ? "Checking…" : "Sign in"}</Button>
+              <Button type="button" variant="secondary" disabled={busy || cooldown > 0} onClick={() => void sendCode()}>
+                {cooldown > 0 ? `Resend code in ${cooldown}s` : "Resend code"}
               </Button>
             </form>
-          ) : null}
+          ) : (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void sendCode();
+              }}
+              className="grid gap-3"
+            >
+              <Field label="Email">
+                <input className="input" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+              </Field>
+              <Button type="submit" disabled={busy}>{busy ? "Sending…" : "Send me a code"}</Button>
+            </form>
+          )}
+          <p className="text-xs text-muted">The code is valid for a few minutes. Invited accounts use this same screen.</p>
         </div>
       </section>
     </main>

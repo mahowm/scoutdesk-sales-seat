@@ -12,13 +12,16 @@ import {
 } from "@/lib/act-as";
 import { viewingAsLabel, viewingPlace } from "@/lib/admin/act-as-quick";
 import { exitActAs } from "@/components/admin/act-as-now";
-import { createSalesClient, SalesError, type SalesClient } from "@/lib/sales/rpc";
+import { createSalesClient, type SalesClient } from "@/lib/sales/rpc";
 import { londonDate } from "@/lib/format";
 import { dueTaskCount } from "@/lib/sales/task-due";
 import { PROFILE_BANNER, holdProfilePrompt, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
 import { notificationCounts } from "@/lib/sequences/api";
 import { unreadCount } from "@/lib/sequences/model";
 import { NotificationMenu } from "@/components/sequences/notification-menu";
+import { readAccessHint } from "@/lib/auth/access-status";
+import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
+import { SecurityBanner } from "@/components/auth/security-banner";
 import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
@@ -75,6 +78,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const [unfilled, setUnfilled] = useState<string[]>([]);
   const [todayCount, setTodayCount] = useState(0);
   const [sequenceUnread, setSequenceUnread] = useState(0);
+  const [offerAuthenticator, setOfferAuthenticator] = useState(false);
 
   const sales = useMemo(
     () => (supabase ? createSalesClient(supabase, actAsSession) : null),
@@ -127,8 +131,24 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
           if (!staffMayOpen(pathname, true)) router.replace("/admin");
           return;
         }
-        if (err instanceof SalesError && /aal2|mfa/i.test(message)) {
-          router.replace("/mfa");
+        if (isAalStepUpMessage(message)) {
+          if (!supabase) return;
+          const hinted = destinationFromAccess(await readAccessHint(supabase));
+          if (hinted && hinted !== "/") {
+            router.replace(hinted);
+            return;
+          }
+          if (hinted === "/") {
+            setError(message);
+            return;
+          }
+          const { data: factors } = await supabase.auth.mfa.listFactors();
+          const hasVerifiedFactor = (factors?.totp ?? []).length > 0;
+          if (clientAalFailureAction({ message, hasVerifiedFactor }) === "challenge") {
+            router.replace("/mfa");
+            return;
+          }
+          setError(AAL_WAIT_MESSAGE);
           return;
         }
         if (/sign-in required/i.test(message)) {
@@ -141,7 +161,21 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [cookieReady, sales, router, pathname, actAsSession]);
+  }, [cookieReady, sales, router, pathname, actAsSession, supabase]);
+
+  useEffect(() => {
+    if (!supabase || !profile || actAsSession) {
+      setOfferAuthenticator(false);
+      return;
+    }
+    let cancelled = false;
+    void supabase.auth.mfa.listFactors().then(({ data }) => {
+      if (!cancelled) setOfferAuthenticator((data?.totp ?? []).length === 0);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, profile, actAsSession]);
 
   useEffect(() => {
     if (!sales || staffWithoutClient || !profile) {
@@ -271,6 +305,9 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
       <div className="mx-auto max-w-lg px-6 py-20">
         <h1 className="font-serif text-3xl">The seat could not open</h1>
         <p className="mt-3 text-muted">{error}</p>
+        {error === AAL_WAIT_MESSAGE ? (
+          <p className="mt-4 text-sm"><a className="underline" href="/mfa?next=/admin">ScoutDesk staff: set up your authenticator</a></p>
+        ) : null}
         <Button className="mt-6" onClick={() => void signOut()}>
           Sign out
         </Button>
@@ -370,6 +407,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
           </div>
         </aside>
         <div className="min-w-0">
+          {offerAuthenticator ? <SecurityBanner onDismiss={() => setOfferAuthenticator(false)} /> : null}
           {profileBanner ? (
             <div className="sticky top-0 z-20 bg-warn-bg px-4 py-3 text-sm text-warn">
               <p className="font-semibold">Complete your profile</p>

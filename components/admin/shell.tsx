@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { clearOnboardingSkip, readActAsCookie, writeActAsCookie } from "@/lib/act-as";
 import { menuFor, normalizeCan } from "@/lib/admin/access";
 import { clientHomeDuringActAs } from "@/lib/sales/routing";
+import { isAalStepUpMessage, STAFF_AUTHENTICATOR_PATH } from "@/lib/auth/guard";
 import { adminWhoami, type AdminWhoami } from "@/lib/admin/api";
 import { adminSequenceCounts } from "@/lib/sequences/api";
 import { approvalBadge } from "@/lib/sequences/model";
@@ -48,8 +49,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           router.replace("/today");
           return;
         }
-        if (/authenticator|aal2|mfa/i.test(message)) {
-          router.replace("/mfa");
+        if (isAalStepUpMessage(message)) {
+          router.replace(STAFF_AUTHENTICATOR_PATH);
           return;
         }
         if (/sign in to continue/i.test(message)) {
