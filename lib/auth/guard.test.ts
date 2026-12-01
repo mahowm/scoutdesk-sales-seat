@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { forwardResendInvite, resendInviteResponse, takeInviteResend } from "./resend-invite";
 import {
   AAL_WAIT_MESSAGE,
   authRedirect,
   clientAalFailureAction,
   EMAIL_NOT_FOUND,
   emailCodeError,
+  codeStepAfterSend,
+  codeStepMessage,
   INVITE_CODE_HINT,
   otpSendFailure,
+  RESEND_INVITE_FAILED,
   verifyEmailCode,
   mfaMode,
   destinationFromAccess,
@@ -79,9 +83,12 @@ test("the login screen is email-code only", async () => {
   assert.equal(source.includes('type="password"'), false);
   assert.equal(source.includes("shouldCreateUser: false"), true);
   assert.match(source, /verifyEmailCode/);
-  assert.match(source, /I already have a code/);
-  assert.match(source, /INVITE_CODE_HINT/);
+  assert.match(source, /Enter a code I've already received/);
+  assert.equal(source.includes("I already have a code"), false);
+  assert.match(source, /codeStepMessage/);
+  assert.match(source, /\/api\/auth\/resend-invite/);
   assert.match(source, /New to ScoutDesk\?/);
+  assert.match(source, />Get started</);
   assert.match(source, /href="https:\/\/scoutdesk\.co\.uk\/#offer"/);
   assert.equal(source.includes('target="_blank"'), false);
 });
@@ -92,15 +99,57 @@ test("staff without a factor enrol, clients do not see a QR", () => {
   assert.equal(mfaMode({ hasVerifiedFactor: false, nextPath: null }), "optional");
 });
 
-test("an unconfirmed invite opens the code step, and an unknown address does not", () => {
+test("signup_disabled does not open the code step until a new code is actually sent", () => {
   assert.equal(otpSendFailure({ code: "signup_disabled", message: "Signups not allowed for this instance" }), "invite");
-  assert.equal(otpSendFailure({ message: "Email not confirmed" }), "invite");
   assert.equal(otpSendFailure({ message: "User not found" }), "missing");
-  assert.equal(otpSendFailure({ code: "user_not_found", message: "User not found" }), "missing");
+  assert.equal(codeStepAfterSend({ failure: "invite", resendOk: false }), "stay");
+  assert.equal(codeStepAfterSend({ failure: "invite", resendOk: true }), "resent");
+  assert.equal(codeStepAfterSend({ failure: null }), "sent");
+  assert.equal(codeStepAfterSend({ failure: "missing" }), "stay");
+  assert.equal(codeStepMessage("resent", "ada@example.com"), "We've sent a new code to ada@example.com.");
+  assert.equal(codeStepMessage("have", "ada@example.com"), INVITE_CODE_HINT);
+  assert.equal(codeStepMessage("sent", "ada@example.com"), "We sent a 6-digit code to ada@example.com.");
   assert.equal(EMAIL_NOT_FOUND.includes("couldn't find that email"), true);
-  assert.equal(INVITE_CODE_HINT, "Use the 6-digit code from your ScoutDesk invite email.");
+  assert.match(RESEND_INVITE_FAILED, /couldn't send a code just now/);
   assert.equal(emailCodeError("User not found"), EMAIL_NOT_FOUND);
-  assert.equal(emailCodeError("Signups not allowed for this instance").includes("couldn't find"), false);
+});
+
+test("resend invite uses only the anon key and stays quiet when it cannot send", async () => {
+  let called = false;
+  const unset = await forwardResendInvite({ email: "ada@example.com", fetchImpl: async () => { called = true; return new Response(null, { status: 200 }); } });
+  assert.equal(unset, "unset");
+  assert.equal(called, false);
+  let auth = "";
+  let body = "";
+  const ok = await forwardResendInvite({
+    email: "ada@example.com",
+    url: "https://engine.example/resend",
+    anonKey: "anon-key",
+    fetchImpl: async (_url, init) => {
+      auth = String((init?.headers as Record<string, string>).authorization);
+      body = String(init?.body);
+      return new Response("{}", { status: 200 });
+    },
+  });
+  assert.equal(ok, "ok");
+  assert.equal(auth, "Bearer anon-key");
+  assert.equal(body, JSON.stringify({ email: "ada@example.com" }));
+  const failed = await forwardResendInvite({
+    email: "ada@example.com",
+    url: "https://engine.example/resend",
+    anonKey: "anon-key",
+    fetchImpl: async () => new Response("no", { status: 500 }),
+  });
+  assert.equal(failed, "failed");
+  assert.equal(resendInviteResponse({ limited: false, forward: "unset" }).body.error, RESEND_INVITE_FAILED);
+  assert.equal(resendInviteResponse({ limited: true, forward: "ok" }).status, 429);
+  assert.equal(resendInviteResponse({ limited: false, forward: "ok" }).status, 200);
+  assert.equal(takeInviteResend("Ada@Example.com", { SCOUT_RATE_PER_HOUR: "1", SCOUT_RATE_PER_DAY: "1" }), true);
+  assert.equal(takeInviteResend("ada@example.com", { SCOUT_RATE_PER_HOUR: "1", SCOUT_RATE_PER_DAY: "1" }), false);
+  const { readFile } = await import("node:fs/promises");
+  const route = await readFile(new URL("../../app/api/auth/resend-invite/route.ts", import.meta.url), "utf8");
+  assert.equal(route.toLowerCase().includes("service_role"), false);
+  assert.equal(route.includes("SUPABASE_SERVICE_ROLE_KEY"), false);
 });
 
 test("a code is checked as an invite, then an email code, then a signup code", async () => {

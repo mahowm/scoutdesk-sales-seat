@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { pathUsingAccessStatus } from "@/lib/auth/access-status";
-import { EMAIL_NOT_FOUND, emailCodeError, INVITE_CODE_HINT, otpSendFailure, pathAfterEmailCode, resendCooldownSeconds, verifyEmailCode } from "@/lib/auth/guard";
+import { codeStepAfterSend, codeStepMessage, EMAIL_NOT_FOUND, emailCodeError, otpSendFailure, pathAfterEmailCode, RESEND_INVITE_FAILED, resendCooldownSeconds, verifyEmailCode, type CodeNote } from "@/lib/auth/guard";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button, Field, Notice } from "@/components/ui";
@@ -15,8 +15,8 @@ function LoginForm() {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(params.get("error"));
   const [busy, setBusy] = useState(false);
-  const [codeSent, setCodeSent] = useState(params.get("step") === "code" || Boolean(params.get("email")));
-  const [usingInvite, setUsingInvite] = useState(false);
+  const [codeSent, setCodeSent] = useState(params.get("step") === "code");
+  const [codeNote, setCodeNote] = useState<CodeNote>(params.get("step") === "code" ? "have" : "sent");
   const [sentAt, setSentAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -46,19 +46,33 @@ function LoginForm() {
       email: email.trim(),
       options: { shouldCreateUser: false },
     });
-    setBusy(false);
     if (signInError) {
       const failure = otpSendFailure(signInError);
       if (failure === "invite") {
-        setUsingInvite(true);
-        setCodeSent(true);
-        setError(null);
+        const response = await fetch("/api/auth/resend-invite", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email: email.trim() }),
+        });
+        const resent = response.ok;
+        const next = codeStepAfterSend({ failure, resendOk: resent });
+        setBusy(false);
+        if (next === "resent") {
+          setCodeNote("resent");
+          setCodeSent(true);
+          setSentAt(Date.now());
+          setError(null);
+          return;
+        }
+        setError(RESEND_INVITE_FAILED);
         return;
       }
+      setBusy(false);
       setError(failure === "missing" ? EMAIL_NOT_FOUND : emailCodeError(signInError.message));
       return;
     }
-    setUsingInvite(false);
+    setBusy(false);
+    setCodeNote("sent");
     setCodeSent(true);
     setSentAt(Date.now());
   }
@@ -102,9 +116,7 @@ function LoginForm() {
           {error ? <Notice tone="danger">{error}</Notice> : null}
           {codeSent ? (
             <form onSubmit={(event) => void verifyCode(event)} className="grid gap-3">
-              <p className="text-sm text-muted">
-                {usingInvite ? INVITE_CODE_HINT : `We sent a 6-digit code to ${email.trim() || "your email"}.`}
-              </p>
+              <p className="text-sm text-muted">{codeStepMessage(codeNote, email.trim() || "your email")}</p>
               <Field label="Email">
                 <input className="input" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" />
               </Field>
@@ -142,18 +154,18 @@ function LoginForm() {
                 variant="secondary"
                 disabled={busy}
                 onClick={() => {
-                  setUsingInvite(true);
+                  setCodeNote("have");
                   setCodeSent(true);
                   setError(null);
                 }}
               >
-                I already have a code
+                Enter a code I've already received
               </Button>
             </form>
           )}
           <p className="text-sm text-muted">
             New to ScoutDesk?{" "}
-            <a className="font-semibold text-copper underline underline-offset-2" href="https://scoutdesk.co.uk/#offer">Sign up</a>
+            <a className="font-semibold text-copper underline underline-offset-2" href="https://scoutdesk.co.uk/#offer">Get started</a>
           </p>
           <p className="text-xs text-muted">The code is valid for a few minutes. Invited accounts use this same screen.</p>
         </div>

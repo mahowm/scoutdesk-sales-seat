@@ -90,6 +90,22 @@ export function authRedirect(input: { path: string; aal: Assurance }): string | 
 
 export const INVITE_CODE_HINT = "Use the 6-digit code from your ScoutDesk invite email.";
 export const EMAIL_NOT_FOUND = "We couldn't find that email. Use the address you were invited with.";
+export const RESEND_INVITE_FAILED = "We couldn't send a code just now. Please try again in a minute, or reply to your ScoutDesk invite email and we'll sort it.";
+
+export type CodeNote = "sent" | "resent" | "have";
+
+/** Open the code step only after a code was actually sent, or when the person already has one. */
+export function codeStepAfterSend(input: { failure: OtpSendFailure | null; resendOk?: boolean }): "stay" | CodeNote {
+  if (input.failure === null) return "sent";
+  if (input.failure === "invite" && input.resendOk) return "resent";
+  return "stay";
+}
+
+export function codeStepMessage(note: CodeNote, email: string): string {
+  if (note === "have") return INVITE_CODE_HINT;
+  if (note === "resent") return `We've sent a new code to ${email}.`;
+  return `We sent a 6-digit code to ${email}.`;
+}
 
 export const VERIFY_CODE_TYPES = ["invite", "email", "signup"] as const;
 
