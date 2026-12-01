@@ -125,4 +125,37 @@
     border-radius: 1rem;
     box-shadow: 0 1px 0 rgba(36, 31, 26, 0.04);
   }
+
+  .scout-build-bar > div {
+    transition: width 500ms ease;
+  }
+
+  .scout-lane {
+    animation: scout-rise 420ms ease both;
+  }
+
+  .scout-card {
+    animation: scout-slide 420ms ease both;
+  }
+}
+
+@keyframes scout-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes scout-slide {
+  from { opacity: 0; transform: translateX(-8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scout-lane,
+  .scout-card {
+    animation: none;
+  }
+
+  .scout-build-bar > div {
+    transition: none;
+  }
 }

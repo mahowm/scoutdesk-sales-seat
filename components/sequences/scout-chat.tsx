@@ -2,8 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { ScoutBuild } from "@/components/sequences/scout-build";
 import { Button } from "@/components/ui";
-import { BUILDING_DRAFT } from "@/lib/scout/jobs";
 import { stripForClient } from "@/lib/scout/redact";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
@@ -61,6 +61,7 @@ export function ScoutChat({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [building, setBuilding] = useState(false);
   const [manualOffer, setManualOffer] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
   const started = useRef(false);
@@ -82,6 +83,7 @@ export function ScoutChat({
 
   async function ask(history: ChatMessage[]) {
     setBusy(true);
+    setBuilding(false);
     try {
       const { data } = await supabase.auth.getSession();
       const token = data.session?.access_token;
@@ -110,19 +112,22 @@ export function ScoutChat({
         await new Promise((resolve) => setTimeout(resolve, 1500));
         const jobResponse = await fetch(`/api/scout/jobs/${started.jobId}`, { headers: sessionHeader });
         if (jobResponse.status === 401 || jobResponse.status === 404) {
+          setBuilding(false);
           remember([...history, { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." }]);
           setManualOffer(true);
           return;
         }
         const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; error?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] };
         if (job.phase === "building" && job.status === "running") {
-          setMessages([...history, { role: "assistant", content: BUILDING_DRAFT }]);
+          setBuilding(true);
           continue;
         }
         if (job.reply && job.status === "running") {
+          setBuilding(false);
           setMessages([...history, { role: "assistant", content: stripForClient(job.reply) }]);
         }
         if (job.status === "done" || job.status === "error") {
+          setBuilding(false);
           if (job.error && !job.reply) {
             remember([...history, { role: "assistant", content: stripForClient(job.error) }]);
             if (job.manual) setManualOffer(true);
@@ -132,9 +137,11 @@ export function ScoutChat({
           return;
         }
       }
+      setBuilding(false);
       remember([...history, { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." }]);
       setManualOffer(true);
     } catch {
+      setBuilding(false);
       remember([...history, { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." }]);
       setManualOffer(true);
     } finally {
@@ -192,7 +199,8 @@ export function ScoutChat({
             {steps.map((step) => <li key={step}>{step}</li>)}
           </ul>
         ) : null}
-        {busy ? <p className="text-sm text-muted">Scout is thinking…</p> : null}
+        {building ? <ScoutBuild /> : null}
+        {busy && !building ? <p className="text-sm text-muted">Scout is thinking…</p> : null}
         {manualOffer ? (
           <Button type="button" variant="secondary" onClick={onManual}>Prefer to fill in a form?</Button>
         ) : null}

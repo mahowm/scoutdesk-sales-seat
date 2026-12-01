@@ -18,6 +18,26 @@ test("an email link is a PKCE code, a token hash, or an implicit hash", () => {
   assert.equal(AUTH_CALLBACK_PATH, "/auth/callback");
 });
 
+test("invite and magiclink token hashes are both checked with verifyOtp", async () => {
+  for (const type of ["invite", "magiclink", "email"] as const) {
+    const link = emailLinkFromUrl({ search: `?token_hash=hash&type=${type}` });
+    assert.equal(link.kind, "otp");
+    if (link.kind !== "otp") continue;
+    const seen: string[] = [];
+    const ok = await adoptEmailLink({
+      exchangeCodeForSession: async () => ({ error: { message: "no" } }),
+      verifyOtp: async (args) => {
+        seen.push(`${args.type}:${args.token_hash}`);
+        return { error: null };
+      },
+      setSession: async () => ({ error: { message: "no" } }),
+      getSession: async () => ({ data: { session: null } }),
+    }, link);
+    assert.equal(ok, true);
+    assert.deepEqual(seen, [`${type}:hash`]);
+  }
+});
+
 test("a failed link still counts when a session is already there", async () => {
   const calls: string[] = [];
   const pkce = await adoptEmailLink({
