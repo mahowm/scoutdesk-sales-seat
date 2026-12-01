@@ -6,7 +6,7 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore } from "@/lib/scout/idempotency";
-import { executeScoutJob, readScoutJob, startBackgroundJob } from "@/lib/scout/jobs";
+import { executeScoutJob, readScoutJob, scoutJobResponse, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
@@ -349,4 +349,94 @@ test("a background start counts only a 202 and does not follow a login redirect"
   assert.equal(redirected, false);
   const loginPage = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async () => new Response("ok", { status: 200 }));
   assert.equal(loginPage, false);
+});
+
+test("thinking blocks keep their signature and drop extra fields", () => {
+  const reader = new AnthropicMessageReader();
+  reader.push([
+    `data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+    ``,
+    `data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Check the fit"}}`,
+    ``,
+    `data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-"}}`,
+    ``,
+    `data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"abc"}}`,
+    ``,
+    `data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"hidden"}}`,
+    ``,
+    `data: {"type":"content_block_stop","index":0}`,
+    ``,
+    `data: {"type":"content_block_stop","index":1}`,
+    ``,
+  ].join("\n"));
+  reader.finish();
+  assert.deepEqual(reader.blocksOut[0], { type: "thinking", thinking: "Check the fit", signature: "sig-abc" });
+  assert.equal("text" in reader.blocksOut[0], false);
+  assert.deepEqual(reader.blocksOut[1], { type: "redacted_thinking", data: "hidden" });
+  assert.equal("text" in reader.blocksOut[1], false);
+});
+
+test("a saved sequence stays a success when the follow-up model call fails", async () => {
+  let round = 0;
+  const result = await runScoutTurn({
+    userId: "scout-tool-user",
+    env: { SCOUT_LLM_API_KEY: "test-key" },
+    body: { messages: [{ role: "user", content: "Yes, those rules are right." }], clientId: "c1" },
+    supabase: {
+      schema() {
+        return {
+          rpc: async (name: string) => {
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") return { data: { client: { website: null } }, error: null };
+            if (name === "scout_create_sequence") return { data: { ref: "SEQ-1", version_id: "v1" }, error: null };
+            if (name === "submit_sequence_for_approval") return { data: { applied: true }, error: null };
+            return { data: null, error: { message: "no" } };
+          },
+        };
+      },
+    } as never,
+    fetchImpl: async (_url, init) => {
+      round += 1;
+      if (round === 1) {
+        return new Response(JSON.stringify({
+          content: [
+            { type: "thinking", thinking: "Check", signature: "sig", text: "" },
+            {
+              type: "tool_use",
+              id: "toolu_1",
+              name: "submit_sequences",
+              input: { sequences: [{ name: "Roof owners", client_label: "Roof owners", steps: [{ client_label: "Hiring" }] }] },
+            },
+          ],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      const sent = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }> };
+      const assistant = sent.messages.find((item) => item.role === "assistant");
+      const thinking = assistant?.content.find((block) => block.type === "thinking");
+      assert.deepEqual(thinking, { type: "thinking", thinking: "Check", signature: "sig" });
+      assert.equal(thinking ? "text" in thinking : true, false);
+      return new Response(JSON.stringify({ error: { type: "invalid_request_error", message: "thinking.signature: Field required" } }), { status: 400 });
+    },
+  });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.handoff, true);
+  assert.equal(result.body.reply, "Roof owners is with our team for review.");
+  assert.equal((result.body.reply || "").includes("could not reply"), false);
+  assert.equal(result.body.manual, false);
+  assert.deepEqual(scoutJobResponse({
+    userId: "user-1",
+    status: "done",
+    phase: "done",
+    reply: result.body.reply || "",
+    handoff: true,
+  }), {
+    status: "done",
+    phase: "done",
+    reply: "Roof owners is with our team for review.",
+    handoff: true,
+  });
+  const { readFile } = await import("node:fs/promises");
+  const route = await readFile(new URL("../../app/api/scout/jobs/[id]/route.ts", import.meta.url), "utf8");
+  assert.match(route, /scoutJobResponse/);
+  assert.equal(route.includes("return json(200, job)"), false);
 });

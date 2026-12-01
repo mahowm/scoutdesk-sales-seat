@@ -2,7 +2,7 @@ import { getStore } from "@netlify/blobs";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { saveMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
 import { stripForClient } from "@/lib/scout/redact";
-import { finishScoutTurn, openScoutTurn, type ScoutTurnResult } from "@/lib/scout/turn";
+import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
 import { publicEnv } from "@/lib/supabase/env";
 
 export const BUILDING_DRAFT = "Building your draft sequence…";
@@ -26,6 +26,12 @@ export async function readScoutJob(store: ScoutStore, userId: string, jobId: str
   const job = await store.get(jobKey(userId, jobId)) as ScoutJob | null;
   if (!job || job.userId !== userId) return null;
   return { ...job, reply: stripForClient(job.reply || "") };
+}
+
+export function scoutJobResponse(job: ScoutJob): Omit<ScoutJob, "userId"> {
+  const { userId, ...rest } = job;
+  void userId;
+  return rest;
 }
 
 export async function executeScoutJob(input: {
@@ -94,14 +100,16 @@ export async function executeScoutJob(input: {
       void write({ status: "running", phase, reply: phase === "building" ? BUILDING_DRAFT : stripForClient(reply) });
     },
   });
-  const finalReply = stripForClient(result.body.reply || result.body.error || "");
+  const sequences = result.body.sequences ?? [];
+  const saved = sequences.length > 0;
+  const finalReply = stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || ""));
   await write({
-    status: result.status === 200 ? "done" : "error",
+    status: saved || result.status === 200 ? "done" : "error",
     phase: "done",
     reply: finalReply,
-    error: result.body.error,
-    manual: result.body.manual,
-    handoff: result.body.handoff,
+    error: saved ? undefined : result.body.error,
+    manual: saved ? false : result.body.manual,
+    handoff: saved ? true : result.body.handoff,
     sequences: result.body.sequences,
   });
 }

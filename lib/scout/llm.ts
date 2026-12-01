@@ -75,7 +75,24 @@ export function anthropicBody(input: {
   return body;
 }
 
-type Block = { type: string; id?: string; name?: string; text?: string; input?: unknown; thinking?: string; data?: string };
+type Block = {
+  type: string;
+  id?: string;
+  name?: string;
+  text?: string;
+  input?: unknown;
+  thinking?: string;
+  signature?: string;
+  data?: string;
+};
+
+function thinkingBlock(block: Block): Block {
+  return { type: "thinking", thinking: block.thinking || "", signature: block.signature || "" };
+}
+
+function redactedBlock(block: Block): Block {
+  return { type: "redacted_thinking", data: block.data || "" };
+}
 
 /** Reads an Anthropic message, JSON or SSE, and forwards only text deltas. */
 export class AnthropicMessageReader {
@@ -112,7 +129,21 @@ export class AnthropicMessageReader {
     if (event.type === "content_block_start") {
       const index = typeof event.index === "number" ? event.index : this.blocks.size;
       const block = event.content_block && typeof event.content_block === "object" ? event.content_block as Block : { type: "" };
-      this.blocks.set(index, { ...block, text: typeof block.text === "string" ? block.text : "", input: block.input });
+      if (block.type === "thinking") {
+        this.blocks.set(index, thinkingBlock(block));
+        return;
+      }
+      if (block.type === "redacted_thinking") {
+        this.blocks.set(index, redactedBlock(block));
+        return;
+      }
+      this.blocks.set(index, {
+        type: block.type || "text",
+        id: block.id,
+        name: block.name,
+        input: block.input,
+        text: typeof block.text === "string" ? block.text : "",
+      });
       return;
     }
     if (event.type === "content_block_delta") {
@@ -126,7 +157,11 @@ export class AnthropicMessageReader {
       } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
         block.text = `${block.text || ""}${delta.partial_json}`;
       } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+        if (block.type !== "thinking") block.type = "thinking";
         block.thinking = `${block.thinking || ""}${delta.thinking}`;
+      } else if (delta.type === "signature_delta" && typeof delta.signature === "string") {
+        if (block.type !== "thinking") block.type = "thinking";
+        block.signature = `${block.signature || ""}${delta.signature}`;
       }
       this.blocks.set(index, block);
       return;
@@ -163,7 +198,11 @@ export class AnthropicMessageReader {
       this.blocksOut.push({ type: "text", text: block.text || "" });
       return;
     }
-    if (block.type === "thinking" || block.type === "redacted_thinking") this.blocksOut.push(block);
+    if (block.type === "thinking") {
+      this.blocksOut.push(thinkingBlock(block));
+      return;
+    }
+    if (block.type === "redacted_thinking") this.blocksOut.push(redactedBlock(block));
   }
 
   private sealOpenTools() {
@@ -186,8 +225,10 @@ export async function readAnthropicMessage(response: Response, onText?: (delta: 
         if (block.name === SUBMIT_SEQUENCES_TOOL.name && block.id) {
           reader.tools.push({ id: block.id, name: block.name, input: block.input });
         }
-      } else if (block.type === "thinking" || block.type === "redacted_thinking") {
-        reader.blocksOut.push(block);
+      } else if (block.type === "thinking") {
+        reader.blocksOut.push(thinkingBlock(block));
+      } else if (block.type === "redacted_thinking") {
+        reader.blocksOut.push(redactedBlock(block));
       }
       void index;
     }
@@ -228,8 +269,16 @@ async function postAnthropic(input: {
       effort: input.effort,
     })),
   });
-  if (!response.ok) throw new Error("Scout could not reply just now.");
+  if (!response.ok) {
+    await logModelFailure(response);
+    throw new Error("Scout could not reply just now.");
+  }
   return response;
+}
+
+async function logModelFailure(response: Response) {
+  const detail = await response.text().catch(() => "");
+  console.error(`Scout model call failed ${response.status} ${detail.slice(0, 2000)}`);
 }
 
 export async function completeScout(input: {
@@ -275,6 +324,9 @@ export async function completeScout(input: {
       messages: [{ role: "system", content: input.system }, ...messages],
     }),
   });
-  if (!response.ok) throw new Error("Scout could not reply just now.");
+  if (!response.ok) {
+    await logModelFailure(response);
+    throw new Error("Scout could not reply just now.");
+  }
   return textFromOpenAI(await response.json());
 }

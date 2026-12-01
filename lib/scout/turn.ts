@@ -11,6 +11,14 @@ import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
 import { readPublicWebsite } from "@/lib/scout/website";
 
 const CONFIRMATION = "Your sequence is with our team for a final check.";
+
+/** Used when the sequence is saved but the follow-up model call does not return text. */
+export function savedReviewConfirmation(sequences: Array<{ label?: string; ref?: string }>): string {
+  const names = sequences.map((item) => item.label?.trim() || item.ref?.trim() || "").filter(Boolean);
+  if (names.length === 0) return "Your sequence is with our team for review.";
+  if (names.length === 1) return `${names[0]} is with our team for review.`;
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} are with our team for review.`;
+}
 const OPENING = "The client opened Talk to Scout from their Sequences page. Start at stage 1. One question.";
 
 export type ScoutTurnResult = {
@@ -233,6 +241,13 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         },
       });
   } catch {
+    const done = savedBox.current;
+    if (done && done.saved.length > 0) {
+      return {
+        status: 200,
+        body: { reply: savedReviewConfirmation(done.saved), handoff: true, manual: false, sequences: done.saved },
+      };
+    }
     return { status: 502, body: { error: "Scout could not reply just now. You can fill in the form instead.", manual: true } };
   }
 
