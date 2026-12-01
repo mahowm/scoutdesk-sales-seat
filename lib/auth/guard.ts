@@ -91,6 +91,8 @@ export function authRedirect(input: { path: string; aal: Assurance }): string | 
 export const INVITE_CODE_HINT = "Use the 6-digit code from your ScoutDesk invite email.";
 export const EMAIL_NOT_FOUND = "We couldn't find that email. Use the address you were invited with.";
 export const RESEND_INVITE_FAILED = "We couldn't send a code just now. Please try again in a minute, or reply to your ScoutDesk invite email and we'll sort it.";
+export const RESEND_INVITE_SENT = "If that address has a ScoutDesk invite, a new code is on its way. Check your email (and spam).";
+export const NEWEST_CODE = "Use the newest code we sent. The previous one stops working.";
 
 export type CodeNote = "sent" | "resent" | "have";
 
@@ -102,12 +104,10 @@ export function codeStepAfterSend(input: { failure: OtpSendFailure | null; resen
 }
 
 export function codeStepMessage(note: CodeNote, email: string): string {
-  if (note === "have") return INVITE_CODE_HINT;
-  if (note === "resent") return `We've sent a new code to ${email}.`;
-  return `We sent a 6-digit code to ${email}.`;
+  if (note === "have") return `${INVITE_CODE_HINT} ${NEWEST_CODE}`;
+  if (note === "resent") return `${RESEND_INVITE_SENT} ${NEWEST_CODE}`;
+  return `We sent a 6-digit code to ${email}. ${NEWEST_CODE}`;
 }
-
-export const VERIFY_CODE_TYPES = ["invite", "email", "signup"] as const;
 
 export type OtpSendFailure = "invite" | "missing" | "message";
 
@@ -124,18 +124,6 @@ export function otpSendFailure(error: { message?: string | null; code?: string |
   return "message";
 }
 
-export async function verifyEmailCode(
-  verify: (type: (typeof VERIFY_CODE_TYPES)[number]) => Promise<{ error: { message: string } | null }>,
-): Promise<{ error: { message: string } | null }> {
-  let last: { message: string } | null = null;
-  for (const type of VERIFY_CODE_TYPES) {
-    const result = await verify(type);
-    if (!result.error) return { error: null };
-    last = result.error;
-  }
-  return { error: last };
-}
-
 export function emailCodeError(message: string | null | undefined): string {
   const text = message?.trim() || "";
   const lower = text.toLowerCase();
@@ -147,7 +135,7 @@ export function emailCodeError(message: string | null | undefined): string {
   return text;
 }
 
-export const RESEND_COOLDOWN_SECONDS = 30;
+export const RESEND_COOLDOWN_SECONDS = 60;
 
 export function resendCooldownSeconds(sentAt: number, now: number): number {
   const left = RESEND_COOLDOWN_SECONDS - Math.floor((now - sentAt) / 1000);

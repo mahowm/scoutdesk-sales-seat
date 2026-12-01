@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { pathUsingAccessStatus } from "@/lib/auth/access-status";
-import { codeStepAfterSend, codeStepMessage, EMAIL_NOT_FOUND, emailCodeError, otpSendFailure, pathAfterEmailCode, RESEND_INVITE_FAILED, resendCooldownSeconds, verifyEmailCode, type CodeNote } from "@/lib/auth/guard";
+import { codeStepAfterSend, codeStepMessage, EMAIL_NOT_FOUND, emailCodeError, otpSendFailure, pathAfterEmailCode, RESEND_INVITE_FAILED, resendCooldownSeconds, type CodeNote } from "@/lib/auth/guard";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button, Field, Notice } from "@/components/ui";
@@ -85,7 +85,7 @@ function LoginForm() {
     setError(null);
     const emailAddress = email.trim();
     const token = code.trim();
-    const { error: verifyError } = await verifyEmailCode((type) => supabase.auth.verifyOtp({ email: emailAddress, token, type }));
+    const { error: verifyError } = await supabase.auth.verifyOtp({ email: emailAddress, token, type: "email" });
     if (verifyError) {
       setBusy(false);
       setError(emailCodeError(verifyError.message));
