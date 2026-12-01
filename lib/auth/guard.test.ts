@@ -11,6 +11,15 @@ import {
   resendCooldownSeconds,
 } from "./guard";
 
+test("API routes skip the auth redirect so the handler can return JSON", () => {
+  assert.equal(authRedirect({ path: "/api/scout", aal: null }), null);
+  assert.equal(authRedirect({ path: "/api/scout?x=1", aal: null }), null);
+  assert.equal(authRedirect({ path: "/api/other", aal: null }), null);
+  assert.equal(authRedirect({ path: "/api/scout", aal: "aal1" }), null);
+  assert.equal(authRedirect({ path: "/api/scout", aal: "aal2" }), null);
+  assert.equal(authRedirect({ path: "/today", aal: null }), "/login");
+});
+
 test("anonymous visitors can open login and the auth callback only", () => {
   assert.equal(authRedirect({ path: "/login", aal: null }), null);
   assert.equal(authRedirect({ path: "/auth/callback", aal: null }), null);

@@ -58,12 +58,17 @@ function isAdminPath(path: string): boolean {
   return path === "/admin" || path.startsWith("/admin/");
 }
 
+function isApiPath(path: string): boolean {
+  return path === "/api" || path.startsWith("/api/");
+}
+
 /**
  * Where the proxy should send this request.
  * Null means the request can continue.
  */
 export function authRedirect(input: { path: string; aal: Assurance }): string | null {
   const path = input.path.split("?")[0] || "/";
+  if (isApiPath(path)) return null;
   const isAuth = path.startsWith("/auth");
   const isLogin = path === "/login";
   const isMfa = path === "/mfa";

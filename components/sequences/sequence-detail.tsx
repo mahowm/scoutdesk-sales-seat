@@ -296,7 +296,6 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
         </Field>
         <details className="grid gap-2">
           <summary className="cursor-pointer text-sm font-semibold">Advanced</summary>
-          <p className="text-sm text-muted">Most clients leave this blank.</p>
         <Field label="Linked sequence" hint="Most clients leave this blank.">
           <div className="flex flex-wrap gap-2">
             <select
