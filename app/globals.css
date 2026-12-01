@@ -130,6 +130,53 @@
     transition: width 500ms ease;
   }
 
+  .scout-markdown {
+    overflow-wrap: anywhere;
+  }
+
+  .scout-markdown p,
+  .scout-markdown ul,
+  .scout-markdown ol {
+    margin: 0;
+  }
+
+  .scout-markdown p + p,
+  .scout-markdown p + ul,
+  .scout-markdown p + ol,
+  .scout-markdown ul + p,
+  .scout-markdown ol + p,
+  .scout-markdown ul + ul,
+  .scout-markdown ol + ol {
+    margin-top: 0.7rem;
+  }
+
+  .scout-markdown ul,
+  .scout-markdown ol {
+    padding-left: 1.25rem;
+  }
+
+  .scout-markdown ul {
+    list-style: disc outside;
+  }
+
+  .scout-markdown ol {
+    list-style: decimal outside;
+  }
+
+  .scout-markdown li + li {
+    margin-top: 0.4rem;
+  }
+
+  .scout-markdown a {
+    color: var(--color-copper);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .scout-markdown strong {
+    font-weight: 650;
+  }
+
   .scout-lane {
     animation: scout-rise 420ms ease both;
   }

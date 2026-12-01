@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ScoutBuild } from "@/components/sequences/scout-build";
+import { ScoutMarkdown } from "@/components/sequences/scout-markdown";
 import { Button, cx, Field } from "@/components/ui";
 import { callRequestFieldIssue } from "@/lib/scout/call-request";
 import { stripForClient } from "@/lib/scout/redact";
@@ -323,9 +324,11 @@ export function ScoutChat({
           const lastScout = item.role === "assistant" && !messages.slice(index + 1).some((later) => later.role === "assistant");
           return (
             <div key={`${item.role}-${index}`}>
-              <p className={item.role === "user" ? "ml-8 whitespace-pre-wrap rounded-xl bg-moss px-3 py-2 text-sm text-pine" : "mr-6 whitespace-pre-wrap text-sm"}>
-                {item.content}
-              </p>
+              {item.role === "user" ? (
+                <p className="ml-8 whitespace-pre-wrap rounded-xl bg-moss px-3 py-2 text-sm text-pine">{item.content}</p>
+              ) : (
+                <ScoutMarkdown text={item.content} />
+              )}
               {lastScout && item.suggestions && item.suggestions.length > 0 ? (
                 <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Suggested answers">
                   {item.suggestions.map((option) => (
