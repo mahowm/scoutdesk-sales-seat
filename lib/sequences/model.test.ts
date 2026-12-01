@@ -70,6 +70,10 @@ test("staff sequence permissions are separate gates", () => {
     pause: true,
   });
   assert.equal(staffMay(null).approve, false);
+  assert.equal(staffMay({ approve_sequences: false }, "admin").approve, true);
+  assert.equal(staffMay(null, "admin").approve, true);
+  assert.equal(staffMay({ approve_sequences: true }, "operator").approve, true);
+  assert.equal(staffMay({ approve_sequences: false }, "operator").approve, false);
 });
 
 test("cards show the ref, the pending update, and leads only when live", () => {

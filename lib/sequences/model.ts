@@ -153,9 +153,13 @@ export function clientMayWrite(input: { role?: string | null; canEdit?: boolean;
   return role === "admin" || role === "member";
 }
 
-export function staffMay(can: { approve_sequences?: boolean; edit_sequences?: boolean; pause_sequences?: boolean } | null | undefined) {
+export function staffMay(
+  can: { approve_sequences?: boolean; edit_sequences?: boolean; pause_sequences?: boolean } | null | undefined,
+  role?: string | null,
+) {
+  const admin = (role || "").toLowerCase() === "admin";
   return {
-    approve: can?.approve_sequences === true,
+    approve: admin || can?.approve_sequences === true,
     edit: can?.edit_sequences === true,
     pause: can?.pause_sequences === true,
   };

@@ -1,0 +1,123 @@
+{
+  "sequences": [
+    {
+      "name": "Roof owners",
+      "client_label": "Roof owners",
+      "audience_summary": "UK warehouses, factories, farms and commercial property that spend £20,000+ a year on electricity, use it mostly in daylight, own the building (or have 10+ years left on the lease) and have roughly 300 m² of usable roof.",
+      "change_summary": "First sequence, built with Scout during onboarding",
+      "linked_ref": null,
+      "link_back": false,
+      "settings": {
+        "qualification_rules": {
+          "grade": "test_10_first",
+          "min_company_age_years": null,
+          "entity_types": ["Ltd", "LLP"],
+          "min_electricity_spend_gbp_year": 20000,
+          "mostly_daytime_use": true,
+          "tenure": "owner, or lease with 10+ years left",
+          "min_usable_roof_m2": 300,
+          "triggers_required": { "step_keys": ["s_premises", "s_epc"], "min_fired": 2, "within_days": 90 },
+          "target_titles": ["Managing Director", "Finance Director", "Facilities Manager"],
+          "buying_committee_size": 3,
+          "max_leads_per_week": null,
+          "suppression": { "existing_accounts_upload": null, "do_not_contact": ["CPA Healthcare Training Ltd (own company)"] },
+          "dream_accounts_upload": null,
+          "agreed_by_client_at": null
+        },
+        "signal_chain": {
+          "client_label": "Moved into new premises + Low energy rating",
+          "window_days": 90,
+          "triggers": [
+            { "step_key": "s_premises", "role": "main",
+              "why_now": { "angle": "New premises are the easiest time to change how the building runs", "first_touch_within_days": 30, "expires_after_days": 120 } },
+            { "step_key": "s_epc", "role": "confirming" },
+            { "step_key": "s_planning", "role": "optional" },
+            { "step_key": "s_estimator", "role": "optional" }
+          ]
+        },
+        "exclusions": {
+          "sectors": ["households"],
+          "rules": ["electricity spend under £20,000 a year", "lease with under 10 years left", "usable roof under 300 m²"]
+        },
+        "tone": {
+          "voice": "plain, practical, no hype",
+          "formality": "friendly professional",
+          "banned_phrases": ["guaranteed savings"],
+          "must_say": ["it is an estimate, not a quote"],
+          "sign_off": "BDM first name"
+        },
+        "channels": ["email", "linkedin", "phone"],
+        "suggested_link": { "client_label": "Solar installers", "link_kind": "leads_sold_to" }
+      },
+      "internal_settings": {
+        "readiness": {
+          "note": "Planning note for Compass only; never gates what Scout offers.",
+          "ready_now": ["g_contacts", "g_linkedin"],
+          "needs_adapter": ["s_premises", "s_epc", "s_planning", "s_estimator", "g_roof"]
+        },
+        "source_notes": [
+          "Example assembled by Scout playbook v1.2 for review; triggers and rules are assumptions to confirm with Rodrigo.",
+          "s_estimator is a custom source (Qualintro's own estimator enquiries); it is not in core.source_directory.",
+          "Find contact details uses internal.providers (fullenrich, tpscheck; both ready), not directory sources.",
+          "g_linkedin uses linkedin_recent_posts: up to 3 recent public posts by contacts already found, as outreach context. No cookie or login tools; likes and activity are never stored.",
+          "Nulls are deliberate placeholders for facts not yet known."
+        ]
+      },
+      "steps": [
+        { "key": "s_premises", "lane": "buying_moments", "type": "signal", "client_label": "Moved into new premises",
+          "client_settings": { "building_types": ["warehouse", "factory", "farm", "commercial"] },
+          "internal": { "directory_codes": ["hm_land_registry_uk_companies_that_own_property", "voa_business_rates_list"],
+                        "dossier_receipt": "HM Land Registry title record" } },
+        { "key": "s_epc", "lane": "buying_moments", "type": "signal", "client_label": "Low energy rating",
+          "client_settings": { "epc_bands": ["E", "F", "G"] },
+          "internal": { "directory_codes": ["epc_register_incl_non_domestic", "scottish_epc_register"],
+                        "dossier_receipt": "EPC register certificate" } },
+        { "key": "s_planning", "lane": "buying_moments", "type": "signal", "client_label": "Planning approved",
+          "client_settings": { "development_types": ["new build", "extension"] },
+          "internal": { "directory_codes": ["planning_data_mhclg", "planit"],
+                        "dossier_receipt": "Council planning decision" } },
+        { "key": "s_estimator", "lane": "buying_moments", "type": "signal", "client_label": "Asked for an estimate",
+          "client_settings": { "form_name": null },
+          "internal": { "custom_sources": [ {
+                          "name": "Qualintro estimator enquiries",
+                          "url": null,
+                          "kind": "client_first_party",
+                          "access_method": "webhook or CSV export from the client's site",
+                          "cost": "free",
+                          "lawful_basis_note": "Enquiry submitted by the business itself; covered by Qualintro's privacy policy. Confirm with Rodrigo."
+                        } ],
+                        "dossier_receipt": "Your own enquiry record" } },
+        { "key": "g_company", "lane": "get_to_know_them", "type": "company_check", "client_label": "Check the company",
+          "client_settings": { "entity_types": ["Ltd", "LLP"] },
+          "internal": { "directory_code": "companies_house_public_data_api" } },
+        { "key": "g_roof", "lane": "get_to_know_them", "type": "research", "client_label": "Check the roof",
+          "client_settings": { "min_usable_roof_m2": 300 },
+          "internal": { "directory_code": "google_solar_api" } },
+        { "key": "g_contacts", "lane": "get_to_know_them", "type": "find_contacts", "client_label": "Find contact details",
+          "client_settings": { "per_company": 3, "titles": ["Managing Director", "Finance Director", "Facilities Manager"] },
+          "internal": { "providers": ["fullenrich", "tpscheck"] } },
+        { "key": "g_linkedin", "lane": "get_to_know_them", "type": "research", "client_label": "LinkedIn activity",
+          "client_settings": { "topics": ["energy costs", "net zero targets"], "max_posts": 3 },
+          "internal": { "directory_code": "linkedin_recent_posts",
+                        "dossier_receipt": "Link to the public LinkedIn post" } },
+        { "key": "f_fit", "lane": "good_fit", "type": "qualify", "client_label": "Check the fit",
+          "client_settings": { "min_electricity_spend_gbp_year": 20000, "min_usable_roof_m2": 300, "tenure": "owner, or lease with 10+ years left" } },
+        { "key": "f_assign", "lane": "good_fit", "type": "assign_bdm", "client_label": "Assign to a BDM",
+          "client_settings": { "rule": "named BDM" },
+          "internal": { "directory_code": "postcodes_io" } },
+        { "key": "r_email", "lane": "reach_out", "type": "email_draft", "client_label": "Draft email",
+          "client_settings": { "angle": "New premises are the easiest time to change how the building runs", "length": "short" } },
+        { "key": "r_linkedin", "lane": "reach_out", "type": "linkedin_draft", "client_label": "Draft LinkedIn message",
+          "client_settings": { "kind": "connection note", "max_chars": 300 } },
+        { "key": "r_wait", "lane": "reach_out", "type": "wait", "client_label": "Wait 3 working days",
+          "client_settings": { "working_days": 3 } },
+        { "key": "r_branch", "lane": "reach_out", "type": "branch", "client_label": "Depending on the reply",
+          "client_settings": { "on": ["replied", "connection_accepted", "no_reply"] } },
+        { "key": "r_call", "lane": "reach_out", "type": "call_brief", "client_label": "Call notes",
+          "client_settings": { "who": "Finance Director or Facilities Manager" } },
+        { "key": "r_stop", "lane": "reach_out", "type": "stop", "client_label": "Finish",
+          "client_settings": { "when": ["meeting booked", "not interested", "120 days after the trigger"] } }
+      ]
+    }
+  ]
+}

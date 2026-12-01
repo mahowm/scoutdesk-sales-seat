@@ -294,7 +294,10 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
         <Field label="Who it is for">
           <textarea className="textarea" value={audience} disabled={!writable || busy} onChange={(event) => setAudience(event.target.value)} onBlur={() => { if (audience !== card.audience_summary) void saveIdentity({ audience }); }} />
         </Field>
-        <Field label="Linked sequence">
+        <details className="grid gap-2">
+          <summary className="cursor-pointer text-sm font-semibold">Advanced</summary>
+          <p className="text-sm text-muted">Most clients leave this blank.</p>
+        <Field label="Linked sequence" hint="Most clients leave this blank.">
           <div className="flex flex-wrap gap-2">
             <select
               className="select"
@@ -342,6 +345,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
           {versionStatus === "awaiting_approval" ? <p className="text-sm text-muted">{LINK_WITHDRAW_FIRST}</p> : null}
           {pendingLinkLine(card.pending_link) ? <p className="text-sm">{pendingLinkLine(card.pending_link)}</p> : null}
         </Field>
+        </details>
         {suggestion ? (
           <div className="flex flex-wrap items-center gap-3 rounded-xl bg-moss px-3 py-2 text-sm text-pine">
             <span>Suggested partner sequence: {suggestion.client_label}</span>
