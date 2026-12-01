@@ -4,6 +4,14 @@ export const SCOUT_INTRO =
 export const SOMETHING_ELSE = "Something else…";
 export const TELL_ME_MORE = "Tell me more";
 
+/** A short yes that means save the sequence, not a new question. */
+export function isBuildIntent(text: string): boolean {
+  const trimmed = text.trim().toLowerCase().replace(/[.!]+$/g, "");
+  if (!trimmed || trimmed.length > 160) return false;
+  return /\b(build it|build the sequence|save it|save the sequence|submit it|go ahead and build|please build)\b/.test(trimmed)
+    || /^(yes[, ]+)?(please[, ]+)?(go ahead|build it|save it|do it)$/.test(trimmed);
+}
+
 /** Pull a suggestions block out of Scout's reply. The screen adds the two fixed chips. */
 export function splitSuggestions(text: string): { reply: string; suggestions: string[] } {
   const match = text.match(/```suggestions\s*([\s\S]*?)```/i);

@@ -112,10 +112,10 @@ export function ScoutChat({
     if (userId && clientId) localStorage.setItem(storageKey(userId, clientId), JSON.stringify(next));
   }
 
-  function applyReply(history: ChatMessage[], body: { reply?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] }) {
+  function applyReply(history: ChatMessage[], body: { reply?: string; suggestions?: string[]; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] }) {
     const split = splitSuggestions(stripForClient(body.reply || ""));
     const prior = history.map((item) => ({ ...item, suggestions: undefined }));
-    remember([...prior, { role: "assistant", content: split.reply, suggestions: split.suggestions }]);
+    remember([...prior, { role: "assistant", content: split.reply, suggestions: body.suggestions?.length ? body.suggestions : split.suggestions }]);
     if (body.manual) setManualOffer(true);
     const labels = (body.sequences ?? []).flatMap((item) => item.steps.filter((step) => step.trim()));
     if (labels.length) setSteps(labels);
@@ -158,7 +158,7 @@ export function ScoutChat({
           setManualOffer(true);
           return;
         }
-        const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; error?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] };
+        const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] };
         if (job.phase === "building" && job.status === "running") {
           setBuilding(true);
           continue;
@@ -175,7 +175,7 @@ export function ScoutChat({
             if (job.manual) setManualOffer(true);
             return;
           }
-          applyReply(history, { reply: job.reply, manual: job.manual, handoff: job.handoff, sequences: job.sequences });
+          applyReply(history, { reply: job.reply, suggestions: job.suggestions, manual: job.manual, handoff: job.handoff, sequences: job.sequences });
           return;
         }
       }

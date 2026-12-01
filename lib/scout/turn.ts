@@ -6,11 +6,12 @@ import { completeScout, readScoutLlm, type FetchImpl } from "@/lib/scout/llm";
 import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMessage } from "@/lib/scout/limiter";
 import { buildSystemPrompt } from "@/lib/scout/prompt";
 import { stripForClient, stripHidden } from "@/lib/scout/redact";
-import { handoffHash, type SaveMemory, type SavedSequence } from "@/lib/scout/idempotency";
+import { handoffHash, type SaveMemory, type SavedSequence, type WebsiteMemory } from "@/lib/scout/idempotency";
 import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
+import { isBuildIntent, splitSuggestions } from "@/lib/scout/suggestions";
 import { callRequestEnabled } from "@/lib/scout/call-request";
 import { normaliseWebsite, profileWebsiteEnabled } from "@/lib/sales/profile-website";
-import { mentionedWebsite, readClientWebsite } from "@/lib/scout/website";
+import { chooseWebsiteBrief, mentionedWebsite, readClientWebsite } from "@/lib/scout/website";
 
 const CONFIRMATION = "Your sequence is with our team for a final check.";
 
@@ -41,10 +42,16 @@ export type ScoutTurnResult = {
     error?: string;
     manual?: boolean;
     reply?: string;
+    suggestions?: string[];
     handoff?: boolean;
     sequences?: Array<{ ref: string; label: string; steps: string[] }>;
   };
 };
+
+function withSuggestions(reply: string, extra?: Omit<ScoutTurnResult["body"], "reply" | "suggestions">): ScoutTurnResult["body"] {
+  const split = splitSuggestions(reply);
+  return { ...extra, reply: split.reply, suggestions: split.suggestions };
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -128,6 +135,7 @@ type ScoutReady = {
   saveMemory?: SaveMemory;
   callRequest: boolean;
   env?: Record<string, string | undefined>;
+  websiteMemory?: WebsiteMemory;
 };
 
 export async function openScoutTurn(input: {
@@ -137,6 +145,7 @@ export async function openScoutTurn(input: {
   env?: Record<string, string | undefined>;
   fetchImpl?: FetchImpl;
   saveMemory?: SaveMemory;
+  websiteMemory?: WebsiteMemory;
   skipRateLimit?: boolean;
 }): Promise<ScoutTurnResult | ScoutReady> {
   const limits = scoutLimits(input.env);
@@ -178,6 +187,7 @@ export async function openScoutTurn(input: {
     saveMemory: input.saveMemory,
     callRequest: callRequestEnabled(input.env),
     env: input.env,
+    websiteMemory: input.websiteMemory,
   };
 }
 
@@ -188,18 +198,25 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     p_act_as_session: actAs,
   });
   const context = contextCall.error ? null : contextCall.data;
-  const site = websiteFrom(context, ready.latestUser);
-  let preRead = "";
-  const firstTurn = !messages.some((item) => item.role === "assistant");
-  if (site && (firstTurn || /https?:\/\//i.test(ready.latestUser))) {
+  const stored = ready.sessionId && ready.websiteMemory
+    ? await ready.websiteMemory.recall(ready.userId, ready.sessionId)
+    : null;
+  const given = mentionedWebsite(ready.latestUser);
+  const recorded = websiteFrom(context, "");
+  const site = given || recorded || stored?.url || "";
+  let fetched = "";
+  const sameStored = Boolean(stored && site && stored.url.replace(/\/$/, "") === site.replace(/\/$/, "") && !given);
+  if (site && !sameStored) {
     try {
-      preRead = await readClientWebsite(site);
+      fetched = await readClientWebsite(site);
     } catch {
-      preRead = "";
+      fetched = "";
+    }
+    if (fetched && ready.sessionId && ready.websiteMemory) {
+      await ready.websiteMemory.remember(ready.userId, ready.sessionId, { url: site, brief: fetched });
     }
   }
-  if (!preRead) preRead = "No website on file. Your first question must ask for their website address, and only that.";
-  const given = mentionedWebsite(ready.latestUser);
+  const preRead = chooseWebsiteBrief({ stored, site, given: Boolean(given), fetched });
   if (given && profileWebsiteEnabled(ready.env)) {
     try {
       const mine = await supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
@@ -221,6 +238,20 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const memory = JSON.stringify(stripHidden(context) ?? {}).slice(0, 8000);
   const system = buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest });
   const modelMessages = messages.length > 0 ? messages : [{ role: "user" as const, content: OPENING }];
+
+  if (ready.sessionId && ready.saveMemory && isBuildIntent(ready.latestUser)) {
+    const prior = await ready.saveMemory.recallSession(ready.userId, ready.sessionId);
+    if (prior && prior.length > 0) {
+      return {
+        status: 200,
+        body: withSuggestions(alreadyWithTeam(prior), {
+          handoff: true,
+          manual: false,
+          sequences: prior.map((item) => ({ ref: item.ref, label: item.label, steps: item.steps })),
+        }),
+      };
+    }
+  }
 
   const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; duplicate: boolean } | null } = { current: null };
   let toolFailed = false;
@@ -286,10 +317,11 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       return {
         status: 200,
         body: {
-          reply: done.duplicate ? alreadyWithTeam(done.saved) : savedReviewConfirmation(done.saved),
-          handoff: true,
-          manual: false,
-          sequences: done.saved,
+          ...withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : savedReviewConfirmation(done.saved), {
+            handoff: true,
+            manual: false,
+            sequences: done.saved,
+          }),
         },
       };
     }
@@ -301,32 +333,37 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     const saved = done !== null && done.saved.length > 0;
     let reply = withoutUnsavedClaims(stripForClient(completion), saved).trim();
     if (done && done.saved.length > 0) {
-      const reply = done.duplicate ? alreadyWithTeam(done.saved) : savedReviewConfirmation(done.saved);
-      return { status: 200, body: { reply, handoff: true, manual: false, sequences: done.saved } };
+      return {
+        status: 200,
+        body: withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : savedReviewConfirmation(done.saved), {
+          handoff: true,
+          manual: false,
+          sequences: done.saved,
+        }),
+      };
     }
     if (toolFailed) {
       reply = `${reply}\n\nScout could not save that sequence. You can fill in the form instead.`.trim();
-      return { status: 200, body: { reply, handoff: false, manual: true } };
+      return { status: 200, body: withSuggestions(reply, { handoff: false, manual: true }) };
     }
-    return { status: 200, body: { reply: reply || "Who is your ideal client?", handoff: false, manual: false } };
+    return { status: 200, body: withSuggestions(reply || "Who is your ideal client?", { handoff: false, manual: false }) };
   }
 
   const extracted = extractHandoff(completion);
   if (extracted.sequences.length === 0) {
-    return { status: 200, body: { reply: stripForClient(extracted.visible) || "Who is your ideal client?", handoff: false, manual: false } };
+    return { status: 200, body: withSuggestions(stripForClient(extracted.visible) || "Who is your ideal client?", { handoff: false, manual: false }) };
   }
   try {
     const saved = await saveHandoff(supabase, clientId, actAs, extracted.sequences);
     const reply = [stripForClient(extracted.visible), saved.submitted ? CONFIRMATION : "The draft is saved. Open it and press Submit when you are ready."].filter(Boolean).join("\n\n");
-    return { status: 200, body: { reply, handoff: saved.submitted, manual: false, sequences: saved.saved } };
+    return { status: 200, body: withSuggestions(reply, { handoff: saved.submitted, manual: false, sequences: saved.saved }) };
   } catch {
     return {
       status: 200,
-      body: {
-        reply: `${withoutUnsavedClaims(stripForClient(extracted.visible), false)}\n\nScout could not save that sequence. You can fill in the form instead.`.trim(),
+      body: withSuggestions(`${withoutUnsavedClaims(stripForClient(extracted.visible), false)}\n\nScout could not save that sequence. You can fill in the form instead.`.trim(), {
         handoff: false,
         manual: true,
-      },
+      }),
     };
   }
 }

@@ -1,7 +1,8 @@
 import { getStore } from "@netlify/blobs";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { saveMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
+import { saveMemoryFrom, websiteMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
 import { stripForClient } from "@/lib/scout/redact";
+import { splitSuggestions } from "@/lib/scout/suggestions";
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
 import { publicEnv } from "@/lib/supabase/env";
 
@@ -19,6 +20,7 @@ export type ScoutJob = {
   manual?: boolean;
   handoff?: boolean;
   sequences?: Array<{ ref: string; label: string; steps: string[] }>;
+  suggestions?: string[];
 };
 
 export function jobKey(userId: string, jobId: string): string {
@@ -104,6 +106,7 @@ export async function executeScoutJob(input: {
     env,
     fetchImpl: input.fetchImpl,
     saveMemory: saveMemoryFrom(input.store),
+    websiteMemory: websiteMemoryFrom(input.store),
     skipRateLimit: true,
   });
   if ("status" in opened) {
@@ -146,11 +149,12 @@ export async function executeScoutJob(input: {
   }
   const sequences = result.body.sequences ?? [];
   const saved = sequences.length > 0;
-  const finalReply = stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || ""));
+  const split = splitSuggestions(stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || "")));
   await writer.terminal({
     status: saved || result.status === 200 ? "done" : "error",
     phase: "done",
-    reply: finalReply,
+    reply: split.reply,
+    suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
     error: saved ? undefined : result.body.error,
     manual: saved ? false : result.body.manual,
     handoff: saved ? true : result.body.handoff,

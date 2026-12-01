@@ -4,6 +4,7 @@ export type SavedSequence = { ref: string; label: string; steps: string[]; submi
 
 export type SaveMemory = {
   recall(userId: string, sessionId: string, handoffHash: string): Promise<SavedSequence[] | null>;
+  recallSession(userId: string, sessionId: string): Promise<SavedSequence[] | null>;
   remember(userId: string, sessionId: string, handoffHash: string, saved: SavedSequence[]): Promise<void>;
 };
 
@@ -17,6 +18,32 @@ export function sessionSaveKey(userId: string, sessionId: string): string {
 
 export function handoffSaveKey(userId: string, hash: string): string {
   return `idem/${userId}/handoff/${hash}`;
+}
+
+export type WebsiteNote = { url: string; brief: string };
+
+export function sessionWebsiteKey(userId: string, sessionId: string): string {
+  return `site/${userId}/session/${sessionId}`;
+}
+
+export type WebsiteMemory = {
+  recall(userId: string, sessionId: string): Promise<WebsiteNote | null>;
+  remember(userId: string, sessionId: string, note: WebsiteNote): Promise<void>;
+};
+
+export function websiteMemoryFrom(store: ScoutStore): WebsiteMemory {
+  return {
+    async recall(userId, sessionId) {
+      if (!sessionId) return null;
+      const found = await store.get(sessionWebsiteKey(userId, sessionId)) as WebsiteNote | null;
+      if (!found || typeof found.url !== "string" || typeof found.brief !== "string" || !found.brief.trim()) return null;
+      return { url: found.url, brief: found.brief };
+    },
+    async remember(userId, sessionId, note) {
+      if (!sessionId || !note.brief.trim()) return;
+      await store.set(sessionWebsiteKey(userId, sessionId), { url: note.url, brief: note.brief });
+    },
+  };
 }
 
 export type ScoutStore = {
@@ -41,6 +68,11 @@ export function saveMemoryFrom(store: ScoutStore): SaveMemory {
     async recall(userId, sessionId, hash) {
       const bySession = sessionId ? await store.get(sessionSaveKey(userId, sessionId)) : null;
       const found = (bySession ?? await store.get(handoffSaveKey(userId, hash))) as { saved?: SavedSequence[] } | null;
+      return found?.saved?.length ? found.saved : null;
+    },
+    async recallSession(userId, sessionId) {
+      if (!sessionId) return null;
+      const found = await store.get(sessionSaveKey(userId, sessionId)) as { saved?: SavedSequence[] } | null;
       return found?.saved?.length ? found.saved : null;
     },
     async remember(userId, sessionId, hash, saved) {

@@ -2,8 +2,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { callRequestEnabled, callRequestGuidance, requestCallArgs, requestCallOutcome } from "./call-request";
 import { buildSystemPrompt } from "./prompt";
-import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, TELL_ME_MORE } from "./suggestions";
-import { keyPageUrls, mentionedWebsite, websiteSummary } from "./website";
+import { isBuildIntent, SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, TELL_ME_MORE } from "./suggestions";
+import { chooseWebsiteBrief, keyPageUrls, mentionedWebsite, websiteSummary } from "./website";
+import { memoryStore, websiteMemoryFrom } from "./idempotency";
+
+test("a website brief stays for the session and a repeat build does not need the model", async () => {
+  const stored = { url: "https://yoursite.co.uk", brief: "Website yoursite.co.uk\n/: We fit roofs." };
+  const again = chooseWebsiteBrief({ stored, site: stored.url, given: false, fetched: "" });
+  assert.equal(again, stored.brief);
+  assert.equal(again.toLowerCase().includes("no website"), false);
+  const store = memoryStore();
+  const memory = websiteMemoryFrom(store);
+  await memory.remember("user-1", "session-1", stored);
+  assert.equal((await memory.recall("user-1", "session-1"))?.brief, stored.brief);
+  assert.equal(isBuildIntent("build it"), true);
+  assert.equal(isBuildIntent("Who is your ideal client?"), false);
+});
 
 test("the opening card is the Compass intro", () => {
   assert.match(SCOUT_INTRO, /Hi, I'm Scout/);
@@ -43,6 +57,8 @@ test("Scout is told to use the site, the call button, and choices", () => {
   assert.match(withCall, /Request a call/);
   assert.match(prompt, /```suggestions/);
   assert.match(prompt, /cannot send email/i);
+  assert.match(prompt, /Saying "build it" saves the sequence/);
+  assert.equal(prompt.includes("press Submit"), false);
   assert.match(prompt, /No website on file|Website yoursite/);
 });
 

@@ -295,7 +295,7 @@ export async function completeScout(input: {
   const fetchImpl = input.fetchImpl ?? fetch;
   const messages = input.messages.length > 0 ? input.messages : [{ role: "user" as const, content: "The client opened Talk to Scout." }];
   if (input.provider === "anthropic") {
-    const first = await readAnthropicMessage(await postAnthropic({ ...input, messages, fetchImpl }), input.onText);
+    const first = await readAnthropicMessage(await postAnthropic({ ...input, messages, fetchImpl }));
     if (first.tools.length === 0 || !input.onTool) return first.text;
     const results = [];
     let saved = false;
@@ -313,7 +313,7 @@ export async function completeScout(input: {
       ...input,
       fetchImpl,
       messages: [...messages, { role: "assistant", content: first.blocks }, { role: "user", content: results }],
-    }), input.onText);
+    }));
     return follow.text || first.text;
   }
   const response = await fetchImpl("https://api.openai.com/v1/chat/completions", {

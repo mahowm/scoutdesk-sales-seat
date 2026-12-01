@@ -137,6 +137,23 @@ async function fetchPublicPage(rawUrl: string, lookupFn: LookupFn, signal: Abort
   return { url: rawUrl, html: "", text: "" };
 }
 
+/** Keep a brief from this session. Never fall back to "no website" once a site is known. */
+export function chooseWebsiteBrief(input: {
+  stored: { url: string; brief: string } | null;
+  site: string;
+  given: boolean;
+  fetched: string;
+}): string {
+  const sameStored = Boolean(input.stored && input.site && input.stored.url.replace(/\/$/, "") === input.site.replace(/\/$/, "") && !input.given);
+  if (sameStored && input.stored) return input.stored.brief;
+  if (input.fetched) return input.fetched;
+  if (input.stored?.brief) return input.stored.brief;
+  if (input.site || input.stored) {
+    return `Website ${input.site || input.stored?.url} is already in this session. Do not ask for it again and do not say you have no notes from it.`;
+  }
+  return "No website on file. Your first question must ask for their website address, and only that.";
+}
+
 /** Homepage plus up to two key pages, as a short brief for Scout. */
 export async function readClientWebsite(rawUrl: string, lookupFn: LookupFn = publicLookup): Promise<string> {
   const signal = AbortSignal.timeout(12_000);

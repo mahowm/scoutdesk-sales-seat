@@ -5,7 +5,7 @@ import { clientStepLabels, extractHandoff, handoffPayloads } from "@/lib/scout/h
 import { scoutHttpError } from "@/lib/scout/http";
 import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
-import { memoryStore } from "@/lib/scout/idempotency";
+import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
 import { createJobWriter, executeScoutJob, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { runScoutTurn } from "@/lib/scout/turn";
@@ -481,4 +481,43 @@ test("a saved sequence does not call the model again", async () => {
   const saved = await store.get("job/u/1") as { status?: string; reply?: string };
   assert.equal(saved.status, "done");
   assert.match(saved.reply || "", /saved and with our team for review/);
+});
+
+test("build it again returns the saved sequence without calling the model", async () => {
+  const store = memoryStore();
+  await saveMemoryFrom(store).remember("user-1", "session-1", "hash", [{
+    ref: "SEQ-1",
+    label: "Roof owners",
+    steps: ["Hiring"],
+    submitted: true,
+  }]);
+  let called = false;
+  await executeScoutJob({
+    jobId: "job-9",
+    accessToken: "token",
+    body: { messages: [{ role: "user", content: "build it" }], clientId: "c1", sessionId: "session-1" },
+    store,
+    env: { SCOUT_LLM_API_KEY: "test-key", NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon" },
+    fetchImpl: async () => {
+      called = true;
+      return new Response("no", { status: 500 });
+    },
+    supabase: {
+      auth: { getUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) },
+      schema() {
+        return {
+          rpc: async (name: string) => {
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") return { data: { client: {} }, error: null };
+            return { data: null, error: { message: "no" } };
+          },
+        };
+      },
+    } as never,
+  });
+  const job = await readScoutJob(store, "user-1", "job-9");
+  assert.equal(called, false);
+  assert.equal(job?.status, "done");
+  assert.equal(job?.reply, "Roof owners is already with our team for review.");
+  assert.equal((job?.reply || "").includes("suggestions"), false);
 });
