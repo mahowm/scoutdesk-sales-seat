@@ -129,7 +129,8 @@ test("act-as never renders the admin layout", () => {
     "/today",
   );
   assert.equal(seatHeaderLine("member", "Dawsongroup Vans"), "Member · Dawsongroup Vans");
-  assert.equal(seatHeaderLine("member", "Dawsongroup Vans").includes("ADMIN"), false);
+  assert.equal(seatHeaderLine("admin", "Opshand"), "Account owner · Opshand");
+  assert.equal(seatHeaderLine("admin", "Opshand").includes("ADMIN"), false);
   assert.equal(CLIENT_NAV.some((item) => item.href.startsWith("/admin")), false);
 });
 

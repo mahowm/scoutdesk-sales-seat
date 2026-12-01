@@ -59,6 +59,10 @@ export function NotificationMenu({
     }
     onRead();
     setOpen(false);
+    if (item.kind === "call_request" && item.clientId) {
+      void openClient(item.clientId);
+      return;
+    }
     if (item.ref) router.push(`/sequences/${item.ref}`);
   }
 
@@ -147,6 +151,9 @@ export function NotificationMenu({
                   {item.body ? <span className="block whitespace-normal break-words text-muted">{item.body}</span> : null}
                   {item.at ? <span className="block text-xs text-muted">{formatWhen(item.at)}</span> : null}
                 </button>
+                {item.kind === "call_request" && item.clientId ? (
+                  <Button type="button" disabled={busy} onClick={() => void openClient(item.clientId || "")}>Open client</Button>
+                ) : null}
                 {clientId ? (
                   <span className="flex flex-wrap gap-2">
                     <Button type="button" disabled={busy} onClick={() => void openClient(clientId)}>Open client</Button>

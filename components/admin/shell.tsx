@@ -32,6 +32,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const [acting, setActing] = useState(false);
   const [sequenceBadge, setSequenceBadge] = useState(0);
   const [unread, setUnread] = useState(0);
+  const [callRequestsOn, setCallRequestsOn] = useState(false);
 
   useEffect(() => {
     if (!supabase) {
@@ -104,6 +105,19 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     };
   }, [supabase, whoami, pathname]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/scout/call-request")
+      .then((response) => response.json())
+      .then((body: { enabled?: boolean }) => {
+        if (!cancelled && body?.enabled === true) setCallRequestsOn(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   async function signOut() {
     clearOnboardingSkip();
     writeActAsCookie(null);
@@ -119,10 +133,13 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       </main>
     );
   }
-  if (!checked || acting) return <LoadingScreen label={acting ? "Opening the seat…" : "Opening the admin console…"} />;
+  if (!checked || acting) return <LoadingScreen label={acting ? "Signing you in…" : "Opening the admin console…"} />;
   if (!whoami) return <LoadingScreen label="Opening the admin console…" />;
 
-  const items = menuFor(whoami.can, whoami.role);
+  const items = [
+    ...menuFor(whoami.can, whoami.role),
+    ...(callRequestsOn ? [{ href: "/admin/call-requests", label: "Call requests" }] : []),
+  ];
   const nav = (
     <nav id="admin-nav" aria-label="Admin" className={cx("px-2 pb-4", menuOpen ? "block" : "hidden md:block")}>
       <ul className="grid gap-1">

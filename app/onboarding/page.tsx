@@ -16,6 +16,20 @@ export default function OnboardingPage() {
   const [profile, setProfile] = useState<MyProfile | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [websiteOn, setWebsiteOn] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/profile/website")
+      .then((response) => response.json())
+      .then((body: { enabled?: boolean }) => {
+        if (!cancelled && body?.enabled === true) setWebsiteOn(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const supabase = createClient();
@@ -59,6 +73,7 @@ export default function OnboardingPage() {
       {profile ? (
         <div className="mt-6">
           <ProfileForm
+            key={websiteOn ? "web" : "plain"}
             initial={profileToInput(profile.profile)}
             email={profile.email}
             missing={profile.missing_required}
@@ -70,14 +85,29 @@ export default function OnboardingPage() {
               skipOnboarding();
               router.replace("/today");
             }}
-            onSubmit={async (input) => {
+            websites={websiteOn ? (profile.memberships ?? []).filter((item) => item.can_edit_website).map((item) => ({
+              clientId: item.client_id,
+              clientName: item.client_name,
+              website: item.client_website ?? "",
+            })) : undefined}
+            onSubmit={async (input, companySites) => {
               const supabase = createClient();
               if (!supabase) return;
               setBusy(true);
               setError(null);
               try {
                 const sales = createSalesClient(supabase, readActAsCookie());
-                const result = await sales.upsertMyProfile(input);
+                const [first, ...rest] = companySites ?? [];
+                const result = await sales.upsertMyProfile(input, first ? { enabled: true, value: first.website, clientId: first.clientId } : undefined);
+                if (result.applied) {
+                  for (const site of rest) {
+                    const next = await sales.setClientWebsite(site.clientId, site.website);
+                    if (!next.applied) {
+                      setError(next.errors?.join(" ") || next.error || "The website was not saved.");
+                      return;
+                    }
+                  }
+                }
                 if (!result.applied) {
                   setError(result.errors?.join(" ") || result.error || "The profile was not saved.");
                   return;

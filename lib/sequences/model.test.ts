@@ -70,6 +70,10 @@ test("staff sequence permissions are separate gates", () => {
     pause: true,
   });
   assert.equal(staffMay(null).approve, false);
+  assert.equal(staffMay({ approve_sequences: false }, "admin").approve, true);
+  assert.equal(staffMay(null, "admin").approve, true);
+  assert.equal(staffMay({ approve_sequences: true }, "operator").approve, true);
+  assert.equal(staffMay({ approve_sequences: false }, "operator").approve, false);
 });
 
 test("cards show the ref, the pending update, and leads only when live", () => {
@@ -125,6 +129,10 @@ test("link back sits on the link call, and a suggested partner is a chip", () =>
   assert.equal(signup.bookingRef, "SD-ALERT1");
   const withoutClient = parseNotifications([{ notification_id: "n3", kind: "signup_failed", title: "Sign-up failed", client_id: null, booking_ref: null }])[0];
   assert.equal(withoutClient.clientId, null);
+  const call = parseNotifications([{ notification_id: "n4", kind: "call_request", title: "Call request: Acme - 07700", client_id: "client-9", call_request_id: "req-1" }])[0];
+  assert.equal(call.kind, "call_request");
+  assert.equal(call.clientId, "client-9");
+  assert.equal(call.callRequestId, "req-1");
   assert.equal(withoutClient.bookingRef, null);
   assert.equal(linkResultNotice({ applied: true, pending_approval: true, link: { status: "pending_approval", link_back: "skipped: already linked" } }), "Link change awaiting approval. Link back was skipped: already linked.");
   assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "set" } }), "Link saved. The other sequence links back.");

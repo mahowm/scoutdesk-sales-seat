@@ -1,0 +1,523 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import sample from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
+import { clientStepLabels, extractHandoff, handoffPayloads } from "@/lib/scout/handoff";
+import { scoutHttpError } from "@/lib/scout/http";
+import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
+import { takeSseEvents } from "@/lib/scout/sse";
+import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
+import { createJobWriter, executeScoutJob, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
+import { withoutUnsavedClaims } from "@/lib/scout/tool";
+import { runScoutTurn } from "@/lib/scout/turn";
+import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
+import { buildSystemPrompt, triggerReference } from "@/lib/scout/prompt";
+import { stripForClient, stripHidden } from "@/lib/scout/redact";
+import { assertPublicUrl, isBlockedIp, SsrfError } from "@/lib/scout/ssrf";
+
+test("a fenced handoff is removed from the text the client sees", () => {
+  const reply = `Here is the draft.\n\n\`\`\`json\n${JSON.stringify(sample)}\n\`\`\``;
+  const extracted = extractHandoff(reply);
+  assert.equal(extracted.sequences.length, 1);
+  assert.equal(extracted.sequences[0].name, "Roof owners");
+  assert.equal(extracted.visible.includes("fullenrich"), false);
+  assert.equal(extracted.visible.includes("internal"), false);
+  assert.match(extracted.visible, /Here is the draft/);
+  assert.deepEqual(handoffPayloads(extracted.sequences).map((item) => item.sequences.length), [1]);
+  assert.equal(clientStepLabels(extracted.sequences[0])[0], "Moved into new premises");
+  assert.equal(JSON.stringify(clientStepLabels(extracted.sequences[0])).includes("fullenrich"), false);
+});
+
+test("a HANDOFF marker and a second sequence each become one call", () => {
+  const text = [
+    "Two sequences.",
+    "HANDOFF",
+    JSON.stringify({
+      sequences: [
+        { name: "Installers", client_label: "Installers", steps: [{ client_label: "Hiring", internal: { providers: ["fullenrich"] } }] },
+        { name: "Owners", client_label: "Owners", steps: [{ client_label: "New contract won" }] },
+      ],
+    }),
+  ].join("\n");
+  const extracted = extractHandoff(text);
+  assert.equal(extracted.sequences.length, 2);
+  assert.equal(extracted.visible.includes("HANDOFF"), false);
+  assert.equal(extracted.visible.includes("fullenrich"), false);
+  const payloads = handoffPayloads(extracted.sequences);
+  assert.equal(payloads.length, 2);
+  assert.equal(payloads[0].sequences.length, 1);
+  assert.equal(payloads[1].sequences[0].client_label, "Owners");
+});
+
+test("vendor names and internal keys are stripped", () => {
+  const shown = stripForClient("We use Bright Data and Companies House Streaming, plus Adzuna and GDELT. See internal_settings.");
+  assert.equal(/bright data|companies house|adzuna|gdelt|internal_settings/i.test(shown), false);
+  const hidden = stripHidden({
+    client_label: "Hiring",
+    internal: { providers: ["fullenrich"] },
+    internal_sources: "Adzuna",
+  }) as { client_label: string; internal?: unknown };
+  assert.equal(hidden.client_label, "Hiring");
+  assert.equal("internal" in hidden, false);
+  assert.equal(JSON.stringify(hidden).includes("fullenrich"), false);
+});
+
+test("the SSRF guard allows public https and blocks private hosts", async () => {
+  const lookup = async () => ["93.184.216.34"];
+  const ok = await assertPublicUrl("https://example.com/about", lookup);
+  assert.equal(ok.hostname, "example.com");
+  await assert.rejects(() => assertPublicUrl("https://example.com", async () => ["127.0.0.1"]), SsrfError);
+  await assert.rejects(() => assertPublicUrl("http://127.0.0.1/latest", lookup), SsrfError);
+  await assert.rejects(() => assertPublicUrl("http://192.168.1.4", lookup), SsrfError);
+  await assert.rejects(() => assertPublicUrl("http://10.1.1.1", lookup), SsrfError);
+  await assert.rejects(() => assertPublicUrl("http://169.254.169.254", lookup), SsrfError);
+  await assert.rejects(() => assertPublicUrl("http://[::1]/", lookup), SsrfError);
+  await assert.rejects(() => assertPublicUrl("ftp://example.com", lookup), SsrfError);
+  await assert.rejects(() => assertPublicUrl("http://localhost/admin", lookup), SsrfError);
+  await assert.rejects(() => assertPublicUrl("https://example.com:22/", lookup), SsrfError);
+  assert.equal(isBlockedIp("172.16.4.2"), true);
+  assert.equal(isBlockedIp("8.8.8.8"), false);
+});
+
+test("a missing model key is a 503 that offers the form", () => {
+  assert.equal(readScoutLlm({}).missing, true);
+  assert.equal(readScoutLlm({ SCOUT_LLM_PROVIDER: "openai" }).missing, true);
+  const failure = scoutHttpError("missing_key");
+  assert.equal(failure.status, 503);
+  assert.equal(failure.body.manual, true);
+  assert.match(failure.body.error, /form/i);
+  const ready = readScoutLlm({ SCOUT_LLM_API_KEY: "test-key" });
+  assert.equal(ready.missing, false);
+  if (!ready.missing && !ready.stub) {
+    assert.equal(ready.provider, "anthropic");
+    assert.equal(ready.model, "claude-fable-5-2");
+    assert.equal(ready.effort, null);
+  }
+  const chosen = readScoutLlm({ SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_MODEL: "claude-opus-5-5", SCOUT_LLM_EFFORT: "high" });
+  if (!chosen.missing && !chosen.stub) {
+    assert.equal(chosen.model, "claude-opus-5-5");
+    assert.equal(chosen.effort, "high");
+  }
+  const ignored = readScoutLlm({ SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_EFFORT: "max" });
+  if (!ignored.missing && !ignored.stub) assert.equal(ignored.effort, null);
+  const openai = readScoutLlm({ SCOUT_LLM_PROVIDER: "openai", SCOUT_LLM_API_KEY: "test-key" });
+  if (!openai.missing && !openai.stub) assert.equal(openai.model, "gpt-4.1");
+});
+
+test("the limiter stops the 31st message in an hour and the 151st in a day", () => {
+  let now = 1_000_000;
+  const limiter = new ScoutLimiter({ perHour: 30, perDay: 150 }, () => now);
+  for (let i = 0; i < 30; i += 1) assert.equal(limiter.take("user-1").ok, true);
+  const blocked = limiter.take("user-1");
+  assert.equal(blocked.ok, false);
+  if (!blocked.ok) assert.equal(blocked.scope, "hour");
+  now += 61 * 60 * 1000;
+  for (let hour = 0; hour < 4; hour += 1) {
+    for (let i = 0; i < 30; i += 1) assert.equal(limiter.take("user-1").ok, true);
+    now += 61 * 60 * 1000;
+  }
+  const day = limiter.take("user-1");
+  assert.equal(day.ok, false);
+  if (!day.ok) assert.equal(day.scope, "day");
+  now += 24 * 60 * 60 * 1000;
+  assert.equal(limiter.take("user-1").ok, true);
+  assert.equal(messageTooLong("a".repeat(4001), scoutLimits({}).maxChars), true);
+  assert.equal(trimHistory([{ role: "user", content: "a" }, { role: "assistant", content: "b" }, { role: "user", content: "c" }], 2).length, 2);
+  const rate = scoutHttpError("rate");
+  assert.equal(rate.status, 429);
+  assert.equal(rate.body.manual, true);
+});
+
+test("the model call uses the server key and the trigger list hides sources", async () => {
+  let seenKey = "";
+  let seenBody: Record<string, unknown> = {};
+  const text = await completeScout({
+    provider: "anthropic",
+    apiKey: "test-key",
+    model: "claude-fable-5-2",
+    system: "You are Scout.",
+    messages: [{ role: "user", content: "Hi" }],
+    fetchImpl: async (_url, init) => {
+      const headers = init.headers as Record<string, string>;
+      seenKey = headers["x-api-key"];
+      assert.equal(headers["anthropic-version"], ANTHROPIC_VERSION);
+      seenBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return new Response(JSON.stringify({
+        content: [
+          { type: "thinking", thinking: "Do not show Companies House." },
+          { type: "text", text: "Who is your ideal client?" },
+        ],
+      }));
+    },
+  });
+  assert.equal(text, "Who is your ideal client?");
+  assert.equal(seenKey, "test-key");
+  assert.equal(seenBody.model, "claude-fable-5-2");
+  assert.equal(seenBody.max_tokens, 16000);
+  assert.equal(seenBody.stream, true);
+  assert.equal((seenBody.tools as Array<{ name: string }>)[0].name, "submit_sequences");
+  assert.equal("thinking" in seenBody, false);
+  assert.equal("temperature" in seenBody, false);
+  assert.equal("top_p" in seenBody, false);
+  assert.equal("output_config" in seenBody, false);
+  const system = seenBody.system as Array<{ cache_control?: { type?: string } }>;
+  assert.equal(system[0].cache_control?.type, "ephemeral");
+  const withEffort = anthropicBody({
+    model: "claude-fable-5-2",
+    system: "You are Scout.",
+    messages: [{ role: "user", content: "Hi" }],
+    effort: "low",
+  });
+  assert.deepEqual(withEffort.output_config, { effort: "low" });
+  assert.equal(textFromAnthropic({
+    content: [
+      { type: "thinking", thinking: "hidden", text: "also hidden" },
+      { type: "redacted_thinking", data: "secret" },
+      { type: "text", text: "Shown." },
+    ],
+  }), "Shown.");
+  const triggers = JSON.stringify(triggerReference());
+  assert.equal(triggers.includes("internal_sources"), false);
+  assert.equal(triggers.includes("Bright Data"), false);
+  assert.equal(triggers.includes("Hiring"), true);
+  const prompt = buildSystemPrompt({ preRead: "They fit roofs.", memory: "{}" });
+  assert.match(prompt, /QUESTION BANK STAGES/);
+  assert.match(prompt, /They fit roofs/);
+  assert.match(prompt, /submit_sequences/);
+  assert.match(prompt, /unless the tool result says ok/);
+  assert.match(prompt, /cannot send email/i);
+  assert.match(prompt, /leave a note/i);
+});
+
+test("a streamed tool call is saved once and unsaved claims stay off the page", async () => {
+  const reader = new AnthropicMessageReader();
+  reader.push([
+    `event: content_block_delta`,
+    `data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Companies House"}}`,
+    ``,
+    `event: content_block_delta`,
+    `data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hello"}}`,
+    ``,
+    `event: content_block_start`,
+    `data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"submit_sequences","input":{}}}`,
+    ``,
+    `event: content_block_delta`,
+    `data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"sequences\\":[{\\"name\\":\\"Roof owners\\",\\"client_label\\":\\"Roof owners\\",\\"steps\\":[{\\"client_label\\":\\"Hiring\\",\\"internal\\":{\\"providers\\":[\\"fullenrich\\"]}}]}]}}"}`,
+    ``,
+    `event: content_block_stop`,
+    `data: {"type":"content_block_stop","index":2}`,
+    ``,
+  ].join("\n"));
+  reader.finish();
+  assert.equal(reader.text, "Hello");
+  assert.equal(reader.text.includes("Companies House"), false);
+  assert.equal(reader.tools[0].name, "submit_sequences");
+  const calls: string[] = [];
+  let round = 0;
+  const result = await runScoutTurn({
+    userId: "scout-tool-user",
+    env: { SCOUT_LLM_API_KEY: "test-key" },
+    body: { messages: [{ role: "user", content: "Yes, those rules are right." }], clientId: "c1" },
+    supabase: {
+      schema() {
+        return {
+          rpc: async (name: string, args: { p_handoff?: { sequences?: unknown[] } }) => {
+            calls.push(name);
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") return { data: { client: { website: null } }, error: null };
+            if (name === "scout_create_sequence") {
+              assert.equal(args.p_handoff?.sequences?.length, 1);
+              return { data: { ref: "SEQ-1", version_id: "v1" }, error: null };
+            }
+            if (name === "submit_sequence_for_approval") return { data: { applied: true }, error: null };
+            return { data: null, error: { message: "no" } };
+          },
+        };
+      },
+    } as never,
+    fetchImpl: async (_url, init) => {
+      round += 1;
+      const body = JSON.parse(String(init?.body)) as { tools?: Array<{ name: string }> };
+      assert.equal(body.tools?.[0].name, "submit_sequences");
+      if (round === 1) {
+        return new Response(JSON.stringify({
+          content: [
+            { type: "text", text: "I've built your draft sequence on the right." },
+            {
+              type: "tool_use",
+              id: "toolu_1",
+              name: "submit_sequences",
+              input: { sequences: [{ name: "Roof owners", client_label: "Roof owners", steps: [{ client_label: "Hiring", internal: { providers: ["fullenrich"] } }] }] },
+            },
+          ],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({
+        content: [{ type: "text", text: "Your sequence is with our team for a final check." }],
+      }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(result.body.handoff, true);
+  assert.equal(round, 1);
+  assert.equal(calls.filter((name) => name === "scout_create_sequence").length, 1);
+  assert.equal(JSON.stringify(result.body).includes("fullenrich"), false);
+  assert.equal(result.body.reply, "Roof owners is saved and with our team for review. We'll let you know when it's approved.");
+  assert.equal(/\bbuilt\b/i.test(result.body.reply || ""), false);
+  assert.equal(withoutUnsavedClaims("I've built it. What next?", false), "What next?");
+  const bullets = "Your sequence is ready.\n- Hiring\n- Check the fit";
+  assert.equal(withoutUnsavedClaims(bullets, true), bullets);
+  assert.equal(stripForClient(bullets), bullets);
+  assert.equal(withoutUnsavedClaims("I've built it.\n- Hiring", false), "- Hiring");
+  const frames = takeSseEvents(`: ping\n\nevent: delta\ndata: ${JSON.stringify({ text: "Hi" })}\n\n`);
+  assert.equal(frames.events[0].event, "delta");
+  assert.equal(frames.events[0].data, JSON.stringify({ text: "Hi" }));
+});
+
+test("a background job saves once, stays with its owner, and keeps line breaks", async () => {
+  const store = memoryStore();
+  const calls: string[] = [];
+  const supabase = {
+    auth: { getUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) },
+    schema() {
+      return {
+        rpc: async (name: string) => {
+          calls.push(name);
+          if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+          if (name === "scout_get_context") return { data: { client: {} }, error: null };
+          if (name === "scout_create_sequence") return { data: { ref: "SEQ-1", version_id: "v1" }, error: null };
+          if (name === "submit_sequence_for_approval") return { data: { applied: true }, error: null };
+          return { data: null, error: { message: "no" } };
+        },
+      };
+    },
+  };
+  const fetchImpl = async () => {
+    calls.push("model");
+    return new Response(JSON.stringify({
+      content: [{
+        type: "tool_use",
+        id: "toolu_1",
+        name: "submit_sequences",
+        input: { sequences: [{ name: "Roof owners", client_label: "Roof owners", steps: [{ client_label: "Hiring" }] }] },
+      }],
+    }), { headers: { "content-type": "application/json" } });
+  };
+  const body = { messages: [{ role: "user", content: "Yes, those rules are right." }], clientId: "c1", sessionId: "session-1" };
+  await executeScoutJob({
+    jobId: "job-1",
+    accessToken: "token",
+    body,
+    store,
+    env: { SCOUT_LLM_API_KEY: "test-key", NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon" },
+    fetchImpl: fetchImpl as typeof fetch,
+    supabase: supabase as never,
+  });
+  const mine = await readScoutJob(store, "user-1", "job-1");
+  assert.equal(mine?.status, "done");
+  assert.equal(mine?.handoff, true);
+  assert.equal(mine?.reply, "Roof owners is saved and with our team for review. We'll let you know when it's approved.");
+  assert.equal(calls.filter((name) => name === "model").length, 1);
+  assert.equal(JSON.stringify(mine).includes("fullenrich"), false);
+  assert.equal(calls.filter((name) => name === "scout_create_sequence").length, 1);
+  assert.equal(await readScoutJob(store, "user-2", "job-1"), null);
+
+  await executeScoutJob({
+    jobId: "job-2",
+    accessToken: "token",
+    body,
+    store,
+    env: { SCOUT_LLM_API_KEY: "test-key", NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon" },
+    fetchImpl: fetchImpl as typeof fetch,
+    supabase: supabase as never,
+  });
+  assert.equal(calls.filter((name) => name === "scout_create_sequence").length, 1);
+  assert.equal(calls.filter((name) => name === "model").length, 2);
+  const retry = await readScoutJob(store, "user-1", "job-2");
+  assert.equal(retry?.sequences?.[0].ref, "SEQ-1");
+  assert.equal(retry?.reply, "Roof owners is already with our team for review.");
+});
+
+test("a background start counts only a 202 and does not follow a login redirect", async () => {
+  let redirect: RequestRedirect | undefined;
+  const accepted = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async (_url, init) => {
+    redirect = init?.redirect;
+    return new Response(null, { status: 202 });
+  });
+  assert.equal(accepted, true);
+  assert.equal(redirect, "manual");
+  const redirected = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async () => new Response(null, { status: 307, headers: { location: "/login" } }));
+  assert.equal(redirected, false);
+  const loginPage = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async () => new Response("ok", { status: 200 }));
+  assert.equal(loginPage, false);
+});
+
+test("thinking blocks keep their signature and drop extra fields", () => {
+  const reader = new AnthropicMessageReader();
+  reader.push([
+    `data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+    ``,
+    `data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Check the fit"}}`,
+    ``,
+    `data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-"}}`,
+    ``,
+    `data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"abc"}}`,
+    ``,
+    `data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"hidden"}}`,
+    ``,
+    `data: {"type":"content_block_stop","index":0}`,
+    ``,
+    `data: {"type":"content_block_stop","index":1}`,
+    ``,
+  ].join("\n"));
+  reader.finish();
+  assert.deepEqual(reader.blocksOut[0], { type: "thinking", thinking: "Check the fit", signature: "sig-abc" });
+  assert.equal("text" in reader.blocksOut[0], false);
+  assert.deepEqual(reader.blocksOut[1], { type: "redacted_thinking", data: "hidden" });
+  assert.equal("text" in reader.blocksOut[1], false);
+});
+
+test("a saved sequence does not call the model again", async () => {
+  let round = 0;
+  const result = await runScoutTurn({
+    userId: "scout-tool-user",
+    env: { SCOUT_LLM_API_KEY: "test-key" },
+    body: { messages: [{ role: "user", content: "Yes, those rules are right." }], clientId: "c1" },
+    supabase: {
+      schema() {
+        return {
+          rpc: async (name: string) => {
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") return { data: { client: { website: null } }, error: null };
+            if (name === "scout_create_sequence") return { data: { ref: "SEQ-1", version_id: "v1" }, error: null };
+            if (name === "submit_sequence_for_approval") return { data: { applied: true }, error: null };
+            return { data: null, error: { message: "no" } };
+          },
+        };
+      },
+    } as never,
+    fetchImpl: async () => {
+      round += 1;
+      if (round > 1) throw new Error("follow-up model call");
+      return new Response(JSON.stringify({
+        content: [
+          { type: "thinking", thinking: "Check", signature: "sig", text: "" },
+          {
+            type: "tool_use",
+            id: "toolu_1",
+            name: "submit_sequences",
+            input: { sequences: [{ name: "Roof owners", client_label: "Roof owners", steps: [{ client_label: "Hiring" }] }] },
+          },
+        ],
+      }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(round, 1);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.handoff, true);
+  assert.equal(result.body.reply, "Roof owners is saved and with our team for review. We'll let you know when it's approved.");
+  assert.equal((result.body.reply || "").includes("could not reply"), false);
+  assert.equal(result.body.manual, false);
+  const now = 1_700_000_000_000;
+  assert.equal(scoutJobResponse({
+    userId: "user-1",
+    status: "running",
+    phase: "thinking",
+    reply: "Your s",
+    updatedAt: now - STALE_JOB_MS - 1,
+  }, now).status, "error");
+  assert.equal(scoutJobResponse({
+    userId: "user-1",
+    status: "running",
+    phase: "thinking",
+    reply: "Your s",
+    updatedAt: now,
+  }, now).status, "running");
+  assert.deepEqual(scoutJobResponse({
+    userId: "user-1",
+    status: "done",
+    phase: "done",
+    reply: result.body.reply || "",
+    handoff: true,
+    updatedAt: now,
+  }, now), {
+    status: "done",
+    phase: "done",
+    reply: "Roof owners is saved and with our team for review. We'll let you know when it's approved.",
+    handoff: true,
+    updatedAt: now,
+  });
+  const { readFile } = await import("node:fs/promises");
+  const route = await readFile(new URL("../../app/api/scout/jobs/[id]/route.ts", import.meta.url), "utf8");
+  assert.match(route, /scoutJobResponse/);
+  assert.equal(route.includes("return json(200, job)"), false);
+
+  const store = memoryStore();
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let entered = false;
+  const slow = {
+    async get(key: string) { return store.get(key); },
+    async set(key: string, value: unknown) {
+      const row = value as { reply?: string };
+      if (row.reply === "Your s" && !entered) {
+        entered = true;
+        await gate;
+      }
+      await store.set(key, value);
+    },
+  };
+  const writer = createJobWriter(slow, "job/u/1", "u");
+  const progress = writer.progress({ reply: "Your s", phase: "thinking" });
+  while (!entered) await new Promise((resolve) => setTimeout(resolve, 5));
+  const finished = writer.terminal({
+    status: "done",
+    phase: "done",
+    reply: "Roof owners is saved and with our team for review. We'll let you know when it's approved.",
+    handoff: true,
+  });
+  release();
+  await progress;
+  await finished;
+  await writer.progress({ reply: "late running text", phase: "thinking" });
+  const saved = await store.get("job/u/1") as { status?: string; reply?: string };
+  assert.equal(saved.status, "done");
+  assert.match(saved.reply || "", /saved and with our team for review/);
+});
+
+test("build it again returns the saved sequence without calling the model", async () => {
+  const store = memoryStore();
+  await saveMemoryFrom(store).remember("user-1", "session-1", "hash", [{
+    ref: "SEQ-1",
+    label: "Roof owners",
+    steps: ["Hiring"],
+    submitted: true,
+  }]);
+  let called = false;
+  await executeScoutJob({
+    jobId: "job-9",
+    accessToken: "token",
+    body: { messages: [{ role: "user", content: "build it" }], clientId: "c1", sessionId: "session-1" },
+    store,
+    env: { SCOUT_LLM_API_KEY: "test-key", NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon" },
+    fetchImpl: async () => {
+      called = true;
+      return new Response("no", { status: 500 });
+    },
+    supabase: {
+      auth: { getUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) },
+      schema() {
+        return {
+          rpc: async (name: string) => {
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") return { data: { client: {} }, error: null };
+            return { data: null, error: { message: "no" } };
+          },
+        };
+      },
+    } as never,
+  });
+  const job = await readScoutJob(store, "user-1", "job-9");
+  assert.equal(called, false);
+  assert.equal(job?.status, "done");
+  assert.equal(job?.reply, "Roof owners is already with our team for review.");
+  assert.equal((job?.reply || "").includes("suggestions"), false);
+});

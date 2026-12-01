@@ -1,2 +1,5 @@
 [build]
   command = "npm run build"
+
+# Netlify's synchronous function limit is already 60 seconds and is not
+# configurable in netlify.toml (`[functions] timeout = 60` fails config validation).

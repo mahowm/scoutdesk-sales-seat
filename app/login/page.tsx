@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { pathUsingAccessStatus } from "@/lib/auth/access-status";
-import { emailCodeError, pathAfterEmailCode, resendCooldownSeconds } from "@/lib/auth/guard";
+import { afterRejectedCode, CODE_ALREADY_USED, CODE_BOX_FOOTER, codeStepAfterSend, codeStepMessage, EMAIL_NOT_FOUND, emailCodeError, otpSendFailure, pathAfterEmailCode, RESEND_INVITE_FAILED, resendCooldownSeconds, sendNewCodeLabel, type CodeNote } from "@/lib/auth/guard";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button, Field, Notice } from "@/components/ui";
@@ -15,7 +15,8 @@ function LoginForm() {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(params.get("error"));
   const [busy, setBusy] = useState(false);
-  const [codeSent, setCodeSent] = useState(params.get("step") === "code" || Boolean(params.get("email")));
+  const [codeSent, setCodeSent] = useState(params.get("step") === "code");
+  const [codeNote, setCodeNote] = useState<CodeNote>(params.get("step") === "code" ? "have" : "sent");
   const [sentAt, setSentAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -45,11 +46,33 @@ function LoginForm() {
       email: email.trim(),
       options: { shouldCreateUser: false },
     });
-    setBusy(false);
     if (signInError) {
-      setError(emailCodeError(signInError.message));
+      const failure = otpSendFailure(signInError);
+      if (failure === "invite") {
+        const response = await fetch("/api/auth/resend-invite", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email: email.trim() }),
+        });
+        const resent = response.ok;
+        const next = codeStepAfterSend({ failure, resendOk: resent });
+        setBusy(false);
+        if (next === "resent") {
+          setCodeNote("resent");
+          setCodeSent(true);
+          setSentAt(Date.now());
+          setError(null);
+          return;
+        }
+        setError(RESEND_INVITE_FAILED);
+        return;
+      }
+      setBusy(false);
+      setError(failure === "missing" ? EMAIL_NOT_FOUND : emailCodeError(signInError.message));
       return;
     }
+    setBusy(false);
+    setCodeNote("sent");
     setCodeSent(true);
     setSentAt(Date.now());
   }
@@ -62,15 +85,21 @@ function LoginForm() {
     setError(null);
     const emailAddress = email.trim();
     const token = code.trim();
-    // The first code is an invite. A later email code fails that check and falls back.
-    let verifyError = (await supabase.auth.verifyOtp({ email: emailAddress, token, type: "invite" })).error;
+    const { error: verifyError } = await supabase.auth.verifyOtp({ email: emailAddress, token, type: "email" });
     if (verifyError) {
-      verifyError = (await supabase.auth.verifyOtp({ email: emailAddress, token, type: "email" })).error;
-    }
-    if (verifyError) {
-      setBusy(false);
-      setError(emailCodeError(verifyError.message));
-      return;
+      const { data } = await supabase.auth.getSession();
+      const outcome = afterRejectedCode({ message: verifyError.message, hasSession: Boolean(data.session) });
+      if (outcome === "used") {
+        setBusy(false);
+        setCodeSent(true);
+        setError(CODE_ALREADY_USED);
+        return;
+      }
+      if (outcome !== "continue") {
+        setBusy(false);
+        setError(emailCodeError(verifyError.message));
+        return;
+      }
     }
     const [{ data: level }, { data: factors }] = await Promise.all([
       supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
@@ -88,8 +117,8 @@ function LoginForm() {
     <main className="grid min-h-screen md:grid-cols-2">
       <section className="bg-rail px-8 py-12 text-paper md:px-12">
         <BrandLogo tone="dark" />
-        <h1 className="mt-8 font-serif text-5xl leading-tight">The sales seat.</h1>
-        <p className="mt-4 max-w-md text-paper/80">Leads, drafts, and outcomes for your allocation.</p>
+        <h1 className="mt-8 font-serif text-5xl leading-tight">ScoutDesk</h1>
+        <p className="mt-4 max-w-md text-paper/80">Leads, drafts, and how we find the people you sell to.</p>
       </section>
       <section className="flex items-center px-6 py-12 md:px-12">
         <div className="mx-auto grid w-full max-w-md gap-4">
@@ -97,7 +126,7 @@ function LoginForm() {
           {error ? <Notice tone="danger">{error}</Notice> : null}
           {codeSent ? (
             <form onSubmit={(event) => void verifyCode(event)} className="grid gap-3">
-              <p className="text-sm text-muted">We sent a 6-digit code to {email.trim() || "your email"}.</p>
+              <p className="text-sm text-muted">{codeStepMessage(codeNote, email.trim() || "your email")}</p>
               <Field label="Email">
                 <input className="input" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" />
               </Field>
@@ -113,9 +142,10 @@ function LoginForm() {
                   required
                 />
               </Field>
+              <p className="text-xs text-muted">{CODE_BOX_FOOTER}</p>
               <Button type="submit" disabled={busy || code.length !== 6}>{busy ? "Checking…" : "Sign in"}</Button>
               <Button type="button" variant="secondary" disabled={busy || cooldown > 0} onClick={() => void sendCode()}>
-                {cooldown > 0 ? `Resend code in ${cooldown}s` : "Resend code"}
+                {sendNewCodeLabel(cooldown)}
               </Button>
             </form>
           ) : (
@@ -130,13 +160,25 @@ function LoginForm() {
                 <input className="input" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
               </Field>
               <Button type="submit" disabled={busy}>{busy ? "Sending…" : "Send me a code"}</Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => {
+                  setCodeNote("have");
+                  setCodeSent(true);
+                  setError(null);
+                }}
+              >
+                Enter a code I've already received
+              </Button>
             </form>
           )}
           <p className="text-sm text-muted">
             New to ScoutDesk?{" "}
-            <a className="font-semibold text-copper underline underline-offset-2" href="https://scoutdesk.co.uk/#offer">Sign up</a>
+            <a className="font-semibold text-copper underline underline-offset-2" href="https://scoutdesk.co.uk/#offer">Get started</a>
           </p>
-          <p className="text-xs text-muted">The code is valid for a few minutes. Invited accounts use this same screen.</p>
+          <p className="text-xs text-muted">Invited accounts use this same screen.</p>
         </div>
       </section>
     </main>

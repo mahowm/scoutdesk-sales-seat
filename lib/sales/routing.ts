@@ -57,7 +57,7 @@ export const CLIENT_NAV = [
   { href: "/today", label: "Today" },
   { href: "/leads", label: "Leads" },
   { href: "/sequences", label: "Sequences" },
-  { href: "/queue", label: "LinkedIn queue" },
+  { href: "/queue", label: "LinkedIn messages" },
   { href: "/profile", label: "Profile" },
   { href: "/preferences", label: "Preferences" },
 ] as const;
@@ -77,11 +77,19 @@ export function clientHomeDuringActAs(pathname: string, actAsActive: boolean): "
   return null;
 }
 
+/** Client-facing name for a membership role. Admin is the account owner, not OpsHand staff. */
+export function clientRoleLabel(role: string | null | undefined): string {
+  const raw = (role || "").trim().toLowerCase();
+  if (raw === "admin") return "Account owner";
+  if (raw === "qa") return "QA";
+  if (!raw) return "";
+  return raw.charAt(0).toUpperCase() + raw.slice(1);
+}
+
 export function seatHeaderLine(role: string | null | undefined, client: string | null | undefined): string {
   const clientName = client?.trim() || "";
-  const raw = role?.trim() || "";
-  if (!raw && !clientName) return "Sales seat";
-  const label = raw.toLowerCase() === "qa" ? "QA" : raw ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase() : "";
+  const label = clientRoleLabel(role);
+  if (!label && !clientName) return "ScoutDesk";
   return [label, clientName].filter(Boolean).join(" · ");
 }
 

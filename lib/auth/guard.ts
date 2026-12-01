@@ -58,18 +58,29 @@ function isAdminPath(path: string): boolean {
   return path === "/admin" || path.startsWith("/admin/");
 }
 
+function isApiPath(path: string): boolean {
+  return path === "/api" || path.startsWith("/api/");
+}
+
+function isPlatformPath(path: string): boolean {
+  return path === "/.netlify" || path.startsWith("/.netlify/") || path.startsWith("/_next/");
+}
+
 /**
  * Where the proxy should send this request.
  * Null means the request can continue.
  */
 export function authRedirect(input: { path: string; aal: Assurance }): string | null {
   const path = input.path.split("?")[0] || "/";
+  if (isApiPath(path) || isPlatformPath(path)) return null;
   const isAuth = path.startsWith("/auth");
   const isLogin = path === "/login";
   const isMfa = path === "/mfa";
 
   if (!input.aal) {
-    if (isAuth || isLogin) return null;
+    // / is the Site URL. Invite links land here with a hash the server cannot see.
+    // Bouncing to /login first drops that hash, so the page must load and adopt the session.
+    if (isAuth || isLogin || path === "/") return null;
     return "/login";
   }
 
@@ -83,6 +94,60 @@ export function authRedirect(input: { path: string; aal: Assurance }): string | 
   return null;
 }
 
+export const INVITE_CODE_HINT = "Use the 6-digit code from your ScoutDesk invite email.";
+export const EMAIL_NOT_FOUND = "We couldn't find that email. Use the address you were invited with.";
+export const RESEND_INVITE_FAILED = "We couldn't send a code just now. Please try again in a minute, or reply to your ScoutDesk invite email and we'll sort it.";
+export const RESEND_INVITE_SENT = "If that address has a ScoutDesk invite, a new code is on its way. Check your email (and spam).";
+export const NEWEST_CODE = "Use the newest code we sent. The previous one stops working.";
+export const CODE_BOX_FOOTER = "Your code lasts 1 hour. Asking for a new one cancels the old one.";
+export const CODE_ALREADY_USED = "That code has already been used (perhaps from the link in your email) or a newer one replaced it.";
+
+export function sendNewCodeLabel(cooldownSeconds: number): string {
+  if (cooldownSeconds > 0) return `Send a new code (available in ${cooldownSeconds}s)`;
+  return "Send a new code";
+}
+
+/** Expired and invalid codes are the ones an invite link may already have used. */
+export function rejectedCodeMayBeUsed(message: string | null | undefined): boolean {
+  const lower = (message || "").toLowerCase();
+  return /expir|invalid|otp|token|not match/.test(lower);
+}
+
+export function afterRejectedCode(input: { message: string | null | undefined; hasSession: boolean }): "continue" | "used" | "other" {
+  if (!rejectedCodeMayBeUsed(input.message)) return "other";
+  return input.hasSession ? "continue" : "used";
+}
+
+export type CodeNote = "sent" | "resent" | "have";
+
+/** Open the code step only after a code was actually sent, or when the person already has one. */
+export function codeStepAfterSend(input: { failure: OtpSendFailure | null; resendOk?: boolean }): "stay" | CodeNote {
+  if (input.failure === null) return "sent";
+  if (input.failure === "invite" && input.resendOk) return "resent";
+  return "stay";
+}
+
+export function codeStepMessage(note: CodeNote, email: string): string {
+  if (note === "have") return `${INVITE_CODE_HINT} ${NEWEST_CODE}`;
+  if (note === "resent") return `${RESEND_INVITE_SENT} ${NEWEST_CODE}`;
+  return `We sent a 6-digit code to ${email}. ${NEWEST_CODE}`;
+}
+
+export type OtpSendFailure = "invite" | "missing" | "message";
+
+/** An invited person who is not confirmed yet cannot be sent a new code while sign-ups are off. */
+export function otpSendFailure(error: { message?: string | null; code?: string | null }): OtpSendFailure {
+  const code = (error.code || "").toLowerCase();
+  const lower = (error.message || "").trim().toLowerCase();
+  if (
+    code === "signup_disabled"
+    || /signup_disabled|signups not allowed|not confirmed|unconfirmed|email_not_confirmed/.test(lower)
+    || (/exist/.test(lower) && /confirm/.test(lower))
+  ) return "invite";
+  if (code === "user_not_found" || /user not found|email not found|not registered/.test(lower)) return "missing";
+  return "message";
+}
+
 export function emailCodeError(message: string | null | undefined): string {
   const text = message?.trim() || "";
   const lower = text.toLowerCase();
@@ -90,11 +155,11 @@ export function emailCodeError(message: string | null | undefined): string {
   if (/rate|too many|once every|limit/.test(lower)) return "Too many attempts. Wait a minute, then send a new code.";
   if (/expir/.test(lower)) return "That code has expired. Send a new one.";
   if (/invalid|otp|token|not match/.test(lower)) return "That code is not right. Check the email and try again.";
-  if (/signup|not found|not allowed/.test(lower)) return "We couldn't find that email. Use the address you were invited with.";
+  if (otpSendFailure({ message: text }) === "missing") return EMAIL_NOT_FOUND;
   return text;
 }
 
-export const RESEND_COOLDOWN_SECONDS = 30;
+export const RESEND_COOLDOWN_SECONDS = 60;
 
 export function resendCooldownSeconds(sentAt: number, now: number): number {
   const left = RESEND_COOLDOWN_SECONDS - Math.floor((now - sentAt) / 1000);

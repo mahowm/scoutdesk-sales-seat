@@ -11,11 +11,11 @@ export function BrandLogo({
 }) {
   const src = tone === "dark" ? "/brand/scoutdesk-logo-dark.svg" : "/brand/scoutdesk-logo.svg";
   const image = (
-    <img src={src} alt={href ? "" : "Scout Desk."} className={HEIGHT} />
+    <img src={src} alt={href ? "" : "ScoutDesk"} className={HEIGHT} />
   );
   if (!href) return image;
   return (
-    <Link href={href} aria-label="Scout Desk." className="inline-flex shrink-0">
+    <Link href={href} aria-label="ScoutDesk" className="inline-flex shrink-0">
       {image}
     </Link>
   );

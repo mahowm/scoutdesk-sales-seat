@@ -23,8 +23,8 @@ export function SecurityBanner({ onDismiss }: { onDismiss: () => void }) {
   if (!visible) return null;
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 bg-warn-bg px-4 py-3 text-sm text-warn">
-      <p>Add an authenticator app for extra security. You can do that in Preferences. The seat stays open either way.</p>
+    <div className="flex flex-wrap items-center justify-between gap-2 bg-warn-bg px-3 py-2 text-sm text-warn md:px-4">
+      <p>Add an authenticator in Preferences when you want extra security.</p>
       <button
         type="button"
         className="font-semibold underline"

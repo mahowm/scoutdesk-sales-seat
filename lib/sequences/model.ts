@@ -153,9 +153,13 @@ export function clientMayWrite(input: { role?: string | null; canEdit?: boolean;
   return role === "admin" || role === "member";
 }
 
-export function staffMay(can: { approve_sequences?: boolean; edit_sequences?: boolean; pause_sequences?: boolean } | null | undefined) {
+export function staffMay(
+  can: { approve_sequences?: boolean; edit_sequences?: boolean; pause_sequences?: boolean } | null | undefined,
+  role?: string | null,
+) {
+  const admin = (role || "").toLowerCase() === "admin";
   return {
-    approve: can?.approve_sequences === true,
+    approve: admin || can?.approve_sequences === true,
     edit: can?.edit_sequences === true,
     pause: can?.pause_sequences === true,
   };
@@ -384,6 +388,7 @@ export type SeatNotification = {
   ref: string | null;
   clientId: string | null;
   bookingRef: string | null;
+  callRequestId: string | null;
   at: string | null;
 };
 
@@ -403,6 +408,7 @@ export function parseNotifications(value: unknown): SeatNotification[] {
       ref: text(row.ref) || null,
       clientId: text(row.client_id) || null,
       bookingRef: text(row.booking_ref) || null,
+      callRequestId: text(row.call_request_id) || null,
       at: text(row.created_at) || null,
     });
   }

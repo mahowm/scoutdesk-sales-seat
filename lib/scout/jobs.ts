@@ -1,0 +1,205 @@
+import { getStore } from "@netlify/blobs";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { saveMemoryFrom, websiteMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
+import { stripForClient } from "@/lib/scout/redact";
+import { splitSuggestions } from "@/lib/scout/suggestions";
+import { assistantClientMsgId, recordAssistantTurn, scoutHistoryEnabled } from "@/lib/scout/history";
+import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
+import { publicEnv } from "@/lib/supabase/env";
+
+export const BUILDING_DRAFT = "Building your draft sequence…";
+export const STALE_JOB_MS = 120_000;
+export const STALE_JOB_ERROR = "Scout could not reply just now. You can fill in the form instead.";
+
+export type ScoutJob = {
+  userId: string;
+  status: "running" | "done" | "error";
+  phase: "thinking" | "building" | "done";
+  reply: string;
+  updatedAt?: number;
+  error?: string;
+  manual?: boolean;
+  handoff?: boolean;
+  sequences?: Array<{ ref: string; label: string; steps: string[] }>;
+  suggestions?: string[];
+};
+
+export function jobKey(userId: string, jobId: string): string {
+  return `job/${userId}/${jobId}`;
+}
+
+export async function readScoutJob(store: ScoutStore, userId: string, jobId: string): Promise<ScoutJob | null> {
+  const job = await store.get(jobKey(userId, jobId)) as ScoutJob | null;
+  if (!job || job.userId !== userId) return null;
+  return { ...job, reply: stripForClient(job.reply || "") };
+}
+
+export function scoutJobResponse(job: ScoutJob, now = Date.now()): Omit<ScoutJob, "userId"> {
+  const stale = job.status === "running" && now - (job.updatedAt ?? 0) > STALE_JOB_MS;
+  const shown: ScoutJob = stale
+    ? { ...job, status: "error", phase: "done", manual: true, error: STALE_JOB_ERROR, reply: STALE_JOB_ERROR }
+    : job;
+  const { userId, ...rest } = shown;
+  void userId;
+  return rest;
+}
+
+/** Progress writes share one chain. A finished job drops anything that arrives later. */
+export function createJobWriter(store: ScoutStore, key: string, userId: string) {
+  let chain = Promise.resolve();
+  let finished = false;
+  const enqueue = (task: () => Promise<void>) => {
+    const run = chain.then(task, task);
+    chain = run.then(() => undefined, () => undefined);
+    return run;
+  };
+  const blank = (): ScoutJob => ({ userId, status: "running", phase: "thinking", reply: "", updatedAt: Date.now() });
+  return {
+    progress(patch: Partial<ScoutJob>) {
+      return enqueue(async () => {
+        if (finished) return;
+        const current = (await store.get(key) as ScoutJob | null) ?? blank();
+        if (finished || current.status === "done" || current.status === "error") {
+          finished = true;
+          return;
+        }
+        await store.set(key, { ...blank(), ...current, ...patch, userId, status: "running", updatedAt: Date.now() });
+      });
+    },
+    async terminal(patch: Partial<ScoutJob>) {
+      finished = true;
+      await enqueue(async () => {
+        const current = (await store.get(key) as ScoutJob | null) ?? blank();
+        if (current.status === "done" || current.status === "error") return;
+        await store.set(key, { ...blank(), ...current, ...patch, userId, updatedAt: Date.now() });
+      });
+    },
+  };
+}
+
+export async function executeScoutJob(input: {
+  jobId: string;
+  accessToken: string;
+  body: unknown;
+  store: ScoutStore;
+  env?: Record<string, string | undefined>;
+  fetchImpl?: typeof fetch;
+  supabase?: SupabaseClient;
+}): Promise<void> {
+  const env = input.env ?? process.env;
+  const url = env.NEXT_PUBLIC_SUPABASE_URL?.trim() || publicEnv()?.url || "";
+  const anonKey = env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() || publicEnv()?.anonKey || "";
+  const supabase = input.supabase ?? createClient(url, anonKey, {
+    global: { headers: { Authorization: `Bearer ${input.accessToken}` } },
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const userCall = await supabase.auth.getUser(input.accessToken);
+  const userId = userCall.data.user?.id;
+  if (userCall.error || !userId) return;
+
+  const key = jobKey(userId, input.jobId);
+  const writer = createJobWriter(input.store, key, userId);
+
+  const opened = await openScoutTurn({
+    supabase,
+    userId,
+    body: input.body,
+    env,
+    fetchImpl: input.fetchImpl,
+    saveMemory: saveMemoryFrom(input.store),
+    websiteMemory: websiteMemoryFrom(input.store),
+    skipRateLimit: true,
+  });
+  if ("status" in opened) {
+    await writer.terminal({
+      status: "error",
+      phase: "done",
+      error: opened.body.error,
+      manual: opened.body.manual,
+      reply: stripForClient(opened.body.error || ""),
+    });
+    return;
+  }
+  opened.jobId = input.jobId;
+
+  await writer.progress({ status: "running", phase: "thinking", reply: "" });
+  let reply = "";
+  let lastWrite = 0;
+  let result: ScoutTurnResult;
+  try {
+    result = await finishScoutTurn(opened, {
+      onText: (delta) => {
+        reply += delta;
+        const now = Date.now();
+        if (now - lastWrite < 800) return;
+        lastWrite = now;
+        void writer.progress({ status: "running", phase: "thinking", reply: stripForClient(reply) });
+      },
+      onPhase: (phase) => {
+        void writer.progress({ status: "running", phase, reply: phase === "building" ? BUILDING_DRAFT : stripForClient(reply) });
+      },
+    });
+  } catch {
+    await writer.terminal({
+      status: "error",
+      phase: "done",
+      error: STALE_JOB_ERROR,
+      manual: true,
+      reply: STALE_JOB_ERROR,
+    });
+    return;
+  }
+  const sequences = result.body.sequences ?? [];
+  const saved = sequences.length > 0;
+  const split = splitSuggestions(stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || "")));
+  if (scoutHistoryEnabled(env) && opened.sessionId) {
+    await recordAssistantTurn({
+      supabase,
+      sessionId: opened.sessionId,
+      actAs: opened.actAs,
+      clientMsgId: assistantClientMsgId(input.jobId),
+      content: split.reply,
+      suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
+    });
+  }
+  await writer.terminal({
+    status: saved || result.status === 200 ? "done" : "error",
+    phase: "done",
+    reply: split.reply,
+    suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
+    error: saved ? undefined : result.body.error,
+    manual: saved ? false : result.body.manual,
+    handoff: saved ? true : result.body.handoff,
+    sequences: result.body.sequences,
+  });
+}
+
+export function netlifyBlobStore(): ScoutStore {
+  const store = getStore({ name: "scout-turns", consistency: "strong" });
+  return {
+    async get(key) {
+      return store.get(key, { type: "json" });
+    },
+    async set(key, value) {
+      await store.setJSON(key, value);
+    },
+  };
+}
+
+export function backgroundFunctionUrl(env: Record<string, string | undefined> = process.env): string | null {
+  const base = env.URL || env.DEPLOY_PRIME_URL || env.DEPLOY_URL;
+  if (!base) return null;
+  return `${base.replace(/\/$/, "")}/.netlify/functions/scout-turn-background`;
+}
+
+export async function startBackgroundJob(payload: unknown, env: Record<string, string | undefined> = process.env, fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  const url = backgroundFunctionUrl(env);
+  if (!url) return false;
+  const response = await fetchImpl(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+    redirect: "manual",
+  });
+  return response.status === 202;
+}

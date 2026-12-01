@@ -36,7 +36,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 export function SequenceReview({ versionId }: { versionId: string }) {
   const { supabase, whoami } = useAdmin();
-  const gates = staffMay(whoami.can);
+  const gates = staffMay(whoami.can, whoami.role);
   const [title, setTitle] = useState("Sequence");
   const [refLine, setRefLine] = useState("");
   const [sequenceId, setSequenceId] = useState("");

@@ -44,8 +44,8 @@ export function stageMovedTitle(from: string, to: string): string {
 }
 
 function refuseMessage(from: string): string {
-  if (from === "rejected") return "A rejected lead can only be reopened by Scout Desk staff.";
+  if (from === "rejected") return "A rejected lead can only be reopened by ScoutDesk support.";
   if (from === "won") return "A sale is recorded on this lead and cannot be moved.";
-  if (from === "expired") return "This allocation has ended, so the lead cannot be moved.";
+  if (from === "expired") return "The time on this lead has ended, so it cannot be moved.";
   return "That stage change is not available.";
 }

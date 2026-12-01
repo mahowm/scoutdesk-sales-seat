@@ -1,0 +1,335 @@
+import type { ScoutMessage } from "@/lib/scout/limiter";
+import { SUBMIT_SEQUENCES_TOOL, type ToolUse } from "@/lib/scout/tool";
+
+export const DEFAULT_ANTHROPIC_MODEL = "claude-fable-5-2";
+export const DEFAULT_OPENAI_MODEL = "gpt-4.1";
+export const ANTHROPIC_VERSION = "2026-10-21";
+export const ANTHROPIC_MAX_TOKENS = 16000;
+
+export type ScoutEffort = "low" | "medium" | "high";
+
+export type ScoutLlm =
+  | { missing: true }
+  | { missing: false; stub: true }
+  | { missing: false; stub: false; provider: "anthropic" | "openai"; apiKey: string; model: string; effort: ScoutEffort | null };
+
+const EFFORTS = new Set<ScoutEffort>(["low", "medium", "high"]);
+
+export function readScoutEffort(value: string | undefined): ScoutEffort | null {
+  const effort = value?.trim().toLowerCase();
+  return effort && EFFORTS.has(effort as ScoutEffort) ? effort as ScoutEffort : null;
+}
+
+export function readScoutLlm(env: Record<string, string | undefined> = process.env): ScoutLlm {
+  if (env.SCOUT_LLM_STUB === "handoff") return { missing: false, stub: true };
+  const apiKey = env.SCOUT_LLM_API_KEY?.trim() || "";
+  if (!apiKey) return { missing: true };
+  const provider = env.SCOUT_LLM_PROVIDER?.trim().toLowerCase() === "openai" ? "openai" : "anthropic";
+  const model = env.SCOUT_LLM_MODEL?.trim()
+    || (provider === "openai" ? DEFAULT_OPENAI_MODEL : DEFAULT_ANTHROPIC_MODEL);
+  return { missing: false, stub: false, provider, apiKey, model, effort: readScoutEffort(env.SCOUT_LLM_EFFORT) };
+}
+
+export type FetchImpl = (url: string, init: RequestInit) => Promise<Response>;
+
+/** Visible reply only. Thinking and redacted thinking blocks stay off the page. */
+export function textFromAnthropic(body: unknown): string {
+  const content = body && typeof body === "object" ? (body as { content?: unknown }).content : null;
+  if (!Array.isArray(content)) return "";
+  return content
+    .flatMap((part) => {
+      if (!part || typeof part !== "object") return [];
+      const block = part as { type?: unknown; text?: unknown };
+      return block.type === "text" && typeof block.text === "string" ? [block.text] : [];
+    })
+    .join("\n");
+}
+
+function textFromOpenAI(body: unknown): string {
+  const choices = body && typeof body === "object" ? (body as { choices?: unknown }).choices : null;
+  const first = Array.isArray(choices) ? choices[0] : null;
+  const message = first && typeof first === "object" ? (first as { message?: { content?: unknown } }).message : null;
+  return typeof message?.content === "string" ? message.content : "";
+}
+
+export function anthropicBody(input: {
+  model: string;
+  system: string;
+  messages: unknown[];
+  effort?: ScoutEffort | null;
+  stream?: boolean;
+}): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    model: input.model,
+    max_tokens: ANTHROPIC_MAX_TOKENS,
+    system: [{
+      type: "text",
+      text: input.system,
+      cache_control: { type: "ephemeral" },
+    }],
+    tools: [SUBMIT_SEQUENCES_TOOL],
+    messages: input.messages,
+    stream: input.stream !== false,
+  };
+  if (input.effort) body.output_config = { effort: input.effort };
+  return body;
+}
+
+type Block = {
+  type: string;
+  id?: string;
+  name?: string;
+  text?: string;
+  input?: unknown;
+  thinking?: string;
+  signature?: string;
+  data?: string;
+};
+
+function thinkingBlock(block: Block): Block {
+  return { type: "thinking", thinking: block.thinking || "", signature: block.signature || "" };
+}
+
+function redactedBlock(block: Block): Block {
+  return { type: "redacted_thinking", data: block.data || "" };
+}
+
+/** Reads an Anthropic message, JSON or SSE, and forwards only text deltas. */
+export class AnthropicMessageReader {
+  private buffer = "";
+  private blocks = new Map<number, Block>();
+  readonly blocksOut: Block[] = [];
+  readonly tools: ToolUse[] = [];
+  text = "";
+
+  constructor(private readonly onText?: (delta: string) => void) {}
+
+  push(chunk: string) {
+    this.buffer += chunk.replace(/\r/g, "");
+    const frames = this.buffer.split("\n\n");
+    this.buffer = frames.pop() ?? "";
+    for (const frame of frames) this.consume(frame);
+  }
+
+  finish() {
+    if (this.buffer.trim()) this.consume(this.buffer);
+    this.buffer = "";
+    this.sealOpenTools();
+  }
+
+  private consume(frame: string) {
+    const data = frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("\n");
+    if (!data || data === "[DONE]") return;
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(data) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (event.type === "content_block_start") {
+      const index = typeof event.index === "number" ? event.index : this.blocks.size;
+      const block = event.content_block && typeof event.content_block === "object" ? event.content_block as Block : { type: "" };
+      if (block.type === "thinking") {
+        this.blocks.set(index, thinkingBlock(block));
+        return;
+      }
+      if (block.type === "redacted_thinking") {
+        this.blocks.set(index, redactedBlock(block));
+        return;
+      }
+      this.blocks.set(index, {
+        type: block.type || "text",
+        id: block.id,
+        name: block.name,
+        input: block.input,
+        text: typeof block.text === "string" ? block.text : "",
+      });
+      return;
+    }
+    if (event.type === "content_block_delta") {
+      const index = typeof event.index === "number" ? event.index : 0;
+      const block = this.blocks.get(index) ?? { type: "text", text: "" };
+      const delta = event.delta && typeof event.delta === "object" ? event.delta as Record<string, unknown> : {};
+      if (delta.type === "text_delta" && typeof delta.text === "string") {
+        block.text = `${block.text || ""}${delta.text}`;
+        this.text += delta.text;
+        this.onText?.(delta.text);
+      } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+        block.text = `${block.text || ""}${delta.partial_json}`;
+      } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+        if (block.type !== "thinking") block.type = "thinking";
+        block.thinking = `${block.thinking || ""}${delta.thinking}`;
+      } else if (delta.type === "signature_delta" && typeof delta.signature === "string") {
+        if (block.type !== "thinking") block.type = "thinking";
+        block.signature = `${block.signature || ""}${delta.signature}`;
+      }
+      this.blocks.set(index, block);
+      return;
+    }
+    if (event.type === "content_block_stop") {
+      const index = typeof event.index === "number" ? event.index : undefined;
+      if (index === undefined) this.sealOpenTools();
+      else this.seal(index);
+      return;
+    }
+    if (event.type === "message_stop") this.sealOpenTools();
+  }
+
+  private seal(index: number) {
+    const block = this.blocks.get(index);
+    if (!block) return;
+    this.blocks.delete(index);
+    if (block.type === "tool_use") {
+      let input: unknown = block.input ?? {};
+      if (typeof block.text === "string" && block.text.trim()) {
+        try {
+          input = JSON.parse(block.text);
+        } catch {
+          input = {};
+        }
+      }
+      const id = block.id || `tool_${index}`;
+      const name = block.name || "";
+      this.blocksOut.push({ type: "tool_use", id, name, input });
+      if (name === SUBMIT_SEQUENCES_TOOL.name) this.tools.push({ id, name, input });
+      return;
+    }
+    if (block.type === "text") {
+      this.blocksOut.push({ type: "text", text: block.text || "" });
+      return;
+    }
+    if (block.type === "thinking") {
+      this.blocksOut.push(thinkingBlock(block));
+      return;
+    }
+    if (block.type === "redacted_thinking") this.blocksOut.push(redactedBlock(block));
+  }
+
+  private sealOpenTools() {
+    for (const index of [...this.blocks.keys()]) this.seal(index);
+  }
+}
+
+export async function readAnthropicMessage(response: Response, onText?: (delta: string) => void): Promise<{ blocks: Block[]; tools: ToolUse[]; text: string }> {
+  const type = response.headers.get("content-type") || "";
+  if (!type.includes("text/event-stream")) {
+    const body = await response.json() as { content?: Block[] };
+    const reader = new AnthropicMessageReader(onText);
+    for (const [index, block] of (body.content ?? []).entries()) {
+      if (block.type === "text" && block.text) {
+        reader.text += block.text;
+        onText?.(block.text);
+        reader.blocksOut.push({ type: "text", text: block.text });
+      } else if (block.type === "tool_use") {
+        reader.blocksOut.push(block);
+        if (block.name === SUBMIT_SEQUENCES_TOOL.name && block.id) {
+          reader.tools.push({ id: block.id, name: block.name, input: block.input });
+        }
+      } else if (block.type === "thinking") {
+        reader.blocksOut.push(thinkingBlock(block));
+      } else if (block.type === "redacted_thinking") {
+        reader.blocksOut.push(redactedBlock(block));
+      }
+      void index;
+    }
+    return { blocks: reader.blocksOut, tools: reader.tools, text: reader.text };
+  }
+  const reader = new AnthropicMessageReader(onText);
+  const stream = response.body?.getReader();
+  if (!stream) return { blocks: [], tools: [], text: "" };
+  const decoder = new TextDecoder();
+  while (true) {
+    const { done, value } = await stream.read();
+    if (done) break;
+    reader.push(decoder.decode(value, { stream: true }));
+  }
+  reader.finish();
+  return { blocks: reader.blocksOut, tools: reader.tools, text: reader.text };
+}
+
+async function postAnthropic(input: {
+  apiKey: string;
+  model: string;
+  system: string;
+  messages: unknown[];
+  effort?: ScoutEffort | null;
+  fetchImpl: FetchImpl;
+}): Promise<Response> {
+  const response = await input.fetchImpl("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": input.apiKey,
+      "anthropic-version": ANTHROPIC_VERSION,
+    },
+    body: JSON.stringify(anthropicBody({
+      model: input.model,
+      system: input.system,
+      messages: input.messages,
+      effort: input.effort,
+    })),
+  });
+  if (!response.ok) {
+    await logModelFailure(response);
+    throw new Error("Scout could not reply just now.");
+  }
+  return response;
+}
+
+async function logModelFailure(response: Response) {
+  const detail = await response.text().catch(() => "");
+  console.error(`Scout model call failed ${response.status} ${detail.slice(0, 2000)}`);
+}
+
+export async function completeScout(input: {
+  provider: "anthropic" | "openai";
+  apiKey: string;
+  model: string;
+  system: string;
+  messages: ScoutMessage[];
+  effort?: ScoutEffort | null;
+  fetchImpl?: FetchImpl;
+  onText?: (delta: string) => void;
+  onTool?: (tool: ToolUse) => Promise<unknown>;
+}): Promise<string> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const messages = input.messages.length > 0 ? input.messages : [{ role: "user" as const, content: "The client opened Talk to Scout." }];
+  if (input.provider === "anthropic") {
+    const first = await readAnthropicMessage(await postAnthropic({ ...input, messages, fetchImpl }));
+    if (first.tools.length === 0 || !input.onTool) return first.text;
+    const results = [];
+    let saved = false;
+    for (const tool of first.tools) {
+      const result = await input.onTool(tool);
+      if (result && typeof result === "object" && (result as { ok?: boolean }).ok === true) saved = true;
+      results.push({
+        type: "tool_result",
+        tool_use_id: tool.id,
+        content: JSON.stringify(result),
+      });
+    }
+    if (saved) return "";
+    const follow = await readAnthropicMessage(await postAnthropic({
+      ...input,
+      fetchImpl,
+      messages: [...messages, { role: "assistant", content: first.blocks }, { role: "user", content: results }],
+    }));
+    return follow.text || first.text;
+  }
+  const response = await fetchImpl("https://api.openai.com/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${input.apiKey}`,
+    },
+    body: JSON.stringify({
+      model: input.model,
+      messages: [{ role: "system", content: input.system }, ...messages],
+    }),
+  });
+  if (!response.ok) {
+    await logModelFailure(response);
+    throw new Error("Scout could not reply just now.");
+  }
+  return textFromOpenAI(await response.json());
+}

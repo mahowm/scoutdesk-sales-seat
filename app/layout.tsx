@@ -13,8 +13,8 @@ const fraunces = Fraunces({
 });
 
 export const metadata: Metadata = {
-  title: "ScoutDesk sales seat",
-  description: "Client sales seat for ScoutDesk.",
+  title: "ScoutDesk",
+  description: "ScoutDesk for your leads and messages.",
   robots: { index: false, follow: false },
   icons: { icon: "/favicon.svg" },
 };

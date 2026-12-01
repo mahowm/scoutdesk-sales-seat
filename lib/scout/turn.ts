@@ -1,0 +1,427 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import sampleHandoff from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
+import { clientStepLabels, extractHandoff, handoffPayloads, type HandoffSequence } from "@/lib/scout/handoff";
+import { scoutHttpError } from "@/lib/scout/http";
+import { completeScout, readScoutLlm, type FetchImpl } from "@/lib/scout/llm";
+import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMessage } from "@/lib/scout/limiter";
+import { buildSystemPrompt } from "@/lib/scout/prompt";
+import { stripForClient, stripHidden } from "@/lib/scout/redact";
+import { handoffHash, type SaveMemory, type SavedSequence, type WebsiteMemory } from "@/lib/scout/idempotency";
+import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
+import { isBuildIntent, splitSuggestions } from "@/lib/scout/suggestions";
+import {
+  contextForMemory,
+  HISTORY_DATA_NOTE,
+  HISTORY_MODEL_CAP,
+  historyFromContext,
+  assistantClientMsgId,
+  isScoutSessionId,
+  modelMessagesFromHistory,
+  recordAssistantTurn,
+  scoutHistoryEnabled,
+  scoutHistoryFailure,
+} from "@/lib/scout/history";
+import { callRequestEnabled } from "@/lib/scout/call-request";
+import { normaliseWebsite, profileWebsiteEnabled } from "@/lib/sales/profile-website";
+import { chooseWebsiteBrief, mentionedWebsite, readClientWebsite } from "@/lib/scout/website";
+
+const CONFIRMATION = "Your sequence is with our team for a final check.";
+
+function sequenceNames(sequences: Array<{ label?: string; ref?: string }>): string[] {
+  return sequences.map((item) => item.label?.trim() || item.ref?.trim() || "").filter(Boolean);
+}
+
+/** Shown as soon as a new sequence is saved. No second model call. */
+export function savedReviewConfirmation(sequences: Array<{ label?: string; ref?: string }>): string {
+  const names = sequenceNames(sequences);
+  const who = names.length === 0 ? "Your sequence" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  const verb = names.length > 1 ? "are" : "is";
+  return `${who} ${verb} saved and with our team for review. We'll let you know when it's approved.`;
+}
+
+/** Shown when this session already saved the same sequence. */
+export function alreadyWithTeam(sequences: Array<{ label?: string; ref?: string }>): string {
+  const names = sequenceNames(sequences);
+  const who = names.length === 0 ? "Your sequence" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  const verb = names.length > 1 ? "are" : "is";
+  return `${who} ${verb} already with our team for review.`;
+}
+const OPENING = "The client opened Talk to Scout from their Sequences page. Start at stage 1. One question.";
+
+export type ScoutTurnResult = {
+  status: number;
+  body: {
+    error?: string;
+    manual?: boolean;
+    reply?: string;
+    suggestions?: string[];
+    handoff?: boolean;
+    sequences?: Array<{ ref: string; label: string; steps: string[] }>;
+  };
+};
+
+function withSuggestions(reply: string, extra?: Omit<ScoutTurnResult["body"], "reply" | "suggestions">): ScoutTurnResult["body"] {
+  const split = splitSuggestions(reply);
+  return { ...extra, reply: split.reply, suggestions: split.suggestions };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function cleanMessages(value: unknown): ScoutMessage[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const row = asRecord(item);
+    const role = row?.role === "assistant" ? "assistant" : row?.role === "user" ? "user" : null;
+    const content = typeof row?.content === "string" ? row.content : "";
+    return role && content.trim() ? [{ role, content }] : [];
+  });
+}
+
+function websiteFrom(context: unknown, latestUser: string): string {
+  const client = asRecord(asRecord(context)?.client);
+  const recorded = typeof client?.website === "string" ? client.website.trim() : "";
+  if (recorded) return recorded.startsWith("http") ? recorded : `https://${recorded}`;
+  return mentionedWebsite(latestUser);
+}
+
+function stubReply(messages: ScoutMessage[]): string {
+  const last = [...messages].reverse().find((item) => item.role === "user")?.content || "";
+  if (/warehouse|factor|roof|own the building|build it|go ahead/i.test(last)) {
+    return `Here is the draft.\n\n\`\`\`json\n${JSON.stringify(sampleHandoff)}\n\`\`\``;
+  }
+  return "Who is your ideal client?";
+}
+
+export type ScoutHooks = {
+  onText?: (delta: string) => void;
+  onPhase?: (phase: "thinking" | "building") => void;
+};
+
+async function saveHandoff(
+  supabase: SupabaseClient,
+  clientId: string,
+  actAs: string | null,
+  sequences: HandoffSequence[],
+  sessionId: string | null,
+  beforeSubmit?: (saved: Array<{ ref: string; label: string; steps: string[] }>) => Promise<void>,
+): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean }> {
+  const saved: Array<{ ref: string; label: string; steps: string[] }> = [];
+  const versions: string[] = [];
+  let submitted = true;
+  for (const payload of handoffPayloads(sequences)) {
+    const args: Record<string, unknown> = {
+      p_client_id: clientId,
+      p_handoff: payload,
+      p_act_as_session: actAs,
+    };
+    if (sessionId) args.p_scout_session_id = sessionId;
+    const created = await supabase.schema("sales").rpc("scout_create_sequence", args);
+    if (created.error) throw new Error(created.error.message);
+    const row = asRecord(created.data);
+    const ref = typeof row?.ref === "string" ? row.ref : "";
+    const versionId = typeof row?.version_id === "string" ? row.version_id : "";
+    const entry = payload.sequences[0];
+    const label = typeof entry?.client_label === "string" ? entry.client_label : typeof entry?.name === "string" ? entry.name : "Sequence";
+    saved.push({ ref, label, steps: clientStepLabels(entry) });
+    if (!versionId) submitted = false;
+    else versions.push(versionId);
+  }
+  if (beforeSubmit && saved.length > 0) await beforeSubmit(saved);
+  for (const versionId of versions) {
+    const sent = await supabase.schema("sales").rpc("submit_sequence_for_approval", {
+      p_version_id: versionId,
+      p_note: "Sent from the Scout chat.",
+      p_act_as_session: actAs,
+    });
+    if (sent.error) submitted = false;
+  }
+  return { saved, submitted };
+}
+
+type ScoutReady = {
+  supabase: SupabaseClient;
+  userId: string;
+  clientId: string;
+  actAs: string | null;
+  sessionId: string;
+  messages: ScoutMessage[];
+  latestUser: string;
+  llm: Exclude<ReturnType<typeof readScoutLlm>, { missing: true }>;
+  fetchImpl?: FetchImpl;
+  saveMemory?: SaveMemory;
+  callRequest: boolean;
+  env?: Record<string, string | undefined>;
+  websiteMemory?: WebsiteMemory;
+  jobId?: string;
+};
+
+export async function openScoutTurn(input: {
+  supabase: SupabaseClient;
+  userId: string;
+  body: unknown;
+  env?: Record<string, string | undefined>;
+  fetchImpl?: FetchImpl;
+  saveMemory?: SaveMemory;
+  websiteMemory?: WebsiteMemory;
+  skipRateLimit?: boolean;
+}): Promise<ScoutTurnResult | ScoutReady> {
+  const limits = scoutLimits(input.env);
+  const llm = readScoutLlm(input.env);
+  if (llm.missing) return scoutHttpError("missing_key");
+
+  const body = asRecord(input.body) ?? {};
+  const historyOn = scoutHistoryEnabled(input.env);
+  const messages = historyOn ? [] : trimHistory(cleanMessages(body.messages), limits.maxHistory);
+  const latestUser = [...messages].reverse().find((item) => item.role === "user");
+  if (!historyOn && latestUser && messageTooLong(latestUser.content, limits.maxChars)) return scoutHttpError("too_long");
+
+  if (!input.skipRateLimit) {
+    const limit = sharedLimiter(limits).take(input.userId);
+    if (!limit.ok) return scoutHttpError("rate");
+  }
+
+  const actAs = typeof body.actAsSession === "string" && body.actAsSession ? body.actAsSession : null;
+  const profileCall = await input.supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
+  if (profileCall.error) return { status: 403, body: { error: "This sign-in cannot open Scout.", manual: true } };
+  const memberships = Array.isArray(asRecord(profileCall.data)?.memberships) ? asRecord(profileCall.data)?.memberships as unknown[] : [];
+  const ids = memberships.flatMap((item) => {
+    const id = asRecord(item)?.client_id;
+    return typeof id === "string" ? [id] : [];
+  });
+  const requested = typeof body.clientId === "string" ? body.clientId : "";
+  const clientId = requested && ids.includes(requested) ? requested : ids[0] || "";
+  if (!clientId) return { status: 403, body: { error: "This sign-in is not linked to a client.", manual: true } };
+  const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+  if (historyOn && !isScoutSessionId(sessionId)) {
+    return { status: 422, body: { error: "Scout could not find this chat. Close it and start again.", manual: true } };
+  }
+  return {
+    supabase: input.supabase,
+    userId: input.userId,
+    clientId,
+    actAs,
+    sessionId,
+    messages,
+    latestUser: latestUser?.content || "",
+    llm,
+    fetchImpl: input.fetchImpl,
+    saveMemory: input.saveMemory,
+    callRequest: callRequestEnabled(input.env),
+    env: input.env,
+    websiteMemory: input.websiteMemory,
+  };
+}
+
+export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Promise<ScoutTurnResult> {
+  const { supabase, clientId, actAs, llm } = ready;
+  const historyOn = scoutHistoryEnabled(ready.env);
+  const contextArgs: Record<string, unknown> = { p_client_id: clientId, p_act_as_session: actAs };
+  if (historyOn) contextArgs.p_scout_session_id = ready.sessionId;
+  const contextCall = await supabase.schema("sales").rpc("scout_get_context", contextArgs);
+  if (historyOn && contextCall.error) {
+    return { status: 422, body: { error: scoutHistoryFailure(contextCall.error).message, manual: true } };
+  }
+  const context = contextCall.error ? null : contextCall.data;
+  const storedHistory = historyOn ? historyFromContext(context) : null;
+  const historyMessages = storedHistory ? modelMessagesFromHistory(storedHistory.messages, HISTORY_MODEL_CAP) : [];
+  const messages = historyOn ? historyMessages : ready.messages;
+  const latestFromHistory = [...historyMessages].reverse().find((item) => item.role === "user")?.content || "";
+  if (historyOn) ready.latestUser = latestFromHistory;
+  const stored = ready.sessionId && ready.websiteMemory
+    ? await ready.websiteMemory.recall(ready.userId, ready.sessionId)
+    : null;
+  const given = mentionedWebsite(ready.latestUser);
+  const recorded = websiteFrom(context, "");
+  const site = given || recorded || stored?.url || "";
+  let fetched = "";
+  const sameStored = Boolean(stored && site && stored.url.replace(/\/$/, "") === site.replace(/\/$/, "") && !given);
+  if (site && !sameStored) {
+    try {
+      fetched = await readClientWebsite(site);
+    } catch {
+      fetched = "";
+    }
+    if (fetched && ready.sessionId && ready.websiteMemory) {
+      await ready.websiteMemory.remember(ready.userId, ready.sessionId, { url: site, brief: fetched });
+    }
+  }
+  const preRead = chooseWebsiteBrief({ stored, site, given: Boolean(given), fetched });
+  if (given && profileWebsiteEnabled(ready.env)) {
+    try {
+      const mine = await supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
+      const memberships = Array.isArray((mine.data as { memberships?: unknown } | null)?.memberships)
+        ? (mine.data as { memberships: { client_id?: string; can_edit_website?: boolean }[] }).memberships
+        : [];
+      const editable = memberships.filter((item) => item.can_edit_website && item.client_id);
+      const target = editable.find((item) => item.client_id === clientId) || editable[0];
+      if (target?.client_id) {
+        const args: Record<string, unknown> = { p_website: normaliseWebsite(given), p_act_as_session: actAs };
+        if (memberships.length > 1) args.p_client_id = target.client_id;
+        await supabase.schema("sales").rpc("upsert_my_profile", args);
+      }
+    } catch {
+      // The chat still continues if the website could not be stored.
+    }
+  }
+
+  const memory = JSON.stringify(stripHidden(contextForMemory(context)) ?? {}).slice(0, 8000);
+  const system = `${buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest })}${historyOn ? `\n\n${HISTORY_DATA_NOTE}` : ""}`;
+  const modelMessages = messages.length > 0 ? messages : [{ role: "user" as const, content: OPENING }];
+  const attachSession = historyOn ? ready.sessionId : null;
+  const rememberReply = async (rows: Array<{ ref: string; label: string; steps: string[] }>) => {
+    if (!attachSession || !ready.jobId) return;
+    await recordAssistantTurn({
+      supabase,
+      sessionId: attachSession,
+      actAs,
+      clientMsgId: assistantClientMsgId(ready.jobId),
+      content: savedReviewConfirmation(rows),
+      suggestions: [],
+    });
+  };
+
+  if (ready.sessionId && ready.saveMemory && isBuildIntent(ready.latestUser)) {
+    const prior = await ready.saveMemory.recallSession(ready.userId, ready.sessionId);
+    if (prior && prior.length > 0) {
+      return {
+        status: 200,
+        body: withSuggestions(alreadyWithTeam(prior), {
+          handoff: true,
+          manual: false,
+          sequences: prior.map((item) => ({ ref: item.ref, label: item.label, steps: item.steps })),
+        }),
+      };
+    }
+  }
+
+  const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; duplicate: boolean } | null } = { current: null };
+  let toolFailed = false;
+  let completion = "";
+  try {
+    completion = llm.stub
+      ? stubReply(modelMessages)
+      : await completeScout({
+        provider: llm.provider,
+        apiKey: llm.apiKey,
+        model: llm.model,
+        system,
+        messages: modelMessages,
+        effort: llm.effort,
+        fetchImpl: ready.fetchImpl,
+        onText: hooks?.onText,
+        onTool: async (tool) => {
+          hooks?.onPhase?.("building");
+          const sequences = sequencesFromTool(tool.input);
+          if (sequences.length === 0) {
+            toolFailed = true;
+            return { ok: false, error: "No sequence was included." };
+          }
+          const hash = handoffHash(tool.input);
+          const prior = ready.sessionId && ready.saveMemory
+            ? await ready.saveMemory.recall(ready.userId, ready.sessionId, hash)
+            : null;
+          if (prior && prior.length > 0) {
+            savedBox.current = {
+              saved: prior.map((item) => ({ ref: item.ref, label: item.label, steps: item.steps })),
+              submitted: prior.every((item) => item.submitted),
+              duplicate: true,
+            };
+            return {
+              ok: true,
+              duplicate: true,
+              submitted: prior.every((item) => item.submitted),
+              sequences: prior.map((item) => ({ ref: item.ref, label: item.label })),
+            };
+          }
+          try {
+            const saved = await saveHandoff(supabase, clientId, actAs, sequences, attachSession, rememberReply);
+            savedBox.current = { ...saved, duplicate: false };
+            if (ready.sessionId && ready.saveMemory && saved.saved.length > 0) {
+              const rows: SavedSequence[] = saved.saved.map((item) => ({ ...item, submitted: saved.submitted }));
+              await ready.saveMemory.remember(ready.userId, ready.sessionId, hash, rows);
+            }
+            return {
+              ok: saved.saved.length > 0,
+              submitted: saved.submitted,
+              sequences: saved.saved.map((item) => ({ ref: item.ref, label: item.label })),
+            };
+          } catch (err) {
+            toolFailed = true;
+            savedBox.current = null;
+            return { ok: false, error: stripForClient(err instanceof Error ? err.message : "The sequence was not saved.") };
+          }
+        },
+      });
+  } catch {
+    const done = savedBox.current;
+    if (done && done.saved.length > 0) {
+      return {
+        status: 200,
+        body: {
+          ...withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : savedReviewConfirmation(done.saved), {
+            handoff: true,
+            manual: false,
+            sequences: done.saved,
+          }),
+        },
+      };
+    }
+    return { status: 502, body: { error: "Scout could not reply just now. You can fill in the form instead.", manual: true } };
+  }
+
+  if (!llm.stub) {
+    const done = savedBox.current;
+    const saved = done !== null && done.saved.length > 0;
+    let reply = withoutUnsavedClaims(stripForClient(completion), saved).trim();
+    if (done && done.saved.length > 0) {
+      return {
+        status: 200,
+        body: withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : savedReviewConfirmation(done.saved), {
+          handoff: true,
+          manual: false,
+          sequences: done.saved,
+        }),
+      };
+    }
+    if (toolFailed) {
+      reply = `${reply}\n\nScout could not save that sequence. You can fill in the form instead.`.trim();
+      return { status: 200, body: withSuggestions(reply, { handoff: false, manual: true }) };
+    }
+    return { status: 200, body: withSuggestions(reply || "Who is your ideal client?", { handoff: false, manual: false }) };
+  }
+
+  const extracted = extractHandoff(completion);
+  if (extracted.sequences.length === 0) {
+    return { status: 200, body: withSuggestions(stripForClient(extracted.visible) || "Who is your ideal client?", { handoff: false, manual: false }) };
+  }
+  try {
+    const saved = await saveHandoff(supabase, clientId, actAs, extracted.sequences, attachSession, rememberReply);
+    const reply = [stripForClient(extracted.visible), saved.submitted ? CONFIRMATION : "The draft is saved. Open it and press Submit when you are ready."].filter(Boolean).join("\n\n");
+    return { status: 200, body: withSuggestions(reply, { handoff: saved.submitted, manual: false, sequences: saved.saved }) };
+  } catch {
+    return {
+      status: 200,
+      body: withSuggestions(`${withoutUnsavedClaims(stripForClient(extracted.visible), false)}\n\nScout could not save that sequence. You can fill in the form instead.`.trim(), {
+        handoff: false,
+        manual: true,
+      }),
+    };
+  }
+}
+
+export async function runScoutTurn(input: {
+  supabase: SupabaseClient;
+  userId: string;
+  body: unknown;
+  env?: Record<string, string | undefined>;
+  fetchImpl?: FetchImpl;
+  hooks?: ScoutHooks;
+  saveMemory?: SaveMemory;
+  skipRateLimit?: boolean;
+}): Promise<ScoutTurnResult> {
+  const opened = await openScoutTurn(input);
+  if ("status" in opened) return opened;
+  return finishScoutTurn(opened, input.hooks);
+}

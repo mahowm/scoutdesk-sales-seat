@@ -4,10 +4,11 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useDesk } from "@/components/desk-provider";
+import { ScoutChat } from "@/components/sequences/scout-chat";
 import { ScoutSequencePanel } from "@/components/sequences/scout-panel";
 import { Button, EmptyState, Notice } from "@/components/ui";
 import { formatWhen } from "@/lib/format";
-import { createSequenceDraft, listSequences } from "@/lib/sequences/api";
+import { listSequences } from "@/lib/sequences/api";
 import {
   SEQUENCE_STATUSES,
   clientMayWrite,
@@ -31,8 +32,8 @@ export function SequenceList() {
   const [canEdit, setCanEdit] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [scout, setScout] = useState<{ sessionId: string | null; ref: string | null } | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [chat, setChat] = useState(false);
+  const [manual, setManual] = useState(false);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -58,39 +59,23 @@ export function SequenceList() {
 
   const writable = clientMayWrite({ role, canEdit, readOnly });
 
-  async function addSequence() {
-    if (!clientId) return;
-    setCreating(true);
-    setError(null);
-    try {
-      const result = await createSequenceDraft(supabase, actAsSession, { clientId, name: "New sequence" });
-      const row = result && typeof result === "object" ? (result as Record<string, unknown>) : {};
-      setScout({
-        sessionId: typeof row.scout_session_id === "string" ? row.scout_session_id : "",
-        ref: typeof row.ref === "string" ? row.ref : null,
-      });
-      load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "The sequence was not created.");
-    } finally {
-      setCreating(false);
-    }
-  }
-
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-serif text-3xl">Sequences</h1>
-          <p className="mt-1 text-sm text-muted">Lead source sequences for this client. Approval puts a version live.</p>
+          <p className="mt-1 text-sm text-muted">Scout is your ScoutDesk assistant. Tell it what you sell and it drafts how we find your leads.</p>
         </div>
         {writable && clientId ? (
-          <Button type="button" disabled={creating} onClick={() => void addSequence()}>
-            {creating ? "Opening…" : "+ Add a lead source sequence"}
-          </Button>
+          <div className="flex flex-col items-end gap-2">
+            <Button type="button" onClick={() => { setManual(false); setChat(true); }}>Talk to Scout</Button>
+            <button type="button" className="text-sm text-muted underline" onClick={() => { setChat(false); setManual(true); }}>
+              Prefer to fill in a form?
+            </button>
+          </div>
         ) : null}
       </div>
-      <div className="flex gap-2 overflow-x-auto" role="tablist" aria-label="Status">
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Status">
         {SEQUENCE_STATUSES.map((item) => (
           <button
             key={item.id || "all"}
@@ -109,7 +94,7 @@ export function SequenceList() {
       {!loading && !error && cards.length === 0 ? (
         <EmptyState
           title="No sequences"
-          body={status ? "Nothing matches this status." : "No lead source sequences yet."}
+          body={status ? "Nothing matches this status." : "Tell Scout what you sell. It drafts how we find your leads, then a person checks it before anything goes live."}
         />
       ) : null}
       <ul className="grid gap-3">
@@ -145,14 +130,26 @@ export function SequenceList() {
           );
         })}
       </ul>
-      {scout && clientId ? (
+      {chat && clientId ? (
+        <ScoutChat
+          supabase={supabase}
+          userId={profile?.user_id || ""}
+          clientId={clientId}
+          actAsSession={actAsSession}
+          phone={profile?.profile?.phone}
+          onClose={() => setChat(false)}
+          onManual={() => { setChat(false); setManual(true); }}
+          onSaved={() => load()}
+        />
+      ) : null}
+      {manual && clientId ? (
         <ScoutSequencePanel
           clientId={clientId}
           session={actAsSession}
           supabase={supabase}
-          scoutSessionId={scout.sessionId}
-          sequenceRef={scout.ref}
-          onClose={() => { setScout(null); load(); }}
+          scoutSessionId={null}
+          sequenceRef={null}
+          onClose={() => setManual(false)}
           onCreated={(ref) => router.push(`/sequences/${ref}`)}
         />
       ) : null}

@@ -189,7 +189,7 @@ export function LeadList() {
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-serif text-4xl">Leads</h1>
-          <p className="mt-1 text-muted">Pipeline for the companies allocated to you.</p>
+          <p className="mt-1 text-muted">Companies we have found for you.</p>
         </div>
         <div className="flex rounded-full border border-line bg-card p-1">
           {(["board", "table"] as const).map((item) => (
@@ -210,9 +210,9 @@ export function LeadList() {
         {ALL_STAGES.map((stage) => (
           <button
             key={stage}
-            className={cx("btn", stages.includes(stage) ? "btn-primary" : "btn-secondary")}
+            className={cx("btn", leads && leads.length > 0 && stages.includes(stage) ? "btn-primary" : "btn-secondary")}
             onClick={() => toggleStage(stage)}
-            aria-pressed={stages.includes(stage)}
+            aria-pressed={Boolean(leads && leads.length > 0 && stages.includes(stage))}
           >
             {stageLabel(stage)}
           </button>
@@ -223,7 +223,12 @@ export function LeadList() {
       {readOnly ? <Notice>This act-as session is read only, so leads stay in their columns.</Notice> : null}
       {leads === null && !error ? <p className="text-muted">Loading leads…</p> : null}
       {leads && visible.length === 0 ? (
-        <EmptyState title="Nothing in this view" body="Try another stage, or check back when the next allocation lands." />
+        <EmptyState
+          title={leads.length === 0 ? "No leads yet" : "Nothing in this view"}
+          body={leads.length === 0
+            ? "Your first 10 leads are being prepared. We'll email you when they're ready."
+            : "Try another stage."}
+        />
       ) : null}
       {view === "board" && visible.length > 0 ? (
         <LeadBoard
@@ -254,7 +259,7 @@ export function LeadList() {
               <tr>
                 <th className="px-3 py-2 font-medium">Company</th>
                 <th className="px-3 py-2 font-medium">Stage</th>
-                <th className="px-3 py-2 font-medium">Allocation</th>
+                <th className="px-3 py-2 font-medium">Time left</th>
                 <th className="px-3 py-2 font-medium">Contacts</th>
                 <th className="px-3 py-2 font-medium">Published</th>
               </tr>

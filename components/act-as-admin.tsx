@@ -226,12 +226,12 @@ export function ActAsHistory() {
   return (
     <div className="grid gap-4">
       <header>
-        <h1 className="font-serif text-4xl">Act-as history</h1>
-        <p className="mt-2 text-muted">Sessions where staff opened your client. Open a row for the audit of each call.</p>
+        <h1 className="font-serif text-4xl">Support access log</h1>
+        <p className="mt-2 text-muted">Times our support team opened your account to help you.</p>
       </header>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {rows === null && !error ? <p className="text-muted">Loading sessions…</p> : null}
-      {rows && rows.length === 0 ? <p className="text-muted">No act-as sessions on your client.</p> : null}
+      {rows && rows.length === 0 ? <p className="text-muted">No one from support has opened your account yet.</p> : null}
       {rows && rows.length > 0 ? (
         <div className="card overflow-x-auto">
           <table className="w-full min-w-[52rem] text-left text-sm">
