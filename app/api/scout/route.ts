@@ -5,6 +5,7 @@ import { publicEnv } from "@/lib/supabase/env";
 import { createClient as createCookieClient } from "@/lib/supabase/server";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 function json(status: number, body: unknown) {
   return Response.json(body, { status });

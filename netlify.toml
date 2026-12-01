@@ -1,2 +1,7 @@
 [build]
   command = "npm run build"
+
+# Scout calls Claude with adaptive thinking. The platform default is about
+# 10 seconds, which cuts that reply off. 60 seconds is the synchronous maximum.
+[functions]
+  timeout = 60

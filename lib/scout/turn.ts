@@ -148,6 +148,7 @@ export async function runScoutTurn(input: {
         model: llm.model,
         system,
         messages: modelMessages,
+        effort: llm.effort,
       });
   } catch {
     return { status: 502, body: { error: "Scout could not reply just now. You can fill in the form instead.", manual: true } };
