@@ -2,7 +2,10 @@
 
 import { useState } from "react";
 import { linkedInInputIssue, phoneIssue, profileRequiredIssues } from "@/lib/compliance";
+import { websiteInputIssue } from "@/lib/sales/profile-website";
 import type { ProfileInput, UserProfile } from "@/lib/sales/types";
+
+export type CompanyWebsite = { clientId: string; clientName: string; website: string };
 import { Button, Field, Notice } from "@/components/ui";
 
 const REQUIRED: { key: keyof ProfileInput; label: string; hint?: string }[] = [
@@ -62,6 +65,7 @@ export function ProfileForm({
   busy,
   serverError,
   submitLabel,
+  websites,
   onSubmit,
   onSkip,
 }: {
@@ -72,12 +76,14 @@ export function ProfileForm({
   busy?: boolean;
   serverError?: string | null;
   submitLabel: string;
-  onSubmit: (input: ProfileInput) => Promise<void>;
+  websites?: CompanyWebsite[];
+  onSubmit: (input: ProfileInput, websites?: { clientId: string; website: string }[]) => Promise<void>;
   onSkip?: () => void;
 }) {
   const [form, setForm] = useState(initial);
   const [languages, setLanguages] = useState(initial.languages.join(", "));
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [sites, setSites] = useState(websites ?? []);
 
   function set<K extends keyof ProfileInput>(key: K, value: ProfileInput[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -100,9 +106,16 @@ export function ProfileForm({
     if (languageList.length > 10 || languageList.some((item) => item.length > 40)) {
       nextErrors.languages = "Up to 10 languages, 40 characters each.";
     }
+    for (const site of sites) {
+      const issue = websiteInputIssue(site.website);
+      if (issue) nextErrors[`website:${site.clientId}`] = issue;
+    }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length) return;
-    await onSubmit({ ...form, languages: languageList });
+    await onSubmit(
+      { ...form, languages: languageList },
+      sites.length ? sites.map((site) => ({ clientId: site.clientId, website: site.website })) : undefined,
+    );
   }
 
   return (
@@ -141,6 +154,16 @@ export function ProfileForm({
               onChange={(event) => set(field.key, event.target.value)}
             />
           )}
+        </Field>
+      ))}
+      {sites.map((site) => (
+        <Field key={site.clientId} label={sites.length > 1 ? `Company website · ${site.clientName}` : "Company website"} hint="Optional. https:// is added if you leave it off. Clear the field to remove it." error={errors[`website:${site.clientId}`]}>
+          <input
+            className="input"
+            inputMode="url"
+            value={site.website}
+            onChange={(event) => setSites((current) => current.map((item) => item.clientId === site.clientId ? { ...item, website: event.target.value } : item))}
+          />
         </Field>
       ))}
       <Field label="Languages" hint="Optional. Separate them with commas." error={errors.languages}>

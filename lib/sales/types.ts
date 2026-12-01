@@ -34,6 +34,8 @@ export type Membership = {
   branch_id?: string | null;
   branch_name?: string | null;
   all_branches?: boolean | null;
+  client_website?: string | null;
+  can_edit_website?: boolean | null;
 };
 
 export type UserProfile = {

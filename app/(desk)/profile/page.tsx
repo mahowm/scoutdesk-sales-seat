@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ProfileForm, profileToInput } from "@/components/profile-form";
 import { useDesk } from "@/components/desk-provider";
 import { formatWhen } from "@/lib/format";
@@ -11,8 +11,29 @@ export default function ProfilePage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [websiteOn, setWebsiteOn] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/profile/website")
+      .then((response) => response.json())
+      .then((body: { enabled?: boolean }) => {
+        if (!cancelled && body?.enabled === true) setWebsiteOn(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   if (!profile) return null;
+  const websites = websiteOn
+    ? (profile.memberships ?? []).filter((item) => item.can_edit_website).map((item) => ({
+      clientId: item.client_id,
+      clientName: item.client_name,
+      website: item.client_website ?? "",
+    }))
+    : undefined;
 
   return (
     <div className="grid max-w-2xl gap-5">
@@ -38,7 +59,7 @@ export default function ProfilePage() {
       {readOnly ? <p className="text-sm text-warn">This act-as session is read only, so the profile cannot be saved.</p> : null}
       {saved ? <p className="text-sm text-pine">Profile saved.</p> : null}
       <ProfileForm
-        key={`${profile.user_id}:${profile.profile?.updated_at ?? "new"}`}
+        key={`${profile.user_id}:${profile.profile?.updated_at ?? "new"}:${websiteOn ? "web" : "plain"}`}
         initial={profileToInput(profile.profile)}
         email={profile.email}
         missing={profile.missing_required}
@@ -46,7 +67,8 @@ export default function ProfilePage() {
         busy={busy}
         serverError={error}
         submitLabel="Save profile"
-        onSubmit={async (input) => {
+        websites={websites}
+        onSubmit={async (input, companySites) => {
           if (readOnly) {
             setError("This act-as session is read only.");
             return;
@@ -55,7 +77,17 @@ export default function ProfilePage() {
           setSaved(false);
           setError(null);
           try {
-            const result = await sales.upsertMyProfile(input);
+            const [first, ...rest] = companySites ?? [];
+            const result = await sales.upsertMyProfile(input, first ? { enabled: true, value: first.website, clientId: first.clientId } : undefined);
+            if (result.applied) {
+              for (const site of rest) {
+                const next = await sales.setClientWebsite(site.clientId, site.website.trim() ? site.website : "");
+                if (!next.applied) {
+                  setError(next.errors?.join(" ") || next.error || "The website was not saved.");
+                  return;
+                }
+              }
+            }
             if (!result.applied) {
               setError(result.errors?.join(" ") || result.error || "The profile was not saved.");
               return;

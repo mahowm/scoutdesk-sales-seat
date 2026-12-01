@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { recordOutcomeArgs } from "@/lib/sales/outcome-args";
+import { normaliseWebsite, upsertProfileArgs } from "@/lib/sales/profile-website";
 import type {
   ActAsAuditRow,
   ActAsEndResult,
@@ -171,18 +172,14 @@ export function createSalesClient(supabase: SupabaseClient, actAsSession: string
       });
     },
 
-    upsertMyProfile(input: ProfileInput) {
+    upsertMyProfile(input: ProfileInput, website?: { enabled: boolean; value?: string | null; clientId?: string | null }) {
+      return call<ProfileWriteResult>(supabase, SALES_RPC.upsertMyProfile, upsertProfileArgs(input, session, website));
+    },
+
+    setClientWebsite(clientId: string, website: string) {
       return call<ProfileWriteResult>(supabase, SALES_RPC.upsertMyProfile, {
-        p_display_name: input.display_name,
-        p_job_title: input.job_title,
-        p_area_covered: input.area_covered,
-        p_phone: input.phone,
-        p_linkedin_url: input.linkedin_url,
-        p_about: input.about,
-        p_products_focus: input.products_focus,
-        p_tone_preferences: input.tone_preferences,
-        p_sign_off: input.sign_off,
-        p_languages: input.languages,
+        p_website: normaliseWebsite(website),
+        p_client_id: clientId,
         p_act_as_session: session,
       });
     },
