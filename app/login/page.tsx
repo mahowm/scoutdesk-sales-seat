@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { pathUsingAccessStatus } from "@/lib/auth/access-status";
-import { emailCodeError, pathAfterEmailCode, resendCooldownSeconds } from "@/lib/auth/guard";
+import { EMAIL_NOT_FOUND, emailCodeError, INVITE_CODE_HINT, otpSendFailure, pathAfterEmailCode, resendCooldownSeconds, verifyEmailCode } from "@/lib/auth/guard";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button, Field, Notice } from "@/components/ui";
@@ -16,6 +16,7 @@ function LoginForm() {
   const [error, setError] = useState<string | null>(params.get("error"));
   const [busy, setBusy] = useState(false);
   const [codeSent, setCodeSent] = useState(params.get("step") === "code" || Boolean(params.get("email")));
+  const [usingInvite, setUsingInvite] = useState(false);
   const [sentAt, setSentAt] = useState<number | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -47,9 +48,17 @@ function LoginForm() {
     });
     setBusy(false);
     if (signInError) {
-      setError(emailCodeError(signInError.message));
+      const failure = otpSendFailure(signInError);
+      if (failure === "invite") {
+        setUsingInvite(true);
+        setCodeSent(true);
+        setError(null);
+        return;
+      }
+      setError(failure === "missing" ? EMAIL_NOT_FOUND : emailCodeError(signInError.message));
       return;
     }
+    setUsingInvite(false);
     setCodeSent(true);
     setSentAt(Date.now());
   }
@@ -62,11 +71,7 @@ function LoginForm() {
     setError(null);
     const emailAddress = email.trim();
     const token = code.trim();
-    // The first code is an invite. A later email code fails that check and falls back.
-    let verifyError = (await supabase.auth.verifyOtp({ email: emailAddress, token, type: "invite" })).error;
-    if (verifyError) {
-      verifyError = (await supabase.auth.verifyOtp({ email: emailAddress, token, type: "email" })).error;
-    }
+    const { error: verifyError } = await verifyEmailCode((type) => supabase.auth.verifyOtp({ email: emailAddress, token, type }));
     if (verifyError) {
       setBusy(false);
       setError(emailCodeError(verifyError.message));
@@ -97,7 +102,9 @@ function LoginForm() {
           {error ? <Notice tone="danger">{error}</Notice> : null}
           {codeSent ? (
             <form onSubmit={(event) => void verifyCode(event)} className="grid gap-3">
-              <p className="text-sm text-muted">We sent a 6-digit code to {email.trim() || "your email"}.</p>
+              <p className="text-sm text-muted">
+                {usingInvite ? INVITE_CODE_HINT : `We sent a 6-digit code to ${email.trim() || "your email"}.`}
+              </p>
               <Field label="Email">
                 <input className="input" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" />
               </Field>
@@ -130,6 +137,18 @@ function LoginForm() {
                 <input className="input" type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
               </Field>
               <Button type="submit" disabled={busy}>{busy ? "Sending…" : "Send me a code"}</Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => {
+                  setUsingInvite(true);
+                  setCodeSent(true);
+                  setError(null);
+                }}
+              >
+                I already have a code
+              </Button>
             </form>
           )}
           <p className="text-sm text-muted">

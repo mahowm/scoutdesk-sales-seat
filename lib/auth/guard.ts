@@ -88,6 +88,38 @@ export function authRedirect(input: { path: string; aal: Assurance }): string | 
   return null;
 }
 
+export const INVITE_CODE_HINT = "Use the 6-digit code from your ScoutDesk invite email.";
+export const EMAIL_NOT_FOUND = "We couldn't find that email. Use the address you were invited with.";
+
+export const VERIFY_CODE_TYPES = ["invite", "email", "signup"] as const;
+
+export type OtpSendFailure = "invite" | "missing" | "message";
+
+/** An invited person who is not confirmed yet cannot be sent a new code while sign-ups are off. */
+export function otpSendFailure(error: { message?: string | null; code?: string | null }): OtpSendFailure {
+  const code = (error.code || "").toLowerCase();
+  const lower = (error.message || "").trim().toLowerCase();
+  if (
+    code === "signup_disabled"
+    || /signup_disabled|signups not allowed|not confirmed|unconfirmed|email_not_confirmed/.test(lower)
+    || (/exist/.test(lower) && /confirm/.test(lower))
+  ) return "invite";
+  if (code === "user_not_found" || /user not found|email not found|not registered/.test(lower)) return "missing";
+  return "message";
+}
+
+export async function verifyEmailCode(
+  verify: (type: (typeof VERIFY_CODE_TYPES)[number]) => Promise<{ error: { message: string } | null }>,
+): Promise<{ error: { message: string } | null }> {
+  let last: { message: string } | null = null;
+  for (const type of VERIFY_CODE_TYPES) {
+    const result = await verify(type);
+    if (!result.error) return { error: null };
+    last = result.error;
+  }
+  return { error: last };
+}
+
 export function emailCodeError(message: string | null | undefined): string {
   const text = message?.trim() || "";
   const lower = text.toLowerCase();
@@ -95,7 +127,7 @@ export function emailCodeError(message: string | null | undefined): string {
   if (/rate|too many|once every|limit/.test(lower)) return "Too many attempts. Wait a minute, then send a new code.";
   if (/expir/.test(lower)) return "That code has expired. Send a new one.";
   if (/invalid|otp|token|not match/.test(lower)) return "That code is not right. Check the email and try again.";
-  if (/signup|not found|not allowed/.test(lower)) return "We couldn't find that email. Use the address you were invited with.";
+  if (otpSendFailure({ message: text }) === "missing") return EMAIL_NOT_FOUND;
   return text;
 }
 

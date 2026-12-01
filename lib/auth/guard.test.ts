@@ -4,7 +4,11 @@ import {
   AAL_WAIT_MESSAGE,
   authRedirect,
   clientAalFailureAction,
+  EMAIL_NOT_FOUND,
   emailCodeError,
+  INVITE_CODE_HINT,
+  otpSendFailure,
+  verifyEmailCode,
   mfaMode,
   destinationFromAccess,
   pathAfterEmailCode,
@@ -74,7 +78,9 @@ test("the login screen is email-code only", async () => {
   assert.equal(source.includes("signInWithPassword"), false);
   assert.equal(source.includes('type="password"'), false);
   assert.equal(source.includes("shouldCreateUser: false"), true);
-  assert.ok(source.indexOf('type: "invite"') >= 0 && source.indexOf('type: "invite"') < source.indexOf('type: "email"'));
+  assert.match(source, /verifyEmailCode/);
+  assert.match(source, /I already have a code/);
+  assert.match(source, /INVITE_CODE_HINT/);
   assert.match(source, /New to ScoutDesk\?/);
   assert.match(source, /href="https:\/\/scoutdesk\.co\.uk\/#offer"/);
   assert.equal(source.includes('target="_blank"'), false);
@@ -84,6 +90,32 @@ test("staff without a factor enrol, clients do not see a QR", () => {
   assert.equal(mfaMode({ hasVerifiedFactor: true, nextPath: "/admin" }), "challenge");
   assert.equal(mfaMode({ hasVerifiedFactor: false, nextPath: "/admin" }), "enroll");
   assert.equal(mfaMode({ hasVerifiedFactor: false, nextPath: null }), "optional");
+});
+
+test("an unconfirmed invite opens the code step, and an unknown address does not", () => {
+  assert.equal(otpSendFailure({ code: "signup_disabled", message: "Signups not allowed for this instance" }), "invite");
+  assert.equal(otpSendFailure({ message: "Email not confirmed" }), "invite");
+  assert.equal(otpSendFailure({ message: "User not found" }), "missing");
+  assert.equal(otpSendFailure({ code: "user_not_found", message: "User not found" }), "missing");
+  assert.equal(EMAIL_NOT_FOUND.includes("couldn't find that email"), true);
+  assert.equal(INVITE_CODE_HINT, "Use the 6-digit code from your ScoutDesk invite email.");
+  assert.equal(emailCodeError("User not found"), EMAIL_NOT_FOUND);
+  assert.equal(emailCodeError("Signups not allowed for this instance").includes("couldn't find"), false);
+});
+
+test("a code is checked as an invite, then an email code, then a signup code", async () => {
+  const tried: string[] = [];
+  const done = await verifyEmailCode(async (type) => {
+    tried.push(type);
+    return { error: type === "signup" ? null : { message: "invalid" } };
+  });
+  assert.deepEqual(tried, ["invite", "email", "signup"]);
+  assert.equal(done.error, null);
+  const stopped = await verifyEmailCode(async (type) => {
+    if (type === "email") return { error: null };
+    return { error: { message: "no" } };
+  });
+  assert.equal(stopped.error, null);
 });
 
 test("email code errors stay short", () => {
