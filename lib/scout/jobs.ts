@@ -6,12 +6,15 @@ import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurn
 import { publicEnv } from "@/lib/supabase/env";
 
 export const BUILDING_DRAFT = "Building your draft sequence…";
+export const STALE_JOB_MS = 120_000;
+export const STALE_JOB_ERROR = "Scout could not reply just now. You can fill in the form instead.";
 
 export type ScoutJob = {
   userId: string;
   status: "running" | "done" | "error";
   phase: "thinking" | "building" | "done";
   reply: string;
+  updatedAt?: number;
   error?: string;
   manual?: boolean;
   handoff?: boolean;
@@ -28,10 +31,47 @@ export async function readScoutJob(store: ScoutStore, userId: string, jobId: str
   return { ...job, reply: stripForClient(job.reply || "") };
 }
 
-export function scoutJobResponse(job: ScoutJob): Omit<ScoutJob, "userId"> {
-  const { userId, ...rest } = job;
+export function scoutJobResponse(job: ScoutJob, now = Date.now()): Omit<ScoutJob, "userId"> {
+  const stale = job.status === "running" && now - (job.updatedAt ?? 0) > STALE_JOB_MS;
+  const shown: ScoutJob = stale
+    ? { ...job, status: "error", phase: "done", manual: true, error: STALE_JOB_ERROR, reply: STALE_JOB_ERROR }
+    : job;
+  const { userId, ...rest } = shown;
   void userId;
   return rest;
+}
+
+/** Progress writes share one chain. A finished job drops anything that arrives later. */
+export function createJobWriter(store: ScoutStore, key: string, userId: string) {
+  let chain = Promise.resolve();
+  let finished = false;
+  const enqueue = (task: () => Promise<void>) => {
+    const run = chain.then(task, task);
+    chain = run.then(() => undefined, () => undefined);
+    return run;
+  };
+  const blank = (): ScoutJob => ({ userId, status: "running", phase: "thinking", reply: "", updatedAt: Date.now() });
+  return {
+    progress(patch: Partial<ScoutJob>) {
+      return enqueue(async () => {
+        if (finished) return;
+        const current = (await store.get(key) as ScoutJob | null) ?? blank();
+        if (finished || current.status === "done" || current.status === "error") {
+          finished = true;
+          return;
+        }
+        await store.set(key, { ...blank(), ...current, ...patch, userId, status: "running", updatedAt: Date.now() });
+      });
+    },
+    async terminal(patch: Partial<ScoutJob>) {
+      finished = true;
+      await enqueue(async () => {
+        const current = (await store.get(key) as ScoutJob | null) ?? blank();
+        if (current.status === "done" || current.status === "error") return;
+        await store.set(key, { ...blank(), ...current, ...patch, userId, updatedAt: Date.now() });
+      });
+    },
+  };
 }
 
 export async function executeScoutJob(input: {
@@ -55,15 +95,7 @@ export async function executeScoutJob(input: {
   if (userCall.error || !userId) return;
 
   const key = jobKey(userId, input.jobId);
-  const write = async (patch: Partial<ScoutJob>) => {
-    const current = (await input.store.get(key) as ScoutJob | null) ?? {
-      userId,
-      status: "running" as const,
-      phase: "thinking" as const,
-      reply: "",
-    };
-    await input.store.set(key, { ...current, ...patch, userId });
-  };
+  const writer = createJobWriter(input.store, key, userId);
 
   const opened = await openScoutTurn({
     supabase,
@@ -75,7 +107,7 @@ export async function executeScoutJob(input: {
     skipRateLimit: true,
   });
   if ("status" in opened) {
-    await write({
+    await writer.terminal({
       status: "error",
       phase: "done",
       error: opened.body.error,
@@ -85,25 +117,37 @@ export async function executeScoutJob(input: {
     return;
   }
 
-  await write({ status: "running", phase: "thinking", reply: "" });
+  await writer.progress({ status: "running", phase: "thinking", reply: "" });
   let reply = "";
   let lastWrite = 0;
-  const result: ScoutTurnResult = await finishScoutTurn(opened, {
-    onText: (delta) => {
-      reply += delta;
-      const now = Date.now();
-      if (now - lastWrite < 800) return;
-      lastWrite = now;
-      void write({ status: "running", phase: "thinking", reply: stripForClient(reply) });
-    },
-    onPhase: (phase) => {
-      void write({ status: "running", phase, reply: phase === "building" ? BUILDING_DRAFT : stripForClient(reply) });
-    },
-  });
+  let result: ScoutTurnResult;
+  try {
+    result = await finishScoutTurn(opened, {
+      onText: (delta) => {
+        reply += delta;
+        const now = Date.now();
+        if (now - lastWrite < 800) return;
+        lastWrite = now;
+        void writer.progress({ status: "running", phase: "thinking", reply: stripForClient(reply) });
+      },
+      onPhase: (phase) => {
+        void writer.progress({ status: "running", phase, reply: phase === "building" ? BUILDING_DRAFT : stripForClient(reply) });
+      },
+    });
+  } catch {
+    await writer.terminal({
+      status: "error",
+      phase: "done",
+      error: STALE_JOB_ERROR,
+      manual: true,
+      reply: STALE_JOB_ERROR,
+    });
+    return;
+  }
   const sequences = result.body.sequences ?? [];
   const saved = sequences.length > 0;
   const finalReply = stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || ""));
-  await write({
+  await writer.terminal({
     status: saved || result.status === 200 ? "done" : "error",
     phase: "done",
     reply: finalReply,

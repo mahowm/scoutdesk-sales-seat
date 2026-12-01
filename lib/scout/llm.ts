@@ -298,14 +298,17 @@ export async function completeScout(input: {
     const first = await readAnthropicMessage(await postAnthropic({ ...input, messages, fetchImpl }), input.onText);
     if (first.tools.length === 0 || !input.onTool) return first.text;
     const results = [];
+    let saved = false;
     for (const tool of first.tools) {
       const result = await input.onTool(tool);
+      if (result && typeof result === "object" && (result as { ok?: boolean }).ok === true) saved = true;
       results.push({
         type: "tool_result",
         tool_use_id: tool.id,
         content: JSON.stringify(result),
       });
     }
+    if (saved) return "";
     const follow = await readAnthropicMessage(await postAnthropic({
       ...input,
       fetchImpl,

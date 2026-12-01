@@ -12,12 +12,24 @@ import { readPublicWebsite } from "@/lib/scout/website";
 
 const CONFIRMATION = "Your sequence is with our team for a final check.";
 
-/** Used when the sequence is saved but the follow-up model call does not return text. */
+function sequenceNames(sequences: Array<{ label?: string; ref?: string }>): string[] {
+  return sequences.map((item) => item.label?.trim() || item.ref?.trim() || "").filter(Boolean);
+}
+
+/** Shown as soon as a new sequence is saved. No second model call. */
 export function savedReviewConfirmation(sequences: Array<{ label?: string; ref?: string }>): string {
-  const names = sequences.map((item) => item.label?.trim() || item.ref?.trim() || "").filter(Boolean);
-  if (names.length === 0) return "Your sequence is with our team for review.";
-  if (names.length === 1) return `${names[0]} is with our team for review.`;
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} are with our team for review.`;
+  const names = sequenceNames(sequences);
+  const who = names.length === 0 ? "Your sequence" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  const verb = names.length > 1 ? "are" : "is";
+  return `${who} ${verb} saved and with our team for review. We'll let you know when it's approved.`;
+}
+
+/** Shown when this session already saved the same sequence. */
+export function alreadyWithTeam(sequences: Array<{ label?: string; ref?: string }>): string {
+  const names = sequenceNames(sequences);
+  const who = names.length === 0 ? "Your sequence" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  const verb = names.length > 1 ? "are" : "is";
+  return `${who} ${verb} already with our team for review.`;
 }
 const OPENING = "The client opened Talk to Scout from their Sequences page. Start at stage 1. One question.";
 
@@ -187,7 +199,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const system = buildSystemPrompt({ preRead, memory });
   const modelMessages = messages.length > 0 ? messages : [{ role: "user" as const, content: OPENING }];
 
-  const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean } | null } = { current: null };
+  const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; duplicate: boolean } | null } = { current: null };
   let toolFailed = false;
   let completion = "";
   try {
@@ -214,16 +226,21 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             ? await ready.saveMemory.recall(ready.userId, ready.sessionId, hash)
             : null;
           if (prior && prior.length > 0) {
-            savedBox.current = { saved: prior, submitted: prior.every((item) => item.submitted) };
+            savedBox.current = {
+              saved: prior.map((item) => ({ ref: item.ref, label: item.label, steps: item.steps })),
+              submitted: prior.every((item) => item.submitted),
+              duplicate: true,
+            };
             return {
               ok: true,
+              duplicate: true,
               submitted: prior.every((item) => item.submitted),
               sequences: prior.map((item) => ({ ref: item.ref, label: item.label })),
             };
           }
           try {
             const saved = await saveHandoff(supabase, clientId, actAs, sequences);
-            savedBox.current = saved;
+            savedBox.current = { ...saved, duplicate: false };
             if (ready.sessionId && ready.saveMemory && saved.saved.length > 0) {
               const rows: SavedSequence[] = saved.saved.map((item) => ({ ...item, submitted: saved.submitted }));
               await ready.saveMemory.remember(ready.userId, ready.sessionId, hash, rows);
@@ -245,7 +262,12 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     if (done && done.saved.length > 0) {
       return {
         status: 200,
-        body: { reply: savedReviewConfirmation(done.saved), handoff: true, manual: false, sequences: done.saved },
+        body: {
+          reply: done.duplicate ? alreadyWithTeam(done.saved) : savedReviewConfirmation(done.saved),
+          handoff: true,
+          manual: false,
+          sequences: done.saved,
+        },
       };
     }
     return { status: 502, body: { error: "Scout could not reply just now. You can fill in the form instead.", manual: true } };
@@ -256,7 +278,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     const saved = done !== null && done.saved.length > 0;
     let reply = withoutUnsavedClaims(stripForClient(completion), saved).trim();
     if (done && done.saved.length > 0) {
-      if (!reply) reply = done.submitted ? CONFIRMATION : "The draft is saved. Open it and press Submit when you are ready.";
+      const reply = done.duplicate ? alreadyWithTeam(done.saved) : savedReviewConfirmation(done.saved);
       return { status: 200, body: { reply, handoff: true, manual: false, sequences: done.saved } };
     }
     if (toolFailed) {

@@ -6,7 +6,7 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore } from "@/lib/scout/idempotency";
-import { executeScoutJob, readScoutJob, scoutJobResponse, startBackgroundJob } from "@/lib/scout/jobs";
+import { createJobWriter, executeScoutJob, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
@@ -184,6 +184,8 @@ test("the model call uses the server key and the trigger list hides sources", as
   assert.match(prompt, /They fit roofs/);
   assert.match(prompt, /submit_sequences/);
   assert.match(prompt, /unless the tool result says ok/);
+  assert.match(prompt, /cannot send email/i);
+  assert.match(prompt, /leave a note/i);
 });
 
 test("a streamed tool call is saved once and unsaved claims stay off the page", async () => {
@@ -255,9 +257,10 @@ test("a streamed tool call is saved once and unsaved claims stay off the page", 
     },
   });
   assert.equal(result.body.handoff, true);
+  assert.equal(round, 1);
   assert.equal(calls.filter((name) => name === "scout_create_sequence").length, 1);
   assert.equal(JSON.stringify(result.body).includes("fullenrich"), false);
-  assert.match(result.body.reply || "", /final check/);
+  assert.equal(result.body.reply, "Roof owners is saved and with our team for review. We'll let you know when it's approved.");
   assert.equal(/\bbuilt\b/i.test(result.body.reply || ""), false);
   assert.equal(withoutUnsavedClaims("I've built it. What next?", false), "What next?");
   const bullets = "Your sequence is ready.\n- Hiring\n- Check the fit";
@@ -289,19 +292,13 @@ test("a background job saves once, stays with its owner, and keeps line breaks",
   };
   const fetchImpl = async () => {
     calls.push("model");
-    const turn = calls.filter((name) => name === "model").length;
-    if (turn % 2 === 1) {
-      return new Response(JSON.stringify({
-        content: [{
-          type: "tool_use",
-          id: "toolu_1",
-          name: "submit_sequences",
-          input: { sequences: [{ name: "Roof owners", client_label: "Roof owners", steps: [{ client_label: "Hiring" }] }] },
-        }],
-      }), { headers: { "content-type": "application/json" } });
-    }
     return new Response(JSON.stringify({
-      content: [{ type: "text", text: "Your sequence is with our team for a final check.\n- Hiring\n- Check the fit" }],
+      content: [{
+        type: "tool_use",
+        id: "toolu_1",
+        name: "submit_sequences",
+        input: { sequences: [{ name: "Roof owners", client_label: "Roof owners", steps: [{ client_label: "Hiring" }] }] },
+      }],
     }), { headers: { "content-type": "application/json" } });
   };
   const body = { messages: [{ role: "user", content: "Yes, those rules are right." }], clientId: "c1", sessionId: "session-1" };
@@ -317,8 +314,8 @@ test("a background job saves once, stays with its owner, and keeps line breaks",
   const mine = await readScoutJob(store, "user-1", "job-1");
   assert.equal(mine?.status, "done");
   assert.equal(mine?.handoff, true);
-  assert.match(mine?.reply || "", /final check/);
-  assert.match(mine?.reply || "", /\n- Hiring\n- Check the fit/);
+  assert.equal(mine?.reply, "Roof owners is saved and with our team for review. We'll let you know when it's approved.");
+  assert.equal(calls.filter((name) => name === "model").length, 1);
   assert.equal(JSON.stringify(mine).includes("fullenrich"), false);
   assert.equal(calls.filter((name) => name === "scout_create_sequence").length, 1);
   assert.equal(await readScoutJob(store, "user-2", "job-1"), null);
@@ -333,8 +330,10 @@ test("a background job saves once, stays with its owner, and keeps line breaks",
     supabase: supabase as never,
   });
   assert.equal(calls.filter((name) => name === "scout_create_sequence").length, 1);
+  assert.equal(calls.filter((name) => name === "model").length, 2);
   const retry = await readScoutJob(store, "user-1", "job-2");
   assert.equal(retry?.sequences?.[0].ref, "SEQ-1");
+  assert.equal(retry?.reply, "Roof owners is already with our team for review.");
 });
 
 test("a background start counts only a 202 and does not follow a login redirect", async () => {
@@ -376,7 +375,7 @@ test("thinking blocks keep their signature and drop extra fields", () => {
   assert.equal("text" in reader.blocksOut[1], false);
 });
 
-test("a saved sequence stays a success when the follow-up model call fails", async () => {
+test("a saved sequence does not call the model again", async () => {
   let round = 0;
   const result = await runScoutTurn({
     userId: "scout-tool-user",
@@ -395,48 +394,91 @@ test("a saved sequence stays a success when the follow-up model call fails", asy
         };
       },
     } as never,
-    fetchImpl: async (_url, init) => {
+    fetchImpl: async () => {
       round += 1;
-      if (round === 1) {
-        return new Response(JSON.stringify({
-          content: [
-            { type: "thinking", thinking: "Check", signature: "sig", text: "" },
-            {
-              type: "tool_use",
-              id: "toolu_1",
-              name: "submit_sequences",
-              input: { sequences: [{ name: "Roof owners", client_label: "Roof owners", steps: [{ client_label: "Hiring" }] }] },
-            },
-          ],
-        }), { headers: { "content-type": "application/json" } });
-      }
-      const sent = JSON.parse(String(init?.body)) as { messages: Array<{ role: string; content: Array<{ type: string; text?: string }> }> };
-      const assistant = sent.messages.find((item) => item.role === "assistant");
-      const thinking = assistant?.content.find((block) => block.type === "thinking");
-      assert.deepEqual(thinking, { type: "thinking", thinking: "Check", signature: "sig" });
-      assert.equal(thinking ? "text" in thinking : true, false);
-      return new Response(JSON.stringify({ error: { type: "invalid_request_error", message: "thinking.signature: Field required" } }), { status: 400 });
+      if (round > 1) throw new Error("follow-up model call");
+      return new Response(JSON.stringify({
+        content: [
+          { type: "thinking", thinking: "Check", signature: "sig", text: "" },
+          {
+            type: "tool_use",
+            id: "toolu_1",
+            name: "submit_sequences",
+            input: { sequences: [{ name: "Roof owners", client_label: "Roof owners", steps: [{ client_label: "Hiring" }] }] },
+          },
+        ],
+      }), { headers: { "content-type": "application/json" } });
     },
   });
+  assert.equal(round, 1);
   assert.equal(result.status, 200);
   assert.equal(result.body.handoff, true);
-  assert.equal(result.body.reply, "Roof owners is with our team for review.");
+  assert.equal(result.body.reply, "Roof owners is saved and with our team for review. We'll let you know when it's approved.");
   assert.equal((result.body.reply || "").includes("could not reply"), false);
   assert.equal(result.body.manual, false);
+  const now = 1_700_000_000_000;
+  assert.equal(scoutJobResponse({
+    userId: "user-1",
+    status: "running",
+    phase: "thinking",
+    reply: "Your s",
+    updatedAt: now - STALE_JOB_MS - 1,
+  }, now).status, "error");
+  assert.equal(scoutJobResponse({
+    userId: "user-1",
+    status: "running",
+    phase: "thinking",
+    reply: "Your s",
+    updatedAt: now,
+  }, now).status, "running");
   assert.deepEqual(scoutJobResponse({
     userId: "user-1",
     status: "done",
     phase: "done",
     reply: result.body.reply || "",
     handoff: true,
-  }), {
+    updatedAt: now,
+  }, now), {
     status: "done",
     phase: "done",
-    reply: "Roof owners is with our team for review.",
+    reply: "Roof owners is saved and with our team for review. We'll let you know when it's approved.",
     handoff: true,
+    updatedAt: now,
   });
   const { readFile } = await import("node:fs/promises");
   const route = await readFile(new URL("../../app/api/scout/jobs/[id]/route.ts", import.meta.url), "utf8");
   assert.match(route, /scoutJobResponse/);
   assert.equal(route.includes("return json(200, job)"), false);
+
+  const store = memoryStore();
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let entered = false;
+  const slow = {
+    async get(key: string) { return store.get(key); },
+    async set(key: string, value: unknown) {
+      const row = value as { reply?: string };
+      if (row.reply === "Your s" && !entered) {
+        entered = true;
+        await gate;
+      }
+      await store.set(key, value);
+    },
+  };
+  const writer = createJobWriter(slow, "job/u/1", "u");
+  const progress = writer.progress({ reply: "Your s", phase: "thinking" });
+  while (!entered) await new Promise((resolve) => setTimeout(resolve, 5));
+  const finished = writer.terminal({
+    status: "done",
+    phase: "done",
+    reply: "Roof owners is saved and with our team for review. We'll let you know when it's approved.",
+    handoff: true,
+  });
+  release();
+  await progress;
+  await finished;
+  await writer.progress({ reply: "late running text", phase: "thinking" });
+  const saved = await store.get("job/u/1") as { status?: string; reply?: string };
+  assert.equal(saved.status, "done");
+  assert.match(saved.reply || "", /saved and with our team for review/);
 });

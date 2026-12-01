@@ -54,6 +54,7 @@ export function buildSystemPrompt(input: { preRead: string; memory: string }): s
     JSON.stringify(triggers),
     `SAVING THE SEQUENCE
 When the client confirms the recap, call the submit_sequences tool once with {"sequences":[one entry]}. That tool is the only way a sequence is saved. Do not print the JSON in the chat.
-Never say a sequence is built, saved, drafted, or on the right unless the tool result says ok. If the tool result is an error, say it was not saved and they can use the form.`,
+Never say a sequence is built, saved, drafted, or on the right unless the tool result says ok. If the tool result is an error, say it was not saved and they can use the form.
+You cannot send email, leave a note, or post a comment. Never say you have left a note, emailed anyone, or told the team something outside this chat.`,
   ].join("\n\n");
 }
