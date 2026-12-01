@@ -6,10 +6,28 @@ import { ScoutBuild } from "@/components/sequences/scout-build";
 import { ScoutMarkdown } from "@/components/sequences/scout-markdown";
 import { Button, cx, Field } from "@/components/ui";
 import { callRequestFieldIssue } from "@/lib/scout/call-request";
+import {
+  appendMessageArgs,
+  closeSessionArgs,
+  getMessagesArgs,
+  interpretHistoryResult,
+  legacyTranscriptNotice,
+  mergeEarlierMessages,
+  openSessionArgs,
+  panelMessages,
+  parseMessagePage,
+  SCOUT_HISTORY_RPC,
+  sessionIdFromOpen,
+  USER_MESSAGE_MAX,
+} from "@/lib/scout/history";
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions } from "@/lib/scout/suggestions";
 
-type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[] };
+type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[]; id?: string };
+
+function historyError(error: { code?: string | null; message?: string | null; hint?: string | null } | null, data: unknown) {
+  return interpretHistoryResult({ error, data });
+}
 
 function MicButtonIcon({ listening }: { listening: boolean }) {
   return (
@@ -106,7 +124,16 @@ export function ScoutChat({
   const [callErrors, setCallErrors] = useState<{ phone?: string; time?: string; note?: string }>({});
   const [canDictate, setCanDictate] = useState(false);
   const [listening, setListening] = useState(false);
+  const [historyFlag, setHistoryFlag] = useState<boolean | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextBefore, setNextBefore] = useState<string | null>(null);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [confirmNew, setConfirmNew] = useState(false);
+  const [banner, setBanner] = useState<string | null>(null);
+  const [booting, setBooting] = useState(true);
   const started = useRef(false);
+  const historyMode = useRef(false);
+  const historySession = useRef<string | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const composer = useRef<HTMLTextAreaElement | null>(null);
   const speech = useRef<SpeechRec | null>(null);
@@ -114,6 +141,32 @@ export function ScoutChat({
   useEffect(() => {
     const host = window as Window & { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec };
     setCanDictate(Boolean(host.SpeechRecognition || host.webkitSpeechRecognition));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled || settled) return;
+      settled = true;
+      setHistoryFlag(false);
+    }, 4000);
+    void fetch("/api/scout/history")
+      .then((response) => response.json())
+      .then((body: { enabled?: boolean }) => {
+        if (cancelled || settled) return;
+        settled = true;
+        setHistoryFlag(body?.enabled === true);
+      })
+      .catch(() => {
+        if (cancelled || settled) return;
+        settled = true;
+        setHistoryFlag(false);
+      });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, []);
 
   useEffect(() => {
@@ -131,7 +184,7 @@ export function ScoutChat({
 
   function remember(next: ChatMessage[]) {
     setMessages(next);
-    if (userId && clientId) localStorage.setItem(storageKey(userId, clientId), JSON.stringify(next));
+    if (!historyMode.current && userId && clientId) localStorage.setItem(storageKey(userId, clientId), JSON.stringify(next));
   }
 
   function applyReply(history: ChatMessage[], body: { reply?: string; suggestions?: string[]; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] }) {
@@ -156,7 +209,12 @@ export function ScoutChat({
           "content-type": "application/json",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ messages: history, clientId, actAsSession, sessionId: scoutSessionId(userId, clientId) }),
+        body: JSON.stringify({
+          messages: historyMode.current ? [] : history,
+          clientId,
+          actAsSession,
+          sessionId: historyMode.current ? historySession.current || "" : scoutSessionId(userId, clientId),
+        }),
       });
       if (response.status === 401 || response.status === 429 || response.status === 503 || !response.ok) {
         const body = await response.json().catch(() => ({})) as { error?: string; manual?: boolean };
@@ -213,9 +271,104 @@ export function ScoutChat({
     }
   }
 
+  async function resumeChat() {
+    historyMode.current = true;
+    setBusy(true);
+    const opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession));
+    const openResult = historyError(opened.error, opened.data);
+    if (!openResult.ok) {
+      setBanner(openResult.message);
+      if (openResult.closed) setConfirmNew(true);
+      setBusy(false);
+      setBooting(false);
+      return;
+    }
+    const id = sessionIdFromOpen(openResult.data);
+    if (!id) {
+      setBanner("Scout could not open this chat.");
+      setBusy(false);
+      setBooting(false);
+      return;
+    }
+    historySession.current = id;
+    const loaded = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.get, getMessagesArgs(id, actAsSession, 50, null));
+    const pageResult = historyError(loaded.error, loaded.data);
+    if (!pageResult.ok) {
+      setBanner(pageResult.message);
+      setBusy(false);
+      setBooting(false);
+      return;
+    }
+    const page = parseMessagePage(pageResult.data);
+    setHasMore(page.hasMore);
+    setNextBefore(page.nextBefore);
+    const chat = panelMessages(page);
+    let legacy: string | null = null;
+    try {
+      legacy = legacyTranscriptNotice(localStorage.getItem(storageKey(userId, clientId)));
+      localStorage.removeItem(storageKey(userId, clientId));
+      localStorage.removeItem(sessionKey(userId, clientId));
+    } catch {
+      legacy = null;
+    }
+    if (chat.length === 0) {
+      if (legacy) setBanner(legacy);
+      setMessages([]);
+      setBusy(false);
+      setBooting(false);
+      void ask([]);
+      return;
+    }
+    setMessages(chat);
+    setBusy(false);
+    setBooting(false);
+  }
+
+  async function loadEarlier() {
+    const id = historySession.current;
+    if (!historyMode.current || !id || !nextBefore || loadingEarlier) return;
+    setLoadingEarlier(true);
+    const loaded = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.get, getMessagesArgs(id, actAsSession, 50, nextBefore));
+    const pageResult = historyError(loaded.error, loaded.data);
+    if (!pageResult.ok) {
+      setBanner(pageResult.message);
+      setLoadingEarlier(false);
+      return;
+    }
+    const page = parseMessagePage(pageResult.data);
+    setHasMore(page.hasMore);
+    setNextBefore(page.nextBefore);
+    setMessages((current) => mergeEarlierMessages(current, panelMessages(page).map((item) => ({ role: item.role, content: item.content, id: item.id }))));
+    setLoadingEarlier(false);
+  }
+
+  async function startFresh() {
+    const id = historySession.current;
+    setConfirmNew(false);
+    if (!id) return;
+    setBusy(true);
+    const closed = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.close, closeSessionArgs(id, actAsSession));
+    const result = historyError(closed.error, closed.data);
+    if (!result.ok && !result.closed) {
+      setBanner(result.message);
+      setBusy(false);
+      return;
+    }
+    setMessages([]);
+    setSteps([]);
+    setManualOffer(false);
+    setBanner(null);
+    await resumeChat();
+  }
+
   useEffect(() => {
-    if (started.current) return;
+    if (historyFlag === null || started.current) return;
     started.current = true;
+    if (historyFlag) {
+      void resumeChat();
+      return;
+    }
+    setBooting(false);
     const stored = readStored(userId, clientId);
     if (stored.length) {
       setMessages(stored);
@@ -224,15 +377,38 @@ export function ScoutChat({
     void ask([]);
     // The opening turn runs once per open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clientId, userId]);
+  }, [clientId, historyFlag, userId]);
 
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
   }, [messages, busy]);
 
-  function sendText(text: string) {
+  async function sendText(text: string) {
     const cleaned = text.trim();
-    if (!cleaned || busy) return;
+    if (!cleaned || busy || booting) return;
+    if (historyMode.current) {
+      const id = historySession.current;
+      if (!id) return;
+      const content = cleaned.slice(0, USER_MESSAGE_MAX);
+      const appended = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.append, appendMessageArgs({
+        sessionId: id,
+        role: "user",
+        content,
+        clientMsgId: crypto.randomUUID(),
+        actAs: actAsSession,
+      }));
+      const result = historyError(appended.error, appended.data);
+      if (!result.ok) {
+        setBanner(result.message);
+        if (result.closed) setConfirmNew(true);
+        return;
+      }
+      const next = [...messages.map((item) => ({ ...item, suggestions: undefined })), { role: "user" as const, content }];
+      setDraft("");
+      remember(next);
+      void ask(next);
+      return;
+    }
     const next = [...messages.map((item) => ({ ...item, suggestions: undefined })), { role: "user" as const, content: cleaned.slice(0, 4000) }];
     setDraft("");
     remember(next);
@@ -303,6 +479,9 @@ export function ScoutChat({
           {callEnabled ? (
             <Button type="button" variant="secondary" onClick={() => { setCallOpen((open) => !open); setCallNote(null); }}>Request a call</Button>
           ) : null}
+          {historyFlag ? (
+            <button type="button" className="text-sm text-muted underline disabled:opacity-50" disabled={busy || booting} onClick={() => setConfirmNew(true)}>Start a new sequence</button>
+          ) : null}
           <Button type="button" variant="ghost" onClick={onClose}>Close</Button>
         </div>
       </div>
@@ -318,8 +497,23 @@ export function ScoutChat({
           <Button type="submit">Send request</Button>
         </form>
       ) : null}
+      {historyFlag && confirmNew ? (
+        <div className="mx-4 mb-3 grid gap-2 rounded-xl border border-line bg-card p-3">
+          <p className="text-sm">Close this chat and start a new sequence?</p>
+          <div className="flex gap-2">
+            <Button type="button" onClick={() => void startFresh()}>Start new</Button>
+            <Button type="button" variant="ghost" onClick={() => setConfirmNew(false)}>Cancel</Button>
+          </div>
+        </div>
+      ) : null}
       <div ref={scroller} className="flex flex-1 flex-col gap-3 overflow-y-auto px-4" aria-live="polite">
         <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p>
+        {banner ? <p className="text-sm text-muted">{banner}</p> : null}
+        {hasMore ? (
+          <button type="button" className="text-sm text-muted underline" onClick={() => void loadEarlier()} disabled={loadingEarlier}>
+            {loadingEarlier ? "Loading earlier…" : "Load earlier"}
+          </button>
+        ) : null}
         {messages.map((item, index) => {
           const lastScout = item.role === "assistant" && !messages.slice(index + 1).some((later) => later.role === "assistant");
           return (
@@ -364,8 +558,8 @@ export function ScoutChat({
             ref={composer}
             className="textarea min-h-20"
             value={draft}
-            maxLength={4000}
-            disabled={busy}
+            maxLength={historyFlag ? USER_MESSAGE_MAX : 4000}
+            disabled={busy || booting}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
@@ -391,7 +585,7 @@ export function ScoutChat({
                 <MicButtonIcon listening={listening} />
               </Button>
             ) : null}
-            <Button type="submit" disabled={busy || !draft.trim()}>{busy ? "Sending…" : "Send"}</Button>
+            <Button type="submit" disabled={booting || busy || !draft.trim()}>{booting ? "Loading…" : busy ? "Sending…" : "Send"}</Button>
           </div>
         </div>
       </form>

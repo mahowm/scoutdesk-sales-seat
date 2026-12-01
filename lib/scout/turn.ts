@@ -9,6 +9,18 @@ import { stripForClient, stripHidden } from "@/lib/scout/redact";
 import { handoffHash, type SaveMemory, type SavedSequence, type WebsiteMemory } from "@/lib/scout/idempotency";
 import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
 import { isBuildIntent, splitSuggestions } from "@/lib/scout/suggestions";
+import {
+  contextForMemory,
+  HISTORY_DATA_NOTE,
+  HISTORY_MODEL_CAP,
+  historyFromContext,
+  assistantClientMsgId,
+  isScoutSessionId,
+  modelMessagesFromHistory,
+  recordAssistantTurn,
+  scoutHistoryEnabled,
+  scoutHistoryFailure,
+} from "@/lib/scout/history";
 import { callRequestEnabled } from "@/lib/scout/call-request";
 import { normaliseWebsite, profileWebsiteEnabled } from "@/lib/sales/profile-website";
 import { chooseWebsiteBrief, mentionedWebsite, readClientWebsite } from "@/lib/scout/website";
@@ -92,15 +104,20 @@ async function saveHandoff(
   clientId: string,
   actAs: string | null,
   sequences: HandoffSequence[],
+  sessionId: string | null,
+  beforeSubmit?: (saved: Array<{ ref: string; label: string; steps: string[] }>) => Promise<void>,
 ): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean }> {
   const saved: Array<{ ref: string; label: string; steps: string[] }> = [];
+  const versions: string[] = [];
   let submitted = true;
   for (const payload of handoffPayloads(sequences)) {
-    const created = await supabase.schema("sales").rpc("scout_create_sequence", {
+    const args: Record<string, unknown> = {
       p_client_id: clientId,
       p_handoff: payload,
       p_act_as_session: actAs,
-    });
+    };
+    if (sessionId) args.p_scout_session_id = sessionId;
+    const created = await supabase.schema("sales").rpc("scout_create_sequence", args);
     if (created.error) throw new Error(created.error.message);
     const row = asRecord(created.data);
     const ref = typeof row?.ref === "string" ? row.ref : "";
@@ -108,10 +125,11 @@ async function saveHandoff(
     const entry = payload.sequences[0];
     const label = typeof entry?.client_label === "string" ? entry.client_label : typeof entry?.name === "string" ? entry.name : "Sequence";
     saved.push({ ref, label, steps: clientStepLabels(entry) });
-    if (!versionId) {
-      submitted = false;
-      continue;
-    }
+    if (!versionId) submitted = false;
+    else versions.push(versionId);
+  }
+  if (beforeSubmit && saved.length > 0) await beforeSubmit(saved);
+  for (const versionId of versions) {
     const sent = await supabase.schema("sales").rpc("submit_sequence_for_approval", {
       p_version_id: versionId,
       p_note: "Sent from the Scout chat.",
@@ -136,6 +154,7 @@ type ScoutReady = {
   callRequest: boolean;
   env?: Record<string, string | undefined>;
   websiteMemory?: WebsiteMemory;
+  jobId?: string;
 };
 
 export async function openScoutTurn(input: {
@@ -153,9 +172,10 @@ export async function openScoutTurn(input: {
   if (llm.missing) return scoutHttpError("missing_key");
 
   const body = asRecord(input.body) ?? {};
-  const messages = trimHistory(cleanMessages(body.messages), limits.maxHistory);
+  const historyOn = scoutHistoryEnabled(input.env);
+  const messages = historyOn ? [] : trimHistory(cleanMessages(body.messages), limits.maxHistory);
   const latestUser = [...messages].reverse().find((item) => item.role === "user");
-  if (latestUser && messageTooLong(latestUser.content, limits.maxChars)) return scoutHttpError("too_long");
+  if (!historyOn && latestUser && messageTooLong(latestUser.content, limits.maxChars)) return scoutHttpError("too_long");
 
   if (!input.skipRateLimit) {
     const limit = sharedLimiter(limits).take(input.userId);
@@ -174,6 +194,9 @@ export async function openScoutTurn(input: {
   const clientId = requested && ids.includes(requested) ? requested : ids[0] || "";
   if (!clientId) return { status: 403, body: { error: "This sign-in is not linked to a client.", manual: true } };
   const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+  if (historyOn && !isScoutSessionId(sessionId)) {
+    return { status: 422, body: { error: "Scout could not find this chat. Close it and start again.", manual: true } };
+  }
   return {
     supabase: input.supabase,
     userId: input.userId,
@@ -192,12 +215,20 @@ export async function openScoutTurn(input: {
 }
 
 export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Promise<ScoutTurnResult> {
-  const { supabase, clientId, actAs, messages, llm } = ready;
-  const contextCall = await supabase.schema("sales").rpc("scout_get_context", {
-    p_client_id: clientId,
-    p_act_as_session: actAs,
-  });
+  const { supabase, clientId, actAs, llm } = ready;
+  const historyOn = scoutHistoryEnabled(ready.env);
+  const contextArgs: Record<string, unknown> = { p_client_id: clientId, p_act_as_session: actAs };
+  if (historyOn) contextArgs.p_scout_session_id = ready.sessionId;
+  const contextCall = await supabase.schema("sales").rpc("scout_get_context", contextArgs);
+  if (historyOn && contextCall.error) {
+    return { status: 422, body: { error: scoutHistoryFailure(contextCall.error).message, manual: true } };
+  }
   const context = contextCall.error ? null : contextCall.data;
+  const storedHistory = historyOn ? historyFromContext(context) : null;
+  const historyMessages = storedHistory ? modelMessagesFromHistory(storedHistory.messages, HISTORY_MODEL_CAP) : [];
+  const messages = historyOn ? historyMessages : ready.messages;
+  const latestFromHistory = [...historyMessages].reverse().find((item) => item.role === "user")?.content || "";
+  if (historyOn) ready.latestUser = latestFromHistory;
   const stored = ready.sessionId && ready.websiteMemory
     ? await ready.websiteMemory.recall(ready.userId, ready.sessionId)
     : null;
@@ -235,9 +266,21 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     }
   }
 
-  const memory = JSON.stringify(stripHidden(context) ?? {}).slice(0, 8000);
-  const system = buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest });
+  const memory = JSON.stringify(stripHidden(contextForMemory(context)) ?? {}).slice(0, 8000);
+  const system = `${buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest })}${historyOn ? `\n\n${HISTORY_DATA_NOTE}` : ""}`;
   const modelMessages = messages.length > 0 ? messages : [{ role: "user" as const, content: OPENING }];
+  const attachSession = historyOn ? ready.sessionId : null;
+  const rememberReply = async (rows: Array<{ ref: string; label: string; steps: string[] }>) => {
+    if (!attachSession || !ready.jobId) return;
+    await recordAssistantTurn({
+      supabase,
+      sessionId: attachSession,
+      actAs,
+      clientMsgId: assistantClientMsgId(ready.jobId),
+      content: savedReviewConfirmation(rows),
+      suggestions: [],
+    });
+  };
 
   if (ready.sessionId && ready.saveMemory && isBuildIntent(ready.latestUser)) {
     const prior = await ready.saveMemory.recallSession(ready.userId, ready.sessionId);
@@ -293,7 +336,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             };
           }
           try {
-            const saved = await saveHandoff(supabase, clientId, actAs, sequences);
+            const saved = await saveHandoff(supabase, clientId, actAs, sequences, attachSession, rememberReply);
             savedBox.current = { ...saved, duplicate: false };
             if (ready.sessionId && ready.saveMemory && saved.saved.length > 0) {
               const rows: SavedSequence[] = saved.saved.map((item) => ({ ...item, submitted: saved.submitted }));
@@ -354,7 +397,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     return { status: 200, body: withSuggestions(stripForClient(extracted.visible) || "Who is your ideal client?", { handoff: false, manual: false }) };
   }
   try {
-    const saved = await saveHandoff(supabase, clientId, actAs, extracted.sequences);
+    const saved = await saveHandoff(supabase, clientId, actAs, extracted.sequences, attachSession, rememberReply);
     const reply = [stripForClient(extracted.visible), saved.submitted ? CONFIRMATION : "The draft is saved. Open it and press Submit when you are ready."].filter(Boolean).join("\n\n");
     return { status: 200, body: withSuggestions(reply, { handoff: saved.submitted, manual: false, sequences: saved.saved }) };
   } catch {

@@ -3,6 +3,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { saveMemoryFrom, websiteMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
 import { stripForClient } from "@/lib/scout/redact";
 import { splitSuggestions } from "@/lib/scout/suggestions";
+import { assistantClientMsgId, recordAssistantTurn, scoutHistoryEnabled } from "@/lib/scout/history";
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
 import { publicEnv } from "@/lib/supabase/env";
 
@@ -119,6 +120,7 @@ export async function executeScoutJob(input: {
     });
     return;
   }
+  opened.jobId = input.jobId;
 
   await writer.progress({ status: "running", phase: "thinking", reply: "" });
   let reply = "";
@@ -150,6 +152,16 @@ export async function executeScoutJob(input: {
   const sequences = result.body.sequences ?? [];
   const saved = sequences.length > 0;
   const split = splitSuggestions(stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || "")));
+  if (scoutHistoryEnabled(env) && opened.sessionId) {
+    await recordAssistantTurn({
+      supabase,
+      sessionId: opened.sessionId,
+      actAs: opened.actAs,
+      clientMsgId: assistantClientMsgId(input.jobId),
+      content: split.reply,
+      suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
+    });
+  }
   await writer.terminal({
     status: saved || result.status === 200 ? "done" : "error",
     phase: "done",
