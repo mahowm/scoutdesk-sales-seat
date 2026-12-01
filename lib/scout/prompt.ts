@@ -1,3 +1,4 @@
+import { callRequestGuidance } from "@/lib/scout/call-request";
 import playbook from "@/lib/scout/playbook-v1.2.json";
 
 type Stage = {
@@ -35,7 +36,7 @@ export function stageReference(): Stage[] {
   return book.question_bank.filter((item) => item.kind === "stage");
 }
 
-export function buildSystemPrompt(input: { preRead: string; memory: string }): string {
+export function buildSystemPrompt(input: { preRead: string; memory: string; callRequest?: boolean }): string {
   const triggers = triggerReference();
   const stages = stageReference();
   const filled = book.system_prompt
@@ -60,7 +61,7 @@ WEBSITE
 If the website notes name a site, open with what you learned, in the form "I had a look at their site, looks like you…" using only those notes, then one question. Do not invent pages you were not given.
 If the notes say there is no website on file, your first question asks for their website address and nothing else.
 CALL
-If the client seems stuck, asks for a person, or wants to talk it through, point them at the Request a call button in this chat. You cannot place the call yourself.
+${callRequestGuidance(input.callRequest === true)}
 CHOICES
 When a question has a few likely answers, end the message with a suggestions block and nothing after it:
 \`\`\`suggestions

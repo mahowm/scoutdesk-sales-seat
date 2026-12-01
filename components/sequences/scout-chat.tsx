@@ -5,7 +5,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { ScoutBuild } from "@/components/sequences/scout-build";
 import { Button, Field } from "@/components/ui";
 import { phoneIssue } from "@/lib/compliance";
-import { callRequestCanNotify } from "@/lib/scout/call-request";
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions } from "@/lib/scout/suggestions";
 
@@ -77,6 +76,7 @@ export function ScoutChat({
   const [building, setBuilding] = useState(false);
   const [manualOffer, setManualOffer] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
+  const [callEnabled, setCallEnabled] = useState(false);
   const [callOpen, setCallOpen] = useState(false);
   const [callPhone, setCallPhone] = useState(phone || "");
   const [callWhen, setCallWhen] = useState("");
@@ -91,6 +91,19 @@ export function ScoutChat({
   useEffect(() => {
     const host = window as Window & { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec };
     setCanDictate(Boolean(host.SpeechRecognition || host.webkitSpeechRecognition));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetch("/api/scout/call-request")
+      .then((response) => response.json())
+      .then((body: { enabled?: boolean }) => {
+        if (!cancelled && body?.enabled === true) setCallEnabled(true);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   function remember(next: ChatMessage[]) {
@@ -230,17 +243,30 @@ export function ScoutChat({
     rec.start();
   }
 
-  function requestCall(event: React.FormEvent) {
+  async function requestCall(event: React.FormEvent) {
     event.preventDefault();
+    if (!callEnabled) return;
     const problem = phoneIssue(callPhone);
     if (problem || callWhen.trim().length < 2) {
       setCallNote(problem || "Add a preferred time.");
       return;
     }
-    if (!callRequestCanNotify()) {
-      setCallNote("We can't pass a call request to the team from here yet.");
-      return;
-    }
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    const response = await fetch("/api/scout/call-request", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        phone: callPhone.trim(),
+        preferredTime: callWhen.trim(),
+        note: "Requested from the Scout chat.",
+      }),
+    });
+    const body = await response.json().catch(() => ({})) as { message?: string };
+    setCallNote(typeof body.message === "string" && body.message.trim() ? body.message : "That request was not sent.");
   }
 
   return (
@@ -251,11 +277,13 @@ export function ScoutChat({
           <p className="text-sm text-muted">Scout drafts the sequence with you. A person checks it before it goes live.</p>
         </div>
         <div className="flex gap-2">
-          <Button type="button" variant="secondary" onClick={() => { setCallOpen((open) => !open); setCallNote(null); }}>Request a call</Button>
+          {callEnabled ? (
+            <Button type="button" variant="secondary" onClick={() => { setCallOpen((open) => !open); setCallNote(null); }}>Request a call</Button>
+          ) : null}
           <Button type="button" variant="ghost" onClick={onClose}>Close</Button>
         </div>
       </div>
-      {callOpen ? (
+      {callEnabled && callOpen ? (
         <form onSubmit={requestCall} className="mx-4 mb-3 grid gap-2 rounded-xl border border-line bg-card p-3">
           <Field label="Contact number">
             <input className="input" type="tel" autoComplete="tel" value={callPhone} onChange={(event) => setCallPhone(event.target.value)} />

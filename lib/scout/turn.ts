@@ -8,6 +8,7 @@ import { buildSystemPrompt } from "@/lib/scout/prompt";
 import { stripForClient, stripHidden } from "@/lib/scout/redact";
 import { handoffHash, type SaveMemory, type SavedSequence } from "@/lib/scout/idempotency";
 import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
+import { callRequestEnabled } from "@/lib/scout/call-request";
 import { mentionedWebsite, readClientWebsite } from "@/lib/scout/website";
 
 const CONFIRMATION = "Your sequence is with our team for a final check.";
@@ -124,6 +125,7 @@ type ScoutReady = {
   llm: Exclude<ReturnType<typeof readScoutLlm>, { missing: true }>;
   fetchImpl?: FetchImpl;
   saveMemory?: SaveMemory;
+  callRequest: boolean;
 };
 
 export async function openScoutTurn(input: {
@@ -172,6 +174,7 @@ export async function openScoutTurn(input: {
     llm,
     fetchImpl: input.fetchImpl,
     saveMemory: input.saveMemory,
+    callRequest: callRequestEnabled(input.env),
   };
 }
 
@@ -195,7 +198,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   if (!preRead) preRead = "No website on file. Your first question must ask for their website address, and only that.";
 
   const memory = JSON.stringify(stripHidden(context) ?? {}).slice(0, 8000);
-  const system = buildSystemPrompt({ preRead, memory });
+  const system = buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest });
   const modelMessages = messages.length > 0 ? messages : [{ role: "user" as const, content: OPENING }];
 
   const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; duplicate: boolean } | null } = { current: null };

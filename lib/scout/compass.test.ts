@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CALL_REQUEST_MISSING, callRequestCanNotify } from "./call-request";
+import { callRequestEnabled, callRequestGuidance, requestCallArgs, requestCallOutcome } from "./call-request";
 import { buildSystemPrompt } from "./prompt";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, TELL_ME_MORE } from "./suggestions";
 import { keyPageUrls, mentionedWebsite, websiteSummary } from "./website";
@@ -37,16 +37,29 @@ test("a homepage yields up to two key pages and a short brief", () => {
 test("Scout is told to use the site, the call button, and choices", () => {
   const prompt = buildSystemPrompt({ preRead: "Website yoursite.co.uk\n/: We fit roofs.", memory: "{}" });
   assert.match(prompt, /I had a look at their site/);
-  assert.match(prompt, /Request a call/);
+  assert.match(prompt, /welcome email/);
+  assert.equal(prompt.includes("Request a call"), false);
+  const withCall = buildSystemPrompt({ preRead: "Website yoursite.co.uk\n/: We fit roofs.", memory: "{}", callRequest: true });
+  assert.match(withCall, /Request a call/);
   assert.match(prompt, /```suggestions/);
   assert.match(prompt, /cannot send email/i);
   assert.match(prompt, /No website on file|Website yoursite/);
 });
 
-test("a call request cannot notify staff with the RPCs this portal has", () => {
-  assert.equal(callRequestCanNotify(), false);
-  assert.equal(CALL_REQUEST_MISSING.length, 3);
-  assert.match(CALL_REQUEST_MISSING.join(" "), /list, count and mark read/);
-  assert.match(CALL_REQUEST_MISSING.join(" "), /no mail sender/);
-  assert.match(CALL_REQUEST_MISSING.join(" "), /comment_sequence/);
+test("call requests stay off unless the env flag is on, and the RPC result is shown as returned", () => {
+  assert.equal(callRequestEnabled({}), false);
+  assert.equal(callRequestEnabled({ SCOUT_CALL_REQUEST_ENABLED: "false" }), false);
+  assert.equal(callRequestEnabled({ SCOUT_CALL_REQUEST_ENABLED: "true" }), true);
+  assert.equal(callRequestGuidance(false).includes("Request a call"), false);
+  assert.match(callRequestGuidance(false), /welcome email/);
+  assert.match(callRequestGuidance(false), /account contact/);
+  assert.match(callRequestGuidance(true), /Request a call/);
+  assert.deepEqual(requestCallArgs({ phone: " 07700 900000 ", preferredTime: " Tomorrow ", note: " Requested from the Scout chat. " }), {
+    p_phone: "07700 900000",
+    p_preferred_time: "Tomorrow",
+    p_note: "Requested from the Scout chat.",
+  });
+  assert.equal(requestCallOutcome({ error: { message: "function request_call does not exist" }, data: null }).ok, false);
+  assert.match(requestCallOutcome({ error: null, data: { applied: false, error: "Not allowed" } }).message, /Not allowed/);
+  assert.equal(requestCallOutcome({ error: null, data: { applied: true, message: "Noted." } }).message, "Noted.");
 });
