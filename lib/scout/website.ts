@@ -56,6 +56,110 @@ export async function publicLookup(hostname: string): Promise<string[]> {
   return results.map((item) => item.address);
 }
 
+/** A URL typed in chat, including a bare domain on a short reply. */
+export function mentionedWebsite(text: string): string {
+  const explicit = text.match(/https?:\/\/[^\s)]+/i);
+  if (explicit) return explicit[0].replace(/[.,]$/, "");
+  if (text.trim().length > 80) return "";
+  const bare = text.match(/\b(?:www\.)?(?:[a-z0-9-]+\.)+[a-z]{2,}\b/i);
+  if (!bare) return "";
+  return `https://${bare[0]}`;
+}
+
+/** Up to two same-site pages that explain the business, taken from the homepage links. */
+export function keyPageUrls(html: string, pageUrl: string): string[] {
+  let base: URL;
+  try {
+    base = new URL(pageUrl);
+  } catch {
+    return [];
+  }
+  const found: { url: string; score: number }[] = [];
+  for (const match of html.matchAll(/href=["']([^"'#]+)["']/gi)) {
+    let url: URL;
+    try {
+      url = new URL(match[1], base);
+    } catch {
+      continue;
+    }
+    if (url.host !== base.host || (url.protocol !== "https:" && url.protocol !== "http:")) continue;
+    const path = url.pathname.toLowerCase();
+    const score = /about/.test(path) ? 3 : /service|what-we-do|solutions/.test(path) ? 2 : /contact/.test(path) ? 1 : 0;
+    if (!score || path === "/") continue;
+    found.push({ url: `${url.origin}${url.pathname}`, score });
+  }
+  const seen = new Set<string>();
+  return found
+    .sort((a, b) => b.score - a.score)
+    .filter((item) => (seen.has(item.url) ? false : seen.add(item.url)))
+    .slice(0, 2)
+    .map((item) => item.url);
+}
+
+export function websiteSummary(host: string, pages: { url: string; text: string }[]): string {
+  const notes = pages.filter((page) => page.text.trim()).map((page) => {
+    let path = "/";
+    try {
+      path = new URL(page.url).pathname || "/";
+    } catch {
+      path = "/";
+    }
+    const sentences = page.text.split(/(?<=[.!?])\s+/).slice(0, 3).join(" ");
+    return `${path}: ${sentences.slice(0, 400)}`;
+  });
+  return [`Website ${host}`, ...notes].join("\n").slice(0, 2500);
+}
+
+type PublicPage = { url: string; html: string; text: string };
+
+async function fetchPublicPage(rawUrl: string, lookupFn: LookupFn, signal: AbortSignal): Promise<PublicPage> {
+  let current = rawUrl;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const checked = await assertPublicUrl(current, lookupFn);
+    const url = checked.toString();
+    const response = await fetch(url, {
+      redirect: "manual",
+      signal,
+      headers: { "User-Agent": "ScoutDesk/1.0", Accept: "text/html,text/plain;q=0.9,*/*;q=0.1" },
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (!location || hop === MAX_REDIRECTS) return { url, html: "", text: "" };
+      current = new URL(location, url).toString();
+      continue;
+    }
+    if (!response.ok) return { url, html: "", text: "" };
+    const type = response.headers.get("content-type") || "";
+    if (type && !/text\/html|text\/plain|application\/xhtml/i.test(type)) return { url, html: "", text: "" };
+    const html = await readCapped(response, WEBSITE_MAX_BYTES);
+    return { url, html, text: htmlToText(html) };
+  }
+  return { url: rawUrl, html: "", text: "" };
+}
+
+/** Homepage plus up to two key pages, as a short brief for Scout. */
+export async function readClientWebsite(rawUrl: string, lookupFn: LookupFn = publicLookup): Promise<string> {
+  const signal = AbortSignal.timeout(12_000);
+  const home = await fetchPublicPage(rawUrl, lookupFn, signal);
+  if (!home.text) return "";
+  const pages = [home];
+  for (const extra of keyPageUrls(home.html, home.url)) {
+    try {
+      const page = await fetchPublicPage(extra, lookupFn, signal);
+      if (page.text) pages.push(page);
+    } catch {
+      break;
+    }
+  }
+  let host = rawUrl;
+  try {
+    host = new URL(home.url).host;
+  } catch {
+    host = rawUrl;
+  }
+  return websiteSummary(host, pages);
+}
+
 /** Fetch a public http(s) page and return plain text, capped at about 20k characters. */
 export async function readPublicWebsite(rawUrl: string, lookupFn: LookupFn = publicLookup): Promise<string> {
   const deadline = AbortSignal.timeout(WEBSITE_TIMEOUT_MS);

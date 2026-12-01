@@ -136,6 +136,7 @@ export function SequenceList() {
           userId={profile?.user_id || ""}
           clientId={clientId}
           actAsSession={actAsSession}
+          phone={profile?.profile?.phone}
           onClose={() => setChat(false)}
           onManual={() => { setChat(false); setManual(true); }}
           onSaved={() => load()}

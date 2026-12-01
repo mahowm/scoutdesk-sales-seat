@@ -8,7 +8,7 @@ import { buildSystemPrompt } from "@/lib/scout/prompt";
 import { stripForClient, stripHidden } from "@/lib/scout/redact";
 import { handoffHash, type SaveMemory, type SavedSequence } from "@/lib/scout/idempotency";
 import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
-import { readPublicWebsite } from "@/lib/scout/website";
+import { mentionedWebsite, readClientWebsite } from "@/lib/scout/website";
 
 const CONFIRMATION = "Your sequence is with our team for a final check.";
 
@@ -62,8 +62,7 @@ function websiteFrom(context: unknown, latestUser: string): string {
   const client = asRecord(asRecord(context)?.client);
   const recorded = typeof client?.website === "string" ? client.website.trim() : "";
   if (recorded) return recorded.startsWith("http") ? recorded : `https://${recorded}`;
-  const mentioned = latestUser.match(/https?:\/\/[^\s)]+/i);
-  return mentioned ? mentioned[0].replace(/[.,]$/, "") : "";
+  return mentionedWebsite(latestUser);
 }
 
 function stubReply(messages: ScoutMessage[]): string {
@@ -188,12 +187,12 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const firstTurn = !messages.some((item) => item.role === "assistant");
   if (site && (firstTurn || /https?:\/\//i.test(ready.latestUser))) {
     try {
-      preRead = await readPublicWebsite(site);
+      preRead = await readClientWebsite(site);
     } catch {
       preRead = "";
     }
   }
-  if (!preRead) preRead = "No website text yet. Ask for the website in one line if you need it.";
+  if (!preRead) preRead = "No website on file. Your first question must ask for their website address, and only that.";
 
   const memory = JSON.stringify(stripHidden(context) ?? {}).slice(0, 8000);
   const system = buildSystemPrompt({ preRead, memory });

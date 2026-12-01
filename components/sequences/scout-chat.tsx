@@ -3,10 +3,21 @@
 import { useEffect, useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ScoutBuild } from "@/components/sequences/scout-build";
-import { Button } from "@/components/ui";
+import { Button, Field } from "@/components/ui";
+import { phoneIssue } from "@/lib/compliance";
+import { callRequestCanNotify } from "@/lib/scout/call-request";
 import { stripForClient } from "@/lib/scout/redact";
+import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions } from "@/lib/scout/suggestions";
 
-type ChatMessage = { role: "user" | "assistant"; content: string };
+type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[] };
+
+type SpeechRec = {
+  lang: string;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
 type SavedSequence = { ref: string; label: string; steps: string[] };
 
 function storageKey(userId: string, clientId: string) {
@@ -46,6 +57,7 @@ export function ScoutChat({
   userId,
   clientId,
   actAsSession,
+  phone,
   onClose,
   onManual,
   onSaved,
@@ -54,6 +66,7 @@ export function ScoutChat({
   userId: string;
   clientId: string;
   actAsSession: string | null;
+  phone?: string | null;
   onClose: () => void;
   onManual: () => void;
   onSaved: () => void;
@@ -64,8 +77,21 @@ export function ScoutChat({
   const [building, setBuilding] = useState(false);
   const [manualOffer, setManualOffer] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
+  const [callOpen, setCallOpen] = useState(false);
+  const [callPhone, setCallPhone] = useState(phone || "");
+  const [callWhen, setCallWhen] = useState("");
+  const [callNote, setCallNote] = useState<string | null>(null);
+  const [canDictate, setCanDictate] = useState(false);
+  const [listening, setListening] = useState(false);
   const started = useRef(false);
   const scroller = useRef<HTMLDivElement | null>(null);
+  const composer = useRef<HTMLTextAreaElement | null>(null);
+  const speech = useRef<SpeechRec | null>(null);
+
+  useEffect(() => {
+    const host = window as Window & { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec };
+    setCanDictate(Boolean(host.SpeechRecognition || host.webkitSpeechRecognition));
+  }, []);
 
   function remember(next: ChatMessage[]) {
     setMessages(next);
@@ -73,8 +99,9 @@ export function ScoutChat({
   }
 
   function applyReply(history: ChatMessage[], body: { reply?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] }) {
-    const reply = stripForClient(body.reply || "");
-    remember([...history, { role: "assistant", content: reply }]);
+    const split = splitSuggestions(stripForClient(body.reply || ""));
+    const prior = history.map((item) => ({ ...item, suggestions: undefined }));
+    remember([...prior, { role: "assistant", content: split.reply, suggestions: split.suggestions }]);
     if (body.manual) setManualOffer(true);
     const labels = (body.sequences ?? []).flatMap((item) => item.steps.filter((step) => step.trim()));
     if (labels.length) setSteps(labels);
@@ -124,7 +151,8 @@ export function ScoutChat({
         }
         if (job.reply && job.status === "running") {
           setBuilding(false);
-          setMessages([...history, { role: "assistant", content: stripForClient(job.reply) }]);
+          const split = splitSuggestions(stripForClient(job.reply));
+          setMessages([...history, { role: "assistant", content: split.reply }]);
         }
         if (job.status === "done" || job.status === "error") {
           setBuilding(false);
@@ -166,34 +194,105 @@ export function ScoutChat({
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
   }, [messages, busy]);
 
-  function send(event: React.FormEvent) {
-    event.preventDefault();
-    const text = draft.trim();
-    if (!text || busy) return;
-    const next = [...messages, { role: "user" as const, content: text.slice(0, 4000) }];
+  function sendText(text: string) {
+    const cleaned = text.trim();
+    if (!cleaned || busy) return;
+    const next = [...messages.map((item) => ({ ...item, suggestions: undefined })), { role: "user" as const, content: cleaned.slice(0, 4000) }];
     setDraft("");
     remember(next);
     void ask(next);
   }
 
+  function send(event: React.FormEvent) {
+    event.preventDefault();
+    sendText(draft);
+  }
+
+  function dictate() {
+    const host = window as Window & { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec };
+    const Ctor = host.SpeechRecognition || host.webkitSpeechRecognition;
+    if (!Ctor) return;
+    if (listening && speech.current) {
+      speech.current.stop();
+      setListening(false);
+      return;
+    }
+    const rec = new Ctor();
+    rec.lang = "en-GB";
+    rec.onresult = (event) => {
+      const said = event.results[0]?.[0]?.transcript || "";
+      if (!said) return;
+      setDraft((current) => (current ? `${current} ${said}` : said));
+    };
+    rec.onend = () => setListening(false);
+    speech.current = rec;
+    setListening(true);
+    rec.start();
+  }
+
+  function requestCall(event: React.FormEvent) {
+    event.preventDefault();
+    const problem = phoneIssue(callPhone);
+    if (problem || callWhen.trim().length < 2) {
+      setCallNote(problem || "Add a preferred time.");
+      return;
+    }
+    if (!callRequestCanNotify()) {
+      setCallNote("We can't pass a call request to the team from here yet.");
+      return;
+    }
+  }
+
   return (
     <aside className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-line bg-paper shadow-xl" aria-label="Scout">
-      <div className="flex items-start justify-between gap-3 p-4">
-        <div>
+      <div className="flex flex-wrap items-start justify-between gap-3 p-4">
+        <div className="min-w-0">
           <h2 className="font-serif text-2xl">Talk to Scout</h2>
           <p className="text-sm text-muted">Scout drafts the sequence with you. A person checks it before it goes live.</p>
         </div>
-        <Button type="button" variant="ghost" onClick={onClose}>Close</Button>
+        <div className="flex gap-2">
+          <Button type="button" variant="secondary" onClick={() => { setCallOpen((open) => !open); setCallNote(null); }}>Request a call</Button>
+          <Button type="button" variant="ghost" onClick={onClose}>Close</Button>
+        </div>
       </div>
+      {callOpen ? (
+        <form onSubmit={requestCall} className="mx-4 mb-3 grid gap-2 rounded-xl border border-line bg-card p-3">
+          <Field label="Contact number">
+            <input className="input" type="tel" autoComplete="tel" value={callPhone} onChange={(event) => setCallPhone(event.target.value)} />
+          </Field>
+          <Field label="Preferred time">
+            <input className="input" value={callWhen} onChange={(event) => setCallWhen(event.target.value)} placeholder="Tomorrow afternoon" />
+          </Field>
+          {callNote ? <p className="text-sm text-muted">{callNote}</p> : null}
+          <Button type="submit">Send request</Button>
+        </form>
+      ) : null}
       <div ref={scroller} className="flex flex-1 flex-col gap-3 overflow-y-auto px-4" aria-live="polite">
-        {messages.map((item, index) => (
-          <p
-            key={`${item.role}-${index}`}
-            className={item.role === "user" ? "ml-8 whitespace-pre-wrap rounded-xl bg-moss px-3 py-2 text-sm text-pine" : "mr-6 whitespace-pre-wrap text-sm"}
-          >
-            {item.content}
-          </p>
-        ))}
+        <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p>
+        {messages.map((item, index) => {
+          const lastScout = item.role === "assistant" && !messages.slice(index + 1).some((later) => later.role === "assistant");
+          return (
+            <div key={`${item.role}-${index}`}>
+              <p className={item.role === "user" ? "ml-8 whitespace-pre-wrap rounded-xl bg-moss px-3 py-2 text-sm text-pine" : "mr-6 whitespace-pre-wrap text-sm"}>
+                {item.content}
+              </p>
+              {lastScout && item.suggestions && item.suggestions.length > 0 ? (
+                <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Suggested answers">
+                  {item.suggestions.map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      className="btn btn-secondary text-sm"
+                      onClick={() => (option === SOMETHING_ELSE ? composer.current?.focus() : sendText(option))}
+                    >
+                      {option}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
         {steps.length ? (
           <ul className="grid gap-1 text-sm">
             {steps.map((step) => <li key={step}>{step}</li>)}
@@ -209,6 +308,7 @@ export function ScoutChat({
         <label className="grid gap-1 text-sm">
           Message
           <textarea
+            ref={composer}
             className="textarea min-h-20"
             value={draft}
             maxLength={4000}
@@ -222,9 +322,16 @@ export function ScoutChat({
             }}
           />
         </label>
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <button type="button" className="text-sm text-muted underline" onClick={onManual}>Prefer to fill in a form?</button>
-          <Button type="submit" disabled={busy || !draft.trim()}>{busy ? "Sending…" : "Send"}</Button>
+          <div className="flex gap-2">
+            {canDictate ? (
+              <Button type="button" variant="secondary" aria-pressed={listening} onClick={dictate}>
+                {listening ? "Stop" : "Dictate"}
+              </Button>
+            ) : null}
+            <Button type="submit" disabled={busy || !draft.trim()}>{busy ? "Sending…" : "Send"}</Button>
+          </div>
         </div>
       </form>
     </aside>

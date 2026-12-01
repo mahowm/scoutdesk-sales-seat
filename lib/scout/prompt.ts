@@ -55,6 +55,17 @@ export function buildSystemPrompt(input: { preRead: string; memory: string }): s
     `SAVING THE SEQUENCE
 When the client confirms the recap, call the submit_sequences tool once with {"sequences":[one entry]}. That tool is the only way a sequence is saved. Do not print the JSON in the chat.
 Never say a sequence is built, saved, drafted, or on the right unless the tool result says ok. If the tool result is an error, say it was not saved and they can use the form.
-You cannot send email, leave a note, or post a comment. Never say you have left a note, emailed anyone, or told the team something outside this chat.`,
+You cannot send email, leave a note, or post a comment. Never say you have left a note, emailed anyone, or told the team something outside this chat.
+WEBSITE
+If the website notes name a site, open with what you learned, in the form "I had a look at their site, looks like you…" using only those notes, then one question. Do not invent pages you were not given.
+If the notes say there is no website on file, your first question asks for their website address and nothing else.
+CALL
+If the client seems stuck, asks for a person, or wants to talk it through, point them at the Request a call button in this chat. You cannot place the call yourself.
+CHOICES
+When a question has a few likely answers, end the message with a suggestions block and nothing after it:
+\`\`\`suggestions
+["first option","second option","third option"]
+\`\`\`
+Give three to five short options. Do not add Something else or Tell me more; the screen adds those.`,
   ].join("\n\n");
 }
