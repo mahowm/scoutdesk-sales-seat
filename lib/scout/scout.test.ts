@@ -3,7 +3,10 @@ import test from "node:test";
 import sample from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
 import { clientStepLabels, extractHandoff, handoffPayloads } from "@/lib/scout/handoff";
 import { scoutHttpError } from "@/lib/scout/http";
-import { ANTHROPIC_VERSION, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
+import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
+import { takeSseEvents } from "@/lib/scout/sse";
+import { withoutUnsavedClaims } from "@/lib/scout/tool";
+import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
 import { buildSystemPrompt, triggerReference } from "@/lib/scout/prompt";
 import { stripForClient, stripHidden } from "@/lib/scout/redact";
@@ -147,7 +150,9 @@ test("the model call uses the server key and the trigger list hides sources", as
   assert.equal(text, "Who is your ideal client?");
   assert.equal(seenKey, "test-key");
   assert.equal(seenBody.model, "claude-fable-5-2");
-  assert.equal(seenBody.max_tokens, 4000);
+  assert.equal(seenBody.max_tokens, 16000);
+  assert.equal(seenBody.stream, true);
+  assert.equal((seenBody.tools as Array<{ name: string }>)[0].name, "submit_sequences");
   assert.equal("thinking" in seenBody, false);
   assert.equal("temperature" in seenBody, false);
   assert.equal("top_p" in seenBody, false);
@@ -175,4 +180,85 @@ test("the model call uses the server key and the trigger list hides sources", as
   const prompt = buildSystemPrompt({ preRead: "They fit roofs.", memory: "{}" });
   assert.match(prompt, /QUESTION BANK STAGES/);
   assert.match(prompt, /They fit roofs/);
+  assert.match(prompt, /submit_sequences/);
+  assert.match(prompt, /unless the tool result says ok/);
+});
+
+test("a streamed tool call is saved once and unsaved claims stay off the page", async () => {
+  const reader = new AnthropicMessageReader();
+  reader.push([
+    `event: content_block_delta`,
+    `data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Companies House"}}`,
+    ``,
+    `event: content_block_delta`,
+    `data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hello"}}`,
+    ``,
+    `event: content_block_start`,
+    `data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"submit_sequences","input":{}}}`,
+    ``,
+    `event: content_block_delta`,
+    `data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"sequences\\":[{\\"name\\":\\"Roof owners\\",\\"client_label\\":\\"Roof owners\\",\\"steps\\":[{\\"client_label\\":\\"Hiring\\",\\"internal\\":{\\"providers\\":[\\"fullenrich\\"]}}]}]}}"}`,
+    ``,
+    `event: content_block_stop`,
+    `data: {"type":"content_block_stop","index":2}`,
+    ``,
+  ].join("\n"));
+  reader.finish();
+  assert.equal(reader.text, "Hello");
+  assert.equal(reader.text.includes("Companies House"), false);
+  assert.equal(reader.tools[0].name, "submit_sequences");
+  const calls: string[] = [];
+  let round = 0;
+  const result = await runScoutTurn({
+    userId: "scout-tool-user",
+    env: { SCOUT_LLM_API_KEY: "test-key" },
+    body: { messages: [{ role: "user", content: "Yes, those rules are right." }], clientId: "c1" },
+    supabase: {
+      schema() {
+        return {
+          rpc: async (name: string, args: { p_handoff?: { sequences?: unknown[] } }) => {
+            calls.push(name);
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") return { data: { client: { website: null } }, error: null };
+            if (name === "scout_create_sequence") {
+              assert.equal(args.p_handoff?.sequences?.length, 1);
+              return { data: { ref: "SEQ-1", version_id: "v1" }, error: null };
+            }
+            if (name === "submit_sequence_for_approval") return { data: { applied: true }, error: null };
+            return { data: null, error: { message: "no" } };
+          },
+        };
+      },
+    } as never,
+    fetchImpl: async (_url, init) => {
+      round += 1;
+      const body = JSON.parse(String(init?.body)) as { tools?: Array<{ name: string }> };
+      assert.equal(body.tools?.[0].name, "submit_sequences");
+      if (round === 1) {
+        return new Response(JSON.stringify({
+          content: [
+            { type: "text", text: "I've built your draft sequence on the right." },
+            {
+              type: "tool_use",
+              id: "toolu_1",
+              name: "submit_sequences",
+              input: { sequences: [{ name: "Roof owners", client_label: "Roof owners", steps: [{ client_label: "Hiring", internal: { providers: ["fullenrich"] } }] }] },
+            },
+          ],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({
+        content: [{ type: "text", text: "Your sequence is with our team for a final check." }],
+      }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(result.body.handoff, true);
+  assert.equal(calls.filter((name) => name === "scout_create_sequence").length, 1);
+  assert.equal(JSON.stringify(result.body).includes("fullenrich"), false);
+  assert.match(result.body.reply || "", /final check/);
+  assert.equal(/\bbuilt\b/i.test(result.body.reply || ""), false);
+  assert.equal(withoutUnsavedClaims("I've built it. What next?", false), "What next?");
+  const frames = takeSseEvents(`: ping\n\nevent: delta\ndata: ${JSON.stringify({ text: "Hi" })}\n\n`);
+  assert.equal(frames.events[0].event, "delta");
+  assert.equal(frames.events[0].data, JSON.stringify({ text: "Hi" }));
 });

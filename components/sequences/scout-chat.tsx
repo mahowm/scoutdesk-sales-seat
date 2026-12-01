@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Button } from "@/components/ui";
 import { stripForClient } from "@/lib/scout/redact";
+import { takeSseEvents } from "@/lib/scout/sse";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 type SavedSequence = { ref: string; label: string; steps: string[] };
@@ -58,6 +59,15 @@ export function ScoutChat({
     if (userId && clientId) localStorage.setItem(storageKey(userId, clientId), JSON.stringify(next));
   }
 
+  function applyReply(history: ChatMessage[], body: { reply?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] }) {
+    const reply = stripForClient(body.reply || "");
+    remember([...history, { role: "assistant", content: reply }]);
+    if (body.manual) setManualOffer(true);
+    const labels = (body.sequences ?? []).flatMap((item) => item.steps.filter((step) => step.trim()));
+    if (labels.length) setSteps(labels);
+    if (body.handoff) onSaved();
+  }
+
   async function ask(history: ChatMessage[]) {
     setBusy(true);
     try {
@@ -71,19 +81,45 @@ export function ScoutChat({
         },
         body: JSON.stringify({ messages: history, clientId, actAsSession }),
       });
-      const body = await response.json() as { error?: string; reply?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] };
-      if (!response.ok || body.error) {
-        const text = stripForClient(body.error || "Scout could not reply just now.");
-        remember([...history, { role: "assistant", content: text }]);
-        if (body.manual || response.status === 503 || response.status === 429) setManualOffer(true);
+      const type = response.headers.get("content-type") || "";
+      if (!type.includes("text/event-stream") || !response.body) {
+        const body = await response.json() as { error?: string; reply?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] };
+        if (!response.ok || body.error) {
+          const text = stripForClient(body.error || "Scout could not reply just now.");
+          remember([...history, { role: "assistant", content: text }]);
+          if (body.manual || response.status === 503 || response.status === 429) setManualOffer(true);
+          return;
+        }
+        applyReply(history, body);
         return;
       }
-      const reply = stripForClient(body.reply || "");
-      remember([...history, { role: "assistant", content: reply }]);
-      if (body.manual) setManualOffer(true);
-      const labels = (body.sequences ?? []).flatMap((item) => item.steps.filter((step) => typeof step === "string" && step.trim()));
-      if (labels.length) setSteps(labels);
-      if (body.handoff) onSaved();
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let pending = "";
+      let reply = "";
+      let doneBody: { error?: string; reply?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] } = {};
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        pending += decoder.decode(value, { stream: true });
+        const parsed = takeSseEvents(pending);
+        pending = parsed.rest;
+        for (const frame of parsed.events) {
+          const data = JSON.parse(frame.data) as { text?: string; error?: string; reply?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] };
+          if (frame.event === "delta" && data.text) {
+            reply += data.text;
+            setMessages([...history, { role: "assistant", content: stripForClient(reply) }]);
+          } else if (frame.event === "done" || frame.event === "error") {
+            doneBody = data;
+          }
+        }
+      }
+      if (doneBody.error) {
+        remember([...history, { role: "assistant", content: stripForClient(doneBody.error) }]);
+        if (doneBody.manual) setManualOffer(true);
+        return;
+      }
+      applyReply(history, { ...doneBody, reply: doneBody.reply || reply });
     } catch {
       remember([...history, { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." }]);
       setManualOffer(true);

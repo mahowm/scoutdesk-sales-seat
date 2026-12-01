@@ -1,6 +1,7 @@
 import { createClient as createSupabase } from "@supabase/supabase-js";
 import { scoutHttpError } from "@/lib/scout/http";
-import { runScoutTurn } from "@/lib/scout/turn";
+import { encodePing, encodeSse } from "@/lib/scout/sse";
+import { finishScoutTurn, openScoutTurn } from "@/lib/scout/turn";
 import { publicEnv } from "@/lib/supabase/env";
 import { createClient as createCookieClient } from "@/lib/supabase/server";
 
@@ -40,6 +41,38 @@ export async function POST(request: Request) {
     body = {};
   }
 
-  const result = await runScoutTurn({ supabase, userId, body });
-  return json(result.status, result.body);
+  const opened = await openScoutTurn({ supabase, userId, body });
+  if ("status" in opened) return json(opened.status, opened.body);
+
+  const encoder = new TextEncoder();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const stream = new ReadableStream({
+    start(controller) {
+      const write = (chunk: string) => controller.enqueue(encoder.encode(chunk));
+      write(encodePing());
+      timer = setInterval(() => write(encodePing()), 8000);
+      finishScoutTurn(opened, {
+        onText: (text) => write(encodeSse("delta", { text })),
+      }).then((result) => {
+        write(encodeSse(result.status === 200 ? "done" : "error", result.body));
+        if (timer) clearInterval(timer);
+        controller.close();
+      }).catch(() => {
+        write(encodeSse("error", { error: "Scout could not reply just now. You can fill in the form instead.", manual: true }));
+        if (timer) clearInterval(timer);
+        controller.close();
+      });
+    },
+    cancel() {
+      if (timer) clearInterval(timer);
+    },
+  });
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
+  });
 }

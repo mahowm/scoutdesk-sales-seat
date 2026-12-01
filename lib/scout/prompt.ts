@@ -52,5 +52,8 @@ export function buildSystemPrompt(input: { preRead: string; memory: string }): s
     JSON.stringify(stages),
     "TRIGGER LIBRARY (client_label and what_it_signals only)",
     JSON.stringify(triggers),
+    `SAVING THE SEQUENCE
+When the client confirms the recap, call the submit_sequences tool once with {"sequences":[one entry]}. That tool is the only way a sequence is saved. Do not print the JSON in the chat.
+Never say a sequence is built, saved, drafted, or on the right unless the tool result says ok. If the tool result is an error, say it was not saved and they can use the form.`,
   ].join("\n\n");
 }

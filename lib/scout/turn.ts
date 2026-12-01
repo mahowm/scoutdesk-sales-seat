@@ -2,10 +2,11 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import sampleHandoff from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
 import { clientStepLabels, extractHandoff, handoffPayloads, type HandoffSequence } from "@/lib/scout/handoff";
 import { scoutHttpError } from "@/lib/scout/http";
-import { completeScout, readScoutLlm } from "@/lib/scout/llm";
+import { completeScout, readScoutLlm, type FetchImpl } from "@/lib/scout/llm";
 import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMessage } from "@/lib/scout/limiter";
 import { buildSystemPrompt } from "@/lib/scout/prompt";
 import { stripForClient, stripHidden } from "@/lib/scout/redact";
+import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
 import { readPublicWebsite } from "@/lib/scout/website";
 
 const CONFIRMATION = "Your sequence is with our team for a final check.";
@@ -52,6 +53,10 @@ function stubReply(messages: ScoutMessage[]): string {
   return "Who is your ideal client?";
 }
 
+export type ScoutHooks = {
+  onText?: (delta: string) => void;
+};
+
 async function saveHandoff(
   supabase: SupabaseClient,
   clientId: string,
@@ -87,12 +92,23 @@ async function saveHandoff(
   return { saved, submitted };
 }
 
-export async function runScoutTurn(input: {
+type ScoutReady = {
+  supabase: SupabaseClient;
+  clientId: string;
+  actAs: string | null;
+  messages: ScoutMessage[];
+  latestUser: string;
+  llm: Exclude<ReturnType<typeof readScoutLlm>, { missing: true }>;
+  fetchImpl?: FetchImpl;
+};
+
+export async function openScoutTurn(input: {
   supabase: SupabaseClient;
   userId: string;
   body: unknown;
   env?: Record<string, string | undefined>;
-}): Promise<ScoutTurnResult> {
+  fetchImpl?: FetchImpl;
+}): Promise<ScoutTurnResult | ScoutReady> {
   const limits = scoutLimits(input.env);
   const llm = readScoutLlm(input.env);
   if (llm.missing) return scoutHttpError("missing_key");
@@ -116,16 +132,20 @@ export async function runScoutTurn(input: {
   const requested = typeof body.clientId === "string" ? body.clientId : "";
   const clientId = requested && ids.includes(requested) ? requested : ids[0] || "";
   if (!clientId) return { status: 403, body: { error: "This sign-in is not linked to a client.", manual: true } };
+  return { supabase: input.supabase, clientId, actAs, messages, latestUser: latestUser?.content || "", llm, fetchImpl: input.fetchImpl };
+}
 
-  const contextCall = await input.supabase.schema("sales").rpc("scout_get_context", {
+export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Promise<ScoutTurnResult> {
+  const { supabase, clientId, actAs, messages, llm } = ready;
+  const contextCall = await supabase.schema("sales").rpc("scout_get_context", {
     p_client_id: clientId,
     p_act_as_session: actAs,
   });
   const context = contextCall.error ? null : contextCall.data;
-  const site = websiteFrom(context, latestUser?.content || "");
+  const site = websiteFrom(context, ready.latestUser);
   let preRead = "";
   const firstTurn = !messages.some((item) => item.role === "assistant");
-  if (site && (firstTurn || /https?:\/\//i.test(latestUser?.content || ""))) {
+  if (site && (firstTurn || /https?:\/\//i.test(ready.latestUser))) {
     try {
       preRead = await readPublicWebsite(site);
     } catch {
@@ -138,6 +158,8 @@ export async function runScoutTurn(input: {
   const system = buildSystemPrompt({ preRead, memory });
   const modelMessages = messages.length > 0 ? messages : [{ role: "user" as const, content: OPENING }];
 
+  const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean } | null } = { current: null };
+  let toolFailed = false;
   let completion = "";
   try {
     completion = llm.stub
@@ -149,37 +171,77 @@ export async function runScoutTurn(input: {
         system,
         messages: modelMessages,
         effort: llm.effort,
+        fetchImpl: ready.fetchImpl,
+        onText: hooks?.onText,
+        onTool: async (tool) => {
+          const sequences = sequencesFromTool(tool.input);
+          if (sequences.length === 0) {
+            toolFailed = true;
+            return { ok: false, error: "No sequence was included." };
+          }
+          try {
+            const saved = await saveHandoff(supabase, clientId, actAs, sequences);
+            savedBox.current = saved;
+            return {
+              ok: saved.saved.length > 0,
+              submitted: saved.submitted,
+              sequences: saved.saved.map((item) => ({ ref: item.ref, label: item.label })),
+            };
+          } catch (err) {
+            toolFailed = true;
+            savedBox.current = null;
+            return { ok: false, error: stripForClient(err instanceof Error ? err.message : "The sequence was not saved.") };
+          }
+        },
       });
   } catch {
     return { status: 502, body: { error: "Scout could not reply just now. You can fill in the form instead.", manual: true } };
   }
 
-  const extracted = extractHandoff(completion);
-  const visible = stripForClient(extracted.visible);
-  if (extracted.sequences.length === 0) {
-    return { status: 200, body: { reply: visible || "Who is your ideal client?", handoff: false, manual: false } };
+  if (!llm.stub) {
+    const done = savedBox.current;
+    const saved = done !== null && done.saved.length > 0;
+    let reply = withoutUnsavedClaims(stripForClient(completion), saved).trim();
+    if (done && done.saved.length > 0) {
+      if (!reply) reply = done.submitted ? CONFIRMATION : "The draft is saved. Open it and press Submit when you are ready.";
+      return { status: 200, body: { reply, handoff: true, manual: false, sequences: done.saved } };
+    }
+    if (toolFailed) {
+      reply = `${reply}\n\nScout could not save that sequence. You can fill in the form instead.`.trim();
+      return { status: 200, body: { reply, handoff: false, manual: true } };
+    }
+    return { status: 200, body: { reply: reply || "Who is your ideal client?", handoff: false, manual: false } };
   }
 
+  const extracted = extractHandoff(completion);
+  if (extracted.sequences.length === 0) {
+    return { status: 200, body: { reply: stripForClient(extracted.visible) || "Who is your ideal client?", handoff: false, manual: false } };
+  }
   try {
-    const saved = await saveHandoff(input.supabase, clientId, actAs, extracted.sequences);
-    const reply = [visible, saved.submitted ? CONFIRMATION : "The draft is saved. Open it and press Submit when you are ready."].filter(Boolean).join("\n\n");
-    return {
-      status: 200,
-      body: {
-        reply,
-        handoff: saved.submitted,
-        manual: false,
-        sequences: saved.saved,
-      },
-    };
+    const saved = await saveHandoff(supabase, clientId, actAs, extracted.sequences);
+    const reply = [stripForClient(extracted.visible), saved.submitted ? CONFIRMATION : "The draft is saved. Open it and press Submit when you are ready."].filter(Boolean).join("\n\n");
+    return { status: 200, body: { reply, handoff: saved.submitted, manual: false, sequences: saved.saved } };
   } catch {
     return {
       status: 200,
       body: {
-        reply: `${visible}\n\nScout could not save that sequence. You can fill in the form instead.`.trim(),
+        reply: `${withoutUnsavedClaims(stripForClient(extracted.visible), false)}\n\nScout could not save that sequence. You can fill in the form instead.`.trim(),
         handoff: false,
         manual: true,
       },
     };
   }
+}
+
+export async function runScoutTurn(input: {
+  supabase: SupabaseClient;
+  userId: string;
+  body: unknown;
+  env?: Record<string, string | undefined>;
+  fetchImpl?: FetchImpl;
+  hooks?: ScoutHooks;
+}): Promise<ScoutTurnResult> {
+  const opened = await openScoutTurn(input);
+  if ("status" in opened) return opened;
+  return finishScoutTurn(opened, input.hooks);
 }
