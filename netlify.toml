@@ -1,7 +1,5 @@
 [build]
   command = "npm run build"
 
-# Scout calls Claude with adaptive thinking. The platform default is about
-# 10 seconds, which cuts that reply off. 60 seconds is the synchronous maximum.
-[functions]
-  timeout = 60
+# Netlify's synchronous function limit is already 60 seconds and is not
+# configurable in netlify.toml (`[functions] timeout = 60` fails config validation).
