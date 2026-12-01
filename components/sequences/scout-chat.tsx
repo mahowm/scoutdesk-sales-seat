@@ -3,12 +3,33 @@
 import { useEffect, useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ScoutBuild } from "@/components/sequences/scout-build";
-import { Button, Field } from "@/components/ui";
+import { Button, cx, Field } from "@/components/ui";
 import { callRequestFieldIssue } from "@/lib/scout/call-request";
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions } from "@/lib/scout/suggestions";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[] };
+
+function MicButtonIcon({ listening }: { listening: boolean }) {
+  return (
+    <span className="inline-flex items-center gap-1" aria-hidden="true">
+      <svg
+        className={cx("h-4 w-4", listening && "motion-safe:animate-pulse")}
+        viewBox="0 0 24 24"
+        fill={listening ? "currentColor" : "none"}
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+        <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+        <path d="M12 19v3" />
+      </svg>
+      {listening ? <span className="h-2.5 w-2.5 rounded-[2px] bg-current" /> : null}
+    </span>
+  );
+}
 
 type SpeechRec = {
   lang: string;
@@ -355,8 +376,16 @@ export function ScoutChat({
           <button type="button" className="text-sm text-muted underline" onClick={onManual}>Prefer to fill in a form?</button>
           <div className="flex gap-2">
             {canDictate ? (
-              <Button type="button" variant="secondary" aria-pressed={listening} onClick={dictate}>
-                {listening ? "Stop" : "Dictate"}
+              <Button
+                type="button"
+                variant="secondary"
+                className={cx("h-10 shrink-0 p-0", listening ? "w-14 bg-moss text-pine" : "w-10")}
+                aria-pressed={listening}
+                aria-label={listening ? "Stop speaking" : "Speak instead of typing"}
+                title={listening ? "Stop speaking" : "Speak instead of typing"}
+                onClick={dictate}
+              >
+                <MicButtonIcon listening={listening} />
               </Button>
             ) : null}
             <Button type="submit" disabled={busy || !draft.trim()}>{busy ? "Sending…" : "Send"}</Button>
