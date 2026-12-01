@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { createClient as createSupabase } from "@supabase/supabase-js";
 import { scoutHttpError } from "@/lib/scout/http";
-import { encodePing, encodeSse } from "@/lib/scout/sse";
-import { finishScoutTurn, openScoutTurn } from "@/lib/scout/turn";
+import { jobKey, netlifyBlobStore, startBackgroundJob, type ScoutJob } from "@/lib/scout/jobs";
+import { openScoutTurn } from "@/lib/scout/turn";
 import { publicEnv } from "@/lib/supabase/env";
 import { createClient as createCookieClient } from "@/lib/supabase/server";
 
@@ -13,8 +14,9 @@ function json(status: number, body: unknown) {
 }
 
 /**
- * Scout chat. The caller's access token is checked with the anon key.
- * The model key stays in server env and is never sent to the browser.
+ * Starts a Scout turn. The model runs in a background function so a long
+ * save is not cut off at 60 seconds. The caller's access token is forwarded;
+ * a service role is never used.
  */
 export async function POST(request: Request) {
   const env = publicEnv();
@@ -33,6 +35,8 @@ export async function POST(request: Request) {
   const userCall = bearer ? await supabase.auth.getUser(bearer) : await supabase.auth.getUser();
   const userId = userCall.data.user?.id;
   if (userCall.error || !userId) return json(401, scoutHttpError("unauthorized").body);
+  const accessToken = bearer || (await supabase.auth.getSession()).data.session?.access_token || "";
+  if (!accessToken) return json(401, scoutHttpError("unauthorized").body);
 
   let body: unknown = {};
   try {
@@ -44,35 +48,18 @@ export async function POST(request: Request) {
   const opened = await openScoutTurn({ supabase, userId, body });
   if ("status" in opened) return json(opened.status, opened.body);
 
-  const encoder = new TextEncoder();
-  let timer: ReturnType<typeof setInterval> | undefined;
-  const stream = new ReadableStream({
-    start(controller) {
-      const write = (chunk: string) => controller.enqueue(encoder.encode(chunk));
-      write(encodePing());
-      timer = setInterval(() => write(encodePing()), 8000);
-      finishScoutTurn(opened, {
-        onText: (text) => write(encodeSse("delta", { text })),
-      }).then((result) => {
-        write(encodeSse(result.status === 200 ? "done" : "error", result.body));
-        if (timer) clearInterval(timer);
-        controller.close();
-      }).catch(() => {
-        write(encodeSse("error", { error: "Scout could not reply just now. You can fill in the form instead.", manual: true }));
-        if (timer) clearInterval(timer);
-        controller.close();
-      });
-    },
-    cancel() {
-      if (timer) clearInterval(timer);
-    },
-  });
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-      "X-Accel-Buffering": "no",
-    },
-  });
+  const jobId = randomUUID();
+  const job: ScoutJob = { userId, status: "running", phase: "thinking", reply: "" };
+  try {
+    const store = netlifyBlobStore();
+    await store.set(jobKey(userId, jobId), job);
+    const started = await startBackgroundJob({ jobId, accessToken, body });
+    if (!started) {
+      await store.set(jobKey(userId, jobId), { ...job, status: "error", phase: "done", error: "Scout could not reply just now. You can fill in the form instead.", manual: true });
+      return json(503, scoutHttpError("missing_key").body);
+    }
+  } catch {
+    return json(503, { error: "Scout could not reply just now. You can fill in the form instead.", manual: true });
+  }
+  return json(202, { jobId });
 }

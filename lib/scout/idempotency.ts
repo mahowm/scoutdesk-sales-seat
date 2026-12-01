@@ -1,0 +1,52 @@
+import { createHash } from "node:crypto";
+
+export type SavedSequence = { ref: string; label: string; steps: string[]; submitted: boolean };
+
+export type SaveMemory = {
+  recall(userId: string, sessionId: string, handoffHash: string): Promise<SavedSequence[] | null>;
+  remember(userId: string, sessionId: string, handoffHash: string, saved: SavedSequence[]): Promise<void>;
+};
+
+export function handoffHash(input: unknown): string {
+  return createHash("sha256").update(JSON.stringify(input)).digest("hex");
+}
+
+export function sessionSaveKey(userId: string, sessionId: string): string {
+  return `idem/${userId}/session/${sessionId}`;
+}
+
+export function handoffSaveKey(userId: string, hash: string): string {
+  return `idem/${userId}/handoff/${hash}`;
+}
+
+export type ScoutStore = {
+  get(key: string): Promise<unknown | null>;
+  set(key: string, value: unknown): Promise<void>;
+};
+
+export function memoryStore(): ScoutStore {
+  const map = new Map<string, unknown>();
+  return {
+    async get(key) {
+      return map.has(key) ? map.get(key) ?? null : null;
+    },
+    async set(key, value) {
+      map.set(key, structuredClone(value));
+    },
+  };
+}
+
+export function saveMemoryFrom(store: ScoutStore): SaveMemory {
+  return {
+    async recall(userId, sessionId, hash) {
+      const bySession = sessionId ? await store.get(sessionSaveKey(userId, sessionId)) : null;
+      const found = (bySession ?? await store.get(handoffSaveKey(userId, hash))) as { saved?: SavedSequence[] } | null;
+      return found?.saved?.length ? found.saved : null;
+    },
+    async remember(userId, sessionId, hash, saved) {
+      const record = { saved };
+      if (sessionId) await store.set(sessionSaveKey(userId, sessionId), record);
+      await store.set(handoffSaveKey(userId, hash), record);
+    },
+  };
+}

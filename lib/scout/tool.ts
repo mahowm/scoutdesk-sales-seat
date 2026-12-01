@@ -43,10 +43,17 @@ export function sequencesFromTool(input: unknown): HandoffSequence[] {
 }
 
 /** Drop claims that a sequence exists when the tool did not save one. */
+const UNSAVED_CLAIM = /\b(built|saved|drafted)\b|draft sequence is on the right|put (that|those|it) in your draft/i;
+
 export function withoutUnsavedClaims(text: string, saved: boolean): string {
   if (saved) return text;
-  const kept = text
-    .split(/(?<=[.!?])\s+/)
-    .filter((sentence) => !/\b(built|saved|drafted)\b|draft sequence is on the right|put (that|those|it) in your draft/i.test(sentence));
-  return kept.join(" ").trim();
+  return text
+    .split("\n")
+    .map((line) => line
+      .split(/(?<=[.!?]) +/)
+      .filter((sentence) => !UNSAVED_CLAIM.test(sentence))
+      .join(" "))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }

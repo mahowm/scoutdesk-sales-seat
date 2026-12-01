@@ -3,14 +3,26 @@
 import { useEffect, useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Button } from "@/components/ui";
+import { BUILDING_DRAFT } from "@/lib/scout/jobs";
 import { stripForClient } from "@/lib/scout/redact";
-import { takeSseEvents } from "@/lib/scout/sse";
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 type SavedSequence = { ref: string; label: string; steps: string[] };
 
 function storageKey(userId: string, clientId: string) {
   return `sd-scout-chat:${userId}:${clientId}`;
+}
+
+function sessionKey(userId: string, clientId: string) {
+  return `sd-scout-session:${userId}:${clientId}`;
+}
+
+function scoutSessionId(userId: string, clientId: string): string {
+  const existing = localStorage.getItem(sessionKey(userId, clientId));
+  if (existing) return existing;
+  const created = crypto.randomUUID();
+  localStorage.setItem(sessionKey(userId, clientId), created);
+  return created;
 }
 
 function readStored(userId: string, clientId: string): ChatMessage[] {
@@ -79,47 +91,49 @@ export function ScoutChat({
           "content-type": "application/json",
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ messages: history, clientId, actAsSession }),
+        body: JSON.stringify({ messages: history, clientId, actAsSession, sessionId: scoutSessionId(userId, clientId) }),
       });
-      const type = response.headers.get("content-type") || "";
-      if (!type.includes("text/event-stream") || !response.body) {
-        const body = await response.json() as { error?: string; reply?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] };
-        if (!response.ok || body.error) {
-          const text = stripForClient(body.error || "Scout could not reply just now.");
-          remember([...history, { role: "assistant", content: text }]);
-          if (body.manual || response.status === 503 || response.status === 429) setManualOffer(true);
+      if (response.status === 401 || response.status === 429 || response.status === 503 || !response.ok) {
+        const body = await response.json().catch(() => ({})) as { error?: string; manual?: boolean };
+        remember([...history, { role: "assistant", content: stripForClient(body.error || "Scout could not reply just now.") }]);
+        if (body.manual || response.status === 503 || response.status === 429) setManualOffer(true);
+        return;
+      }
+      const started = await response.json() as { jobId?: string };
+      if (!started.jobId) {
+        remember([...history, { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." }]);
+        setManualOffer(true);
+        return;
+      }
+      const sessionHeader: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const jobResponse = await fetch(`/api/scout/jobs/${started.jobId}`, { headers: sessionHeader });
+        if (jobResponse.status === 401 || jobResponse.status === 404) {
+          remember([...history, { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." }]);
+          setManualOffer(true);
           return;
         }
-        applyReply(history, body);
-        return;
-      }
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let pending = "";
-      let reply = "";
-      let doneBody: { error?: string; reply?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] } = {};
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        pending += decoder.decode(value, { stream: true });
-        const parsed = takeSseEvents(pending);
-        pending = parsed.rest;
-        for (const frame of parsed.events) {
-          const data = JSON.parse(frame.data) as { text?: string; error?: string; reply?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] };
-          if (frame.event === "delta" && data.text) {
-            reply += data.text;
-            setMessages([...history, { role: "assistant", content: stripForClient(reply) }]);
-          } else if (frame.event === "done" || frame.event === "error") {
-            doneBody = data;
+        const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; error?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] };
+        if (job.phase === "building" && job.status === "running") {
+          setMessages([...history, { role: "assistant", content: BUILDING_DRAFT }]);
+          continue;
+        }
+        if (job.reply && job.status === "running") {
+          setMessages([...history, { role: "assistant", content: stripForClient(job.reply) }]);
+        }
+        if (job.status === "done" || job.status === "error") {
+          if (job.error && !job.reply) {
+            remember([...history, { role: "assistant", content: stripForClient(job.error) }]);
+            if (job.manual) setManualOffer(true);
+            return;
           }
+          applyReply(history, { reply: job.reply, manual: job.manual, handoff: job.handoff, sequences: job.sequences });
+          return;
         }
       }
-      if (doneBody.error) {
-        remember([...history, { role: "assistant", content: stripForClient(doneBody.error) }]);
-        if (doneBody.manual) setManualOffer(true);
-        return;
-      }
-      applyReply(history, { ...doneBody, reply: doneBody.reply || reply });
+      remember([...history, { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." }]);
+      setManualOffer(true);
     } catch {
       remember([...history, { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." }]);
       setManualOffer(true);
@@ -168,7 +182,7 @@ export function ScoutChat({
         {messages.map((item, index) => (
           <p
             key={`${item.role}-${index}`}
-            className={item.role === "user" ? "ml-8 rounded-xl bg-moss px-3 py-2 text-sm text-pine" : "mr-6 text-sm"}
+            className={item.role === "user" ? "ml-8 whitespace-pre-wrap rounded-xl bg-moss px-3 py-2 text-sm text-pine" : "mr-6 whitespace-pre-wrap text-sm"}
           >
             {item.content}
           </p>

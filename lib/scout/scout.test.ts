@@ -5,6 +5,8 @@ import { clientStepLabels, extractHandoff, handoffPayloads } from "@/lib/scout/h
 import { scoutHttpError } from "@/lib/scout/http";
 import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
+import { memoryStore } from "@/lib/scout/idempotency";
+import { executeScoutJob, readScoutJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
@@ -258,7 +260,79 @@ test("a streamed tool call is saved once and unsaved claims stay off the page", 
   assert.match(result.body.reply || "", /final check/);
   assert.equal(/\bbuilt\b/i.test(result.body.reply || ""), false);
   assert.equal(withoutUnsavedClaims("I've built it. What next?", false), "What next?");
+  const bullets = "Your sequence is ready.\n- Hiring\n- Check the fit";
+  assert.equal(withoutUnsavedClaims(bullets, true), bullets);
+  assert.equal(stripForClient(bullets), bullets);
+  assert.equal(withoutUnsavedClaims("I've built it.\n- Hiring", false), "- Hiring");
   const frames = takeSseEvents(`: ping\n\nevent: delta\ndata: ${JSON.stringify({ text: "Hi" })}\n\n`);
   assert.equal(frames.events[0].event, "delta");
   assert.equal(frames.events[0].data, JSON.stringify({ text: "Hi" }));
+});
+
+test("a background job saves once, stays with its owner, and keeps line breaks", async () => {
+  const store = memoryStore();
+  const calls: string[] = [];
+  const supabase = {
+    auth: { getUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) },
+    schema() {
+      return {
+        rpc: async (name: string) => {
+          calls.push(name);
+          if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+          if (name === "scout_get_context") return { data: { client: {} }, error: null };
+          if (name === "scout_create_sequence") return { data: { ref: "SEQ-1", version_id: "v1" }, error: null };
+          if (name === "submit_sequence_for_approval") return { data: { applied: true }, error: null };
+          return { data: null, error: { message: "no" } };
+        },
+      };
+    },
+  };
+  const fetchImpl = async () => {
+    calls.push("model");
+    const turn = calls.filter((name) => name === "model").length;
+    if (turn % 2 === 1) {
+      return new Response(JSON.stringify({
+        content: [{
+          type: "tool_use",
+          id: "toolu_1",
+          name: "submit_sequences",
+          input: { sequences: [{ name: "Roof owners", client_label: "Roof owners", steps: [{ client_label: "Hiring" }] }] },
+        }],
+      }), { headers: { "content-type": "application/json" } });
+    }
+    return new Response(JSON.stringify({
+      content: [{ type: "text", text: "Your sequence is with our team for a final check.\n- Hiring\n- Check the fit" }],
+    }), { headers: { "content-type": "application/json" } });
+  };
+  const body = { messages: [{ role: "user", content: "Yes, those rules are right." }], clientId: "c1", sessionId: "session-1" };
+  await executeScoutJob({
+    jobId: "job-1",
+    accessToken: "token",
+    body,
+    store,
+    env: { SCOUT_LLM_API_KEY: "test-key", NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon" },
+    fetchImpl: fetchImpl as typeof fetch,
+    supabase: supabase as never,
+  });
+  const mine = await readScoutJob(store, "user-1", "job-1");
+  assert.equal(mine?.status, "done");
+  assert.equal(mine?.handoff, true);
+  assert.match(mine?.reply || "", /final check/);
+  assert.match(mine?.reply || "", /\n- Hiring\n- Check the fit/);
+  assert.equal(JSON.stringify(mine).includes("fullenrich"), false);
+  assert.equal(calls.filter((name) => name === "scout_create_sequence").length, 1);
+  assert.equal(await readScoutJob(store, "user-2", "job-1"), null);
+
+  await executeScoutJob({
+    jobId: "job-2",
+    accessToken: "token",
+    body,
+    store,
+    env: { SCOUT_LLM_API_KEY: "test-key", NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon" },
+    fetchImpl: fetchImpl as typeof fetch,
+    supabase: supabase as never,
+  });
+  assert.equal(calls.filter((name) => name === "scout_create_sequence").length, 1);
+  const retry = await readScoutJob(store, "user-1", "job-2");
+  assert.equal(retry?.sequences?.[0].ref, "SEQ-1");
 });

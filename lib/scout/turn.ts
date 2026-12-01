@@ -6,6 +6,7 @@ import { completeScout, readScoutLlm, type FetchImpl } from "@/lib/scout/llm";
 import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMessage } from "@/lib/scout/limiter";
 import { buildSystemPrompt } from "@/lib/scout/prompt";
 import { stripForClient, stripHidden } from "@/lib/scout/redact";
+import { handoffHash, type SaveMemory, type SavedSequence } from "@/lib/scout/idempotency";
 import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
 import { readPublicWebsite } from "@/lib/scout/website";
 
@@ -55,6 +56,7 @@ function stubReply(messages: ScoutMessage[]): string {
 
 export type ScoutHooks = {
   onText?: (delta: string) => void;
+  onPhase?: (phase: "thinking" | "building") => void;
 };
 
 async function saveHandoff(
@@ -94,12 +96,15 @@ async function saveHandoff(
 
 type ScoutReady = {
   supabase: SupabaseClient;
+  userId: string;
   clientId: string;
   actAs: string | null;
+  sessionId: string;
   messages: ScoutMessage[];
   latestUser: string;
   llm: Exclude<ReturnType<typeof readScoutLlm>, { missing: true }>;
   fetchImpl?: FetchImpl;
+  saveMemory?: SaveMemory;
 };
 
 export async function openScoutTurn(input: {
@@ -108,6 +113,8 @@ export async function openScoutTurn(input: {
   body: unknown;
   env?: Record<string, string | undefined>;
   fetchImpl?: FetchImpl;
+  saveMemory?: SaveMemory;
+  skipRateLimit?: boolean;
 }): Promise<ScoutTurnResult | ScoutReady> {
   const limits = scoutLimits(input.env);
   const llm = readScoutLlm(input.env);
@@ -118,8 +125,10 @@ export async function openScoutTurn(input: {
   const latestUser = [...messages].reverse().find((item) => item.role === "user");
   if (latestUser && messageTooLong(latestUser.content, limits.maxChars)) return scoutHttpError("too_long");
 
-  const limit = sharedLimiter(limits).take(input.userId);
-  if (!limit.ok) return scoutHttpError("rate");
+  if (!input.skipRateLimit) {
+    const limit = sharedLimiter(limits).take(input.userId);
+    if (!limit.ok) return scoutHttpError("rate");
+  }
 
   const actAs = typeof body.actAsSession === "string" && body.actAsSession ? body.actAsSession : null;
   const profileCall = await input.supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
@@ -132,7 +141,19 @@ export async function openScoutTurn(input: {
   const requested = typeof body.clientId === "string" ? body.clientId : "";
   const clientId = requested && ids.includes(requested) ? requested : ids[0] || "";
   if (!clientId) return { status: 403, body: { error: "This sign-in is not linked to a client.", manual: true } };
-  return { supabase: input.supabase, clientId, actAs, messages, latestUser: latestUser?.content || "", llm, fetchImpl: input.fetchImpl };
+  const sessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
+  return {
+    supabase: input.supabase,
+    userId: input.userId,
+    clientId,
+    actAs,
+    sessionId,
+    messages,
+    latestUser: latestUser?.content || "",
+    llm,
+    fetchImpl: input.fetchImpl,
+    saveMemory: input.saveMemory,
+  };
 }
 
 export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Promise<ScoutTurnResult> {
@@ -174,14 +195,31 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         fetchImpl: ready.fetchImpl,
         onText: hooks?.onText,
         onTool: async (tool) => {
+          hooks?.onPhase?.("building");
           const sequences = sequencesFromTool(tool.input);
           if (sequences.length === 0) {
             toolFailed = true;
             return { ok: false, error: "No sequence was included." };
           }
+          const hash = handoffHash(tool.input);
+          const prior = ready.sessionId && ready.saveMemory
+            ? await ready.saveMemory.recall(ready.userId, ready.sessionId, hash)
+            : null;
+          if (prior && prior.length > 0) {
+            savedBox.current = { saved: prior, submitted: prior.every((item) => item.submitted) };
+            return {
+              ok: true,
+              submitted: prior.every((item) => item.submitted),
+              sequences: prior.map((item) => ({ ref: item.ref, label: item.label })),
+            };
+          }
           try {
             const saved = await saveHandoff(supabase, clientId, actAs, sequences);
             savedBox.current = saved;
+            if (ready.sessionId && ready.saveMemory && saved.saved.length > 0) {
+              const rows: SavedSequence[] = saved.saved.map((item) => ({ ...item, submitted: saved.submitted }));
+              await ready.saveMemory.remember(ready.userId, ready.sessionId, hash, rows);
+            }
             return {
               ok: saved.saved.length > 0,
               submitted: saved.submitted,
@@ -240,6 +278,8 @@ export async function runScoutTurn(input: {
   env?: Record<string, string | undefined>;
   fetchImpl?: FetchImpl;
   hooks?: ScoutHooks;
+  saveMemory?: SaveMemory;
+  skipRateLimit?: boolean;
 }): Promise<ScoutTurnResult> {
   const opened = await openScoutTurn(input);
   if ("status" in opened) return opened;
