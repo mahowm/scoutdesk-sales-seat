@@ -132,6 +132,10 @@ function LoginForm() {
               <Button type="submit" disabled={busy}>{busy ? "Sending…" : "Send me a code"}</Button>
             </form>
           )}
+          <p className="text-sm text-muted">
+            New to ScoutDesk?{" "}
+            <a className="font-semibold text-copper underline underline-offset-2" href="https://scoutdesk.co.uk/#offer">Sign up</a>
+          </p>
           <p className="text-xs text-muted">The code is valid for a few minutes. Invited accounts use this same screen.</p>
         </div>
       </section>

@@ -66,6 +66,9 @@ test("the login screen is email-code only", async () => {
   assert.equal(source.includes('type="password"'), false);
   assert.equal(source.includes("shouldCreateUser: false"), true);
   assert.ok(source.indexOf('type: "invite"') >= 0 && source.indexOf('type: "invite"') < source.indexOf('type: "email"'));
+  assert.match(source, /New to ScoutDesk\?/);
+  assert.match(source, /href="https:\/\/scoutdesk\.co\.uk\/#offer"/);
+  assert.equal(source.includes('target="_blank"'), false);
 });
 
 test("staff without a factor enrol, clients do not see a QR", () => {
