@@ -103,5 +103,5 @@ export default function HomePage() {
       </main>
     );
   }
-  return <LoadingScreen label="Opening the seat…" />;
+  return <LoadingScreen label="Signing you in…" />;
 }

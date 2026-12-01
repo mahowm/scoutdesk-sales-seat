@@ -82,7 +82,7 @@ export function PreferencesEditor() {
     <div className="grid max-w-3xl gap-5">
       <header>
         <h1 className="font-serif text-4xl">Preferences</h1>
-        <p className="mt-2 text-muted">Instructions the drafting step should keep in mind. Yours, and the client's where you can edit them.</p>
+        <p className="mt-2 text-muted">Notes we should remember when we write to your leads. Yours, and your company's if you can edit those.</p>
       </header>
       {memberships.length > 1 ? (
         <Field label="Client">
@@ -183,7 +183,7 @@ function PreferenceGroup({
     <section className="grid gap-2">
       <h2 className="font-serif text-2xl">{title}</h2>
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {items.length === 0 ? <p className="text-sm text-muted">None yet.</p> : null}
+      {items.length === 0 ? <p className="text-sm text-muted">None yet. Add how you like messages to sound, and we will use it when we write to your leads.</p> : null}
       {items.map((item) => (
         <article key={item.preference_id} className="card p-3">
           {editing === item.preference_id ? (

@@ -14,6 +14,7 @@ export default function TodayPage() {
   const { sales, profile, readOnly } = useDesk();
   const [tasks, setTasks] = useState<BdmTask[]>([]);
   const [leads, setLeads] = useState<LeadSummary[]>([]);
+  const [leadsLoaded, setLeadsLoaded] = useState(false);
   const [legacy, setLegacy] = useState<LegacyTask[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
@@ -25,7 +26,13 @@ export default function TodayPage() {
     void sales.listTasks().then((rows) => setTasks(rows ?? [])).catch((err: unknown) => {
       setError(err instanceof Error ? err.message : "Could not load tasks.");
     });
-    void sales.listLeads().then((rows) => setLeads(rows ?? [])).catch(() => setLeads([]));
+    void sales.listLeads().then((rows) => {
+      setLeads(rows ?? []);
+      setLeadsLoaded(true);
+    }).catch(() => {
+      setLeads([]);
+      setLeadsLoaded(true);
+    });
   }
 
   useEffect(() => {
@@ -97,7 +104,7 @@ export default function TodayPage() {
     <div className="grid gap-8">
       <header>
         <h1 className="font-serif text-4xl">Today</h1>
-        <p className="mt-2 max-w-2xl text-muted">Tasks due today and overdue, today's LinkedIn queue, and follow-ups.</p>
+        <p className="mt-2 max-w-2xl text-muted">What needs you today.</p>
       </header>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {legacy.length > 0 ? (
@@ -109,6 +116,19 @@ export default function TodayPage() {
           </Button>
         </div>
       ) : null}
+      {leadsLoaded && leads.length === 0 ? (
+        <section className="card grid gap-3 p-4">
+          <h2 className="font-serif text-2xl">Get started</h2>
+          <ol className="grid list-decimal gap-2 pl-5 text-sm">
+            <li><Link className="font-semibold underline-offset-2 hover:underline" href="/profile">Complete your profile</Link></li>
+            <li>
+              <Link className="font-semibold underline-offset-2 hover:underline" href="/sequences">Tell us what you sell</Link>
+              <span className="text-muted"> Scout is your ScoutDesk assistant. Tell it what you sell and it drafts how we find your leads.</span>
+            </li>
+            <li>Your first 10 leads. We'll email you when they're ready.</li>
+          </ol>
+        </section>
+      ) : (
       <section className="grid gap-3">
         <h2 className="font-serif text-2xl">Overdue</h2>
         <TaskList tasks={overdue} readOnly={readOnly} empty="Nothing overdue." onSnooze={snooze} onDone={done} />
@@ -120,11 +140,10 @@ export default function TodayPage() {
             <TaskList tasks={snoozed} readOnly={readOnly} empty="" onSnooze={snooze} onDone={done} />
           </>
         ) : null}
+        {leadsLoaded ? <LinkedInQueue embedded /> : null}
       </section>
-      <section className="grid gap-3">
-        <h2 className="font-serif text-2xl">LinkedIn queue</h2>
-        <LinkedInQueue />
-      </section>
+      )}
+      {leadsLoaded && leads.length === 0 ? null : (
       <section className="grid gap-3">
         <h2 className="font-serif text-2xl">Follow-ups due</h2>
         {followUps.length === 0 && followLeads.length === 0 ? <p className="text-sm text-muted">No follow-ups due.</p> : null}
@@ -138,6 +157,7 @@ export default function TodayPage() {
           ))}
         </ul>
       </section>
+      )}
     </div>
   );
 }

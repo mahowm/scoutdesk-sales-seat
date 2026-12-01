@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ProfileForm, profileToInput } from "@/components/profile-form";
 import { useDesk } from "@/components/desk-provider";
 import { formatWhen } from "@/lib/format";
+import { clientRoleLabel } from "@/lib/sales/routing";
 
 export default function ProfilePage() {
   const { profile, sales, readOnly, reloadProfile } = useDesk();
@@ -28,7 +29,7 @@ export default function ProfilePage() {
         <ul className="text-sm text-muted">
           {profile.memberships.map((membership) => (
             <li key={membership.client_id}>
-              {membership.client_name} · {membership.role}
+              {membership.client_name} · {clientRoleLabel(membership.role)}
               {membership.branch_name ? ` · ${membership.branch_name}` : ""}
             </li>
           ))}

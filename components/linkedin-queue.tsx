@@ -14,7 +14,7 @@ import { Button, EmptyState, Notice } from "@/components/ui";
 const DAILY_CAP = 10;
 const SCAN_LIMIT = 15;
 
-export function LinkedInQueue() {
+export function LinkedInQueue({ embedded = false }: { embedded?: boolean }) {
   const { sales, profile, readOnly } = useDesk();
   const [people, setPeople] = useState<QueuePerson[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -65,7 +65,7 @@ export function LinkedInQueue() {
         seatStore.setQueuePin(userId, today, capped.map((person) => person.personId));
         setPeople(capped);
         if (open.length > SCAN_LIMIT) {
-          setNote(`Today's queue is drawn from the ${SCAN_LIMIT} open leads closest to their allocation deadline. ${open.length - SCAN_LIMIT} other open leads were left for later.`);
+          setNote(`These are the ${SCAN_LIMIT} open leads that need a reply soonest. ${open.length - SCAN_LIMIT} other open leads were left for later.`);
         }
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "Could not build the queue.");
@@ -114,12 +114,19 @@ export function LinkedInQueue() {
     }
   }
 
+  if (embedded && people && people.length === 0) return null;
+
   return (
     <div className="grid gap-5">
-      <header>
-        <h1 className="font-serif text-4xl">LinkedIn queue</h1>
-        <p className="mt-2 max-w-2xl text-muted">Your {DAILY_CAP} LinkedIn messages for today, ready to review and send.</p>
-      </header>
+      {embedded && people && people.length > 0 ? <h2 className="font-serif text-2xl">LinkedIn messages</h2> : null}
+      {embedded ? null : (
+        <header>
+          <h1 className="font-serif text-4xl">LinkedIn messages</h1>
+          {people && people.length > 0 ? (
+            <p className="mt-2 max-w-2xl text-muted">Your LinkedIn messages for today, ready to review and send.</p>
+          ) : null}
+        </header>
+      )}
       {note ? <Notice>{note}</Notice> : null}
       {success ? <Notice tone="good">{success}</Notice> : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}

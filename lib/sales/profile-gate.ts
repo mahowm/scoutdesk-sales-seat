@@ -1,5 +1,19 @@
 export const PROFILE_BANNER =
-  "Complete your profile. Your drafts use it, so placeholders such as [BDM name] stay in the message until you fill them in.";
+  "Add your name, job title and area so messages can use them.";
+
+export type DeskBanner = "acting" | "profile" | "authenticator";
+
+/** One banner at a time. A support session comes first, then the profile reminder, then the authenticator. */
+export function deskBanner(input: {
+  acting: boolean;
+  profile: boolean;
+  authenticator: boolean;
+}): DeskBanner | null {
+  if (input.acting) return "acting";
+  if (input.profile) return "profile";
+  if (input.authenticator) return "authenticator";
+  return null;
+}
 
 export function profileGate(input: {
   onboardingRequired: boolean;

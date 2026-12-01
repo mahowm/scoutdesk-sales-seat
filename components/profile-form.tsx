@@ -1,22 +1,22 @@
 "use client";
 
 import { useState } from "react";
-import { linkedInInputIssue, phoneIssue } from "@/lib/compliance";
+import { linkedInInputIssue, phoneIssue, profileRequiredIssues } from "@/lib/compliance";
 import type { ProfileInput, UserProfile } from "@/lib/sales/types";
 import { Button, Field, Notice } from "@/components/ui";
 
 const REQUIRED: { key: keyof ProfileInput; label: string; hint?: string }[] = [
   { key: "display_name", label: "Name" },
   { key: "job_title", label: "Job title" },
-  { key: "area_covered", label: "Area covered", hint: "The patch you cover. This fills the branch line in drafts." },
-  {
-    key: "linkedin_url",
-    label: "LinkedIn profile",
-    hint: "A personal /in/ link, like https://www.linkedin.com/in/your-name",
-  },
+  { key: "area_covered", label: "Your area", hint: "The area you cover. We use it in messages in place of a blank." },
 ];
 
 const OPTIONAL: { key: keyof ProfileInput; label: string; hint?: string; area?: boolean }[] = [
+  {
+    key: "linkedin_url",
+    label: "LinkedIn profile",
+    hint: "Optional. A personal /in/ link, like https://www.linkedin.com/in/your-name",
+  },
   { key: "phone", label: "Phone" },
   { key: "about", label: "About", area: true },
   { key: "products_focus", label: "Products focus", area: true },
@@ -85,10 +85,7 @@ export function ProfileForm({
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
-    const nextErrors: Record<string, string> = {};
-    for (const field of ["display_name", "job_title", "area_covered"] as const) {
-      if (form[field].trim().length < 2) nextErrors[field] = "Add at least two characters.";
-    }
+    const nextErrors = profileRequiredIssues(form);
     const linked = linkedInInputIssue(form.linkedin_url);
     if (linked) nextErrors.linkedin_url = linked;
     const phone = phoneIssue(form.phone);
@@ -118,13 +115,14 @@ export function ProfileForm({
         <Notice>Worth adding when you can: {recommended.map((item) => item.replaceAll("_", " ")).join(", ")}.</Notice>
       ) : null}
       {serverError ? <Notice tone="danger">{serverError}</Notice> : null}
+      {Object.keys(errors).length > 0 ? <Notice tone="warn">Please fill in the required fields below.</Notice> : null}
       {REQUIRED.map((field) => (
-        <Field key={field.key} label={field.label} hint={field.hint} error={errors[field.key]}>
+        <Field key={field.key} label={`${field.label} (required)`} hint={field.hint} error={errors[field.key]}>
           <input
             className="input"
             value={form[field.key] as string}
+            aria-invalid={errors[field.key] ? true : undefined}
             onChange={(event) => set(field.key, event.target.value)}
-            required
           />
         </Field>
       ))}

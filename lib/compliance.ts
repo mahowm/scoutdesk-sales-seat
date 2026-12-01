@@ -131,11 +131,19 @@ export function companiesHouseUrl(number: string | null | undefined): string | n
 
 export function linkedInInputIssue(value: string): string | null {
   const trimmed = value.trim();
-  if (trimmed.length < 5) return "Add a LinkedIn profile link, like https://www.linkedin.com/in/your-name";
+  if (!trimmed) return null;
   if (!/linkedin\.com\/in\/[^/?#\s]+/i.test(trimmed)) {
     return "Use a LinkedIn profile link, like https://www.linkedin.com/in/your-name";
   }
   return null;
+}
+
+export function profileRequiredIssues(input: { display_name: string; job_title: string; area_covered: string }): Record<string, string> {
+  const issues: Record<string, string> = {};
+  if (input.display_name.trim().length < 2) issues.display_name = "Add your name.";
+  if (input.job_title.trim().length < 2) issues.job_title = "Add your job title.";
+  if (input.area_covered.trim().length < 2) issues.area_covered = "Add your area.";
+  return issues;
 }
 
 export function phoneIssue(value: string): string | null {

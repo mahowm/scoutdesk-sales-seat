@@ -15,7 +15,7 @@ import { exitActAs } from "@/components/admin/act-as-now";
 import { createSalesClient, type SalesClient } from "@/lib/sales/rpc";
 import { londonDate } from "@/lib/format";
 import { dueTaskCount } from "@/lib/sales/task-due";
-import { PROFILE_BANNER, holdProfilePrompt, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
+import { PROFILE_BANNER, deskBanner, holdProfilePrompt, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
 import { notificationCounts } from "@/lib/sequences/api";
 import { unreadCount } from "@/lib/sequences/model";
 import { NotificationMenu } from "@/components/sequences/notification-menu";
@@ -23,7 +23,7 @@ import { readAccessHint } from "@/lib/auth/access-status";
 import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
 import { routeForNextStep } from "@/lib/signup/flow";
 import { SecurityBanner } from "@/components/auth/security-banner";
-import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
+import { CLIENT_NAV, clientRoleLabel, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
@@ -48,7 +48,7 @@ export function useDesk() {
   return value;
 }
 
-const NAV = [...CLIENT_NAV, { href: "/act-as/history", label: "Act-as history" }];
+const NAV = [...CLIENT_NAV, { href: "/act-as/history", label: "Support access log" }];
 
 function ConfigMissing() {
   return (
@@ -80,6 +80,9 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const [todayCount, setTodayCount] = useState(0);
   const [sequenceUnread, setSequenceUnread] = useState(0);
   const [offerAuthenticator, setOfferAuthenticator] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [profileReminder, setProfileReminder] = useState<boolean | null>(null);
+  const [profileReminderPath, setProfileReminderPath] = useState<string | null>(null);
 
   const sales = useMemo(
     () => (supabase ? createSalesClient(supabase, actAsSession) : null),
@@ -90,6 +93,34 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     setActAsSession(readActAsCookie());
     setCookieReady(true);
   }, []);
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!profile) return;
+    const incomplete = profileGate({
+      onboardingRequired: profile.onboarding_required,
+      skipped: onboardingSkipped(),
+      unfilled,
+    }) !== "clear";
+    if (!incomplete) {
+      setProfileReminder(false);
+      return;
+    }
+    setProfileReminder((current) => {
+      if (current !== null) return current;
+      const seen = window.sessionStorage.getItem("sd_profile_banner_shown") === "1";
+      if (!seen) window.sessionStorage.setItem("sd_profile_banner_shown", "1");
+      return !seen;
+    });
+  }, [profile, unfilled]);
+
+  useEffect(() => {
+    if (profileReminder !== true) return;
+    setProfileReminderPath((current) => current ?? pathname);
+  }, [profileReminder, pathname]);
 
   const reloadProfile = useCallback(async () => {
     if (!sales) return;
@@ -304,7 +335,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
 
   if (!supabase || !sales) return <ConfigMissing />;
   if (!cookieReady || (!profile && !staffWithoutClient && !error)) {
-    return <LoadingScreen label="Opening the seat…" />;
+    return <LoadingScreen label="Signing you in…" />;
   }
   if (staffWithoutClient && !staffMayOpen(pathname, true)) {
     return <LoadingScreen label="Opening the admin console…" />;
@@ -312,7 +343,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   if (!profile && !staffWithoutClient) {
     return error ? (
       <div className="mx-auto max-w-lg px-6 py-20">
-        <h1 className="font-serif text-3xl">The seat could not open</h1>
+        <h1 className="font-serif text-3xl">ScoutDesk could not open</h1>
         <p className="mt-3 text-muted">{error}</p>
         {error === AAL_WAIT_MESSAGE ? (
           <p className="mt-4 text-sm"><a className="underline" href="/mfa?next=/admin">ScoutDesk staff: set up your authenticator</a></p>
@@ -322,7 +353,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
         </Button>
       </div>
     ) : (
-      <LoadingScreen label="Opening the seat…" />
+      <LoadingScreen label="Signing you in…" />
     );
   }
 
@@ -339,14 +370,13 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const headerLine = seatHeaderLine(membership?.role, membership?.client_name);
   const readOnly = profile?.acting_as?.mode === "read_only";
   const showBanner = Boolean(profile?.acting_as || (actAsSession && profile));
-  const profileBanner = profile
-    ? profileGate({
-        onboardingRequired: profile.onboarding_required,
-        skipped: onboardingSkipped(),
-        unfilled,
-      }) === "banner"
-    : false;
   const nav = NAV.filter((item) => (item.href === "/act-as/history" ? showHistory && !staffWithoutClient : true));
+  const profileOnThisPage = profileReminder === true && (profileReminderPath === null || profileReminderPath === pathname);
+  const banner = deskBanner({
+    acting: showBanner,
+    profile: profileOnThisPage,
+    authenticator: offerAuthenticator && profileReminder !== null && !profileOnThisPage,
+  });
 
   const value: DeskContextValue = {
     profile,
@@ -366,17 +396,27 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
           <div className="flex items-end justify-between gap-3 px-4 py-4 md:block">
             <div>
               <BrandLogo tone="dark" href="/today" />
-              <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">{headerLine}</p>
+              <p className="mt-1 text-xs tracking-wide text-paper/70">{headerLine}</p>
             </div>
-            <button className="btn btn-ghost text-sm text-paper md:mt-6 md:px-0" onClick={() => void signOut()}>
-              Sign out
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className="btn btn-ghost text-sm text-paper md:hidden"
+                aria-expanded={menuOpen}
+                onClick={() => setMenuOpen((open) => !open)}
+              >
+                {menuOpen ? "Close" : "Menu"}
+              </button>
+              <button className="btn btn-ghost text-sm text-paper md:mt-6 md:px-0" onClick={() => void signOut()}>
+                Sign out
+              </button>
+            </div>
           </div>
-          <nav className="flex gap-1 overflow-x-auto px-2 pb-3 md:block md:px-2">
+          <nav className={cx("gap-1 px-2 pb-3 md:block md:px-2", menuOpen ? "grid" : "hidden")}>
             {nav.map((item) => {
               const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
               const className = cx(
-                "block whitespace-nowrap rounded-lg px-3 py-2 text-sm",
+                "block rounded-lg px-3 py-2 text-sm",
                 active ? "bg-rail-soft text-white" : "text-paper/80 hover:bg-rail-soft",
               );
               if (item.href === "/sequences") {
@@ -410,30 +450,29 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
             {(profile?.memberships ?? []).map((membership) => (
               <p key={membership.client_id} className="mt-2">
                 {membership.client_name}
-                <span className="block text-paper/40">{membership.role}</span>
+                <span className="block text-paper/40">{clientRoleLabel(membership.role)}</span>
               </p>
             ))}
           </div>
         </aside>
         <div className="min-w-0">
-          {offerAuthenticator ? <SecurityBanner onDismiss={() => setOfferAuthenticator(false)} /> : null}
-          {profileBanner ? (
-            <div className="sticky top-0 z-20 bg-warn-bg px-4 py-3 text-sm text-warn">
-              <p className="font-semibold">Complete your profile</p>
-              <p className="mt-1">{PROFILE_BANNER}</p>
-              <Link href="/profile" className="mt-2 inline-block font-semibold underline-offset-2 hover:underline">
-                Complete your profile
-              </Link>
-            </div>
-          ) : null}
-          {showBanner ? (
-            <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 bg-warn-bg px-4 py-3 text-warn">
+          {banner === "acting" ? (
+            <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 bg-warn-bg px-3 py-2 text-sm text-warn md:px-4">
               <p className="font-semibold">{viewingLabel}</p>
               <Button variant="danger" onClick={() => void endActAs()} disabled={ending}>
                 {ending ? "Exiting…" : "Exit"}
               </Button>
               {bannerError ? <p className="w-full text-sm text-danger">{bannerError}</p> : null}
             </div>
+          ) : banner === "profile" ? (
+            <div className="sticky top-0 z-20 bg-warn-bg px-3 py-2 text-sm text-warn md:px-4">
+              <p>{PROFILE_BANNER}</p>
+              <Link href="/profile" className="mt-1 inline-block font-semibold underline-offset-2 hover:underline">
+                Complete your profile
+              </Link>
+            </div>
+          ) : banner === "authenticator" ? (
+            <SecurityBanner onDismiss={() => setOfferAuthenticator(false)} />
           ) : null}
           <main className="px-4 py-6 md:px-8 md:py-8">{children}</main>
         </div>

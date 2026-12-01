@@ -119,7 +119,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       </main>
     );
   }
-  if (!checked || acting) return <LoadingScreen label={acting ? "Opening the seat…" : "Opening the admin console…"} />;
+  if (!checked || acting) return <LoadingScreen label={acting ? "Signing you in…" : "Opening the admin console…"} />;
   if (!whoami) return <LoadingScreen label="Opening the admin console…" />;
 
   const items = menuFor(whoami.can, whoami.role);

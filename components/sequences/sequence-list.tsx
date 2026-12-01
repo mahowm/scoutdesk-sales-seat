@@ -64,7 +64,7 @@ export function SequenceList() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-serif text-3xl">Sequences</h1>
-          <p className="mt-1 text-sm text-muted">Talk to Scout and we will draft the sequence with you. A person checks it before it goes live.</p>
+          <p className="mt-1 text-sm text-muted">Scout is your ScoutDesk assistant. Tell it what you sell and it drafts how we find your leads.</p>
         </div>
         {writable && clientId ? (
           <div className="flex flex-col items-end gap-2">
@@ -75,7 +75,7 @@ export function SequenceList() {
           </div>
         ) : null}
       </div>
-      <div className="flex gap-2 overflow-x-auto" role="tablist" aria-label="Status">
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Status">
         {SEQUENCE_STATUSES.map((item) => (
           <button
             key={item.id || "all"}
@@ -94,7 +94,7 @@ export function SequenceList() {
       {!loading && !error && cards.length === 0 ? (
         <EmptyState
           title="No sequences"
-          body={status ? "Nothing matches this status." : "No lead source sequences yet."}
+          body={status ? "Nothing matches this status." : "Tell Scout what you sell. It drafts how we find your leads, then a person checks it before anything goes live."}
         />
       ) : null}
       <ul className="grid gap-3">

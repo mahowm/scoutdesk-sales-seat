@@ -107,8 +107,8 @@ function LoginForm() {
     <main className="grid min-h-screen md:grid-cols-2">
       <section className="bg-rail px-8 py-12 text-paper md:px-12">
         <BrandLogo tone="dark" />
-        <h1 className="mt-8 font-serif text-5xl leading-tight">The sales seat.</h1>
-        <p className="mt-4 max-w-md text-paper/80">Leads, drafts, and outcomes for your allocation.</p>
+        <h1 className="mt-8 font-serif text-5xl leading-tight">ScoutDesk</h1>
+        <p className="mt-4 max-w-md text-paper/80">Leads, drafts, and how we find the people you sell to.</p>
       </section>
       <section className="flex items-center px-6 py-12 md:px-12">
         <div className="mx-auto grid w-full max-w-md gap-4">

@@ -147,7 +147,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
       </Link>
       {lead.locked ? (
         <Notice tone="warn">
-          This allocation has expired. Contact details and drafts stay hidden. You can still record an opt-out or bad data.
+          The time on this lead has ended. Contact details and drafts stay hidden. You can still record an opt-out or bad data.
         </Notice>
       ) : null}
       {lead.is_current === false ? (
