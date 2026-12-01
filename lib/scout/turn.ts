@@ -9,6 +9,7 @@ import { stripForClient, stripHidden } from "@/lib/scout/redact";
 import { handoffHash, type SaveMemory, type SavedSequence } from "@/lib/scout/idempotency";
 import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
 import { callRequestEnabled } from "@/lib/scout/call-request";
+import { normaliseWebsite, profileWebsiteEnabled } from "@/lib/sales/profile-website";
 import { mentionedWebsite, readClientWebsite } from "@/lib/scout/website";
 
 const CONFIRMATION = "Your sequence is with our team for a final check.";
@@ -126,6 +127,7 @@ type ScoutReady = {
   fetchImpl?: FetchImpl;
   saveMemory?: SaveMemory;
   callRequest: boolean;
+  env?: Record<string, string | undefined>;
 };
 
 export async function openScoutTurn(input: {
@@ -175,6 +177,7 @@ export async function openScoutTurn(input: {
     fetchImpl: input.fetchImpl,
     saveMemory: input.saveMemory,
     callRequest: callRequestEnabled(input.env),
+    env: input.env,
   };
 }
 
@@ -196,6 +199,24 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     }
   }
   if (!preRead) preRead = "No website on file. Your first question must ask for their website address, and only that.";
+  const given = mentionedWebsite(ready.latestUser);
+  if (given && profileWebsiteEnabled(ready.env)) {
+    try {
+      const mine = await supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
+      const memberships = Array.isArray((mine.data as { memberships?: unknown } | null)?.memberships)
+        ? (mine.data as { memberships: { client_id?: string; can_edit_website?: boolean }[] }).memberships
+        : [];
+      const editable = memberships.filter((item) => item.can_edit_website && item.client_id);
+      const target = editable.find((item) => item.client_id === clientId) || editable[0];
+      if (target?.client_id) {
+        const args: Record<string, unknown> = { p_website: normaliseWebsite(given), p_act_as_session: actAs };
+        if (memberships.length > 1) args.p_client_id = target.client_id;
+        await supabase.schema("sales").rpc("upsert_my_profile", args);
+      }
+    } catch {
+      // The chat still continues if the website could not be stored.
+    }
+  }
 
   const memory = JSON.stringify(stripHidden(context) ?? {}).slice(0, 8000);
   const system = buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest });

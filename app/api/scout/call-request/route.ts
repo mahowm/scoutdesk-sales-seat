@@ -1,5 +1,5 @@
 import { createClient as createSupabase } from "@supabase/supabase-js";
-import { callRequestEnabled, REQUEST_CALL_RPC, requestCallArgs, requestCallOutcome } from "@/lib/scout/call-request";
+import { callRequestEnabled, callRequestFieldIssue, REQUEST_CALL_RPC, requestCallArgs, requestCallOutcome } from "@/lib/scout/call-request";
 import { scoutHttpError } from "@/lib/scout/http";
 import { publicEnv } from "@/lib/supabase/env";
 import { createClient as createCookieClient } from "@/lib/supabase/server";
@@ -35,17 +35,34 @@ export async function POST(request: Request) {
   let phone = "";
   let preferredTime = "";
   let note: string | null = null;
+  let clientId: string | null = null;
   try {
-    const body = await request.json() as { phone?: unknown; preferredTime?: unknown; note?: unknown };
+    const body = await request.json() as { phone?: unknown; preferredTime?: unknown; note?: unknown; clientId?: unknown };
     phone = typeof body.phone === "string" ? body.phone : "";
     preferredTime = typeof body.preferredTime === "string" ? body.preferredTime : "";
     note = typeof body.note === "string" ? body.note : null;
+    clientId = typeof body.clientId === "string" ? body.clientId : null;
   } catch {
     return json(400, { ok: false, message: "That request was not sent." });
   }
-  if (!phone.trim() || preferredTime.trim().length < 2) return json(400, { ok: false, message: "Add a number and a preferred time." });
+  const issues = callRequestFieldIssue({ phone, preferredTime, note });
+  if (issues.phone || issues.time || issues.note) {
+    const field = issues.phone ? "phone" : issues.note ? "note" : "time";
+    return json(400, { ok: false, field, message: issues[field] });
+  }
 
-  const { data, error } = await supabase.schema("sales").rpc(REQUEST_CALL_RPC, requestCallArgs({ phone, preferredTime, note }));
-  const outcome = requestCallOutcome({ error, data });
-  return json(outcome.ok ? 200 : 422, { ok: outcome.ok, message: outcome.message });
+  const profile = await supabase.schema("sales").rpc("get_my_profile", {});
+  const memberships = Array.isArray((profile.data as { memberships?: unknown } | null)?.memberships)
+    ? ((profile.data as { memberships: { client_id?: string }[] }).memberships)
+    : [];
+  const ids = memberships.map((item) => item.client_id).filter((id): id is string => Boolean(id));
+  const chosen = ids.length > 1 && clientId && ids.includes(clientId) ? clientId : ids.length > 1 ? ids[0] : null;
+
+  const { data, error } = await supabase.schema("sales").rpc(REQUEST_CALL_RPC, requestCallArgs({ phone, preferredTime, note, clientId: chosen }));
+  const outcome = requestCallOutcome({
+    error: error ? { message: error.message, code: error.code, hint: error.hint } : null,
+    data,
+  });
+  const status = error?.code === "PT429" ? 429 : outcome.ok ? 200 : 422;
+  return json(status, { ok: outcome.ok, field: outcome.field, message: outcome.message });
 }

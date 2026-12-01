@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ScoutBuild } from "@/components/sequences/scout-build";
 import { Button, Field } from "@/components/ui";
-import { phoneIssue } from "@/lib/compliance";
+import { callRequestFieldIssue } from "@/lib/scout/call-request";
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions } from "@/lib/scout/suggestions";
 
@@ -81,6 +81,7 @@ export function ScoutChat({
   const [callPhone, setCallPhone] = useState(phone || "");
   const [callWhen, setCallWhen] = useState("");
   const [callNote, setCallNote] = useState<string | null>(null);
+  const [callErrors, setCallErrors] = useState<{ phone?: string; time?: string; note?: string }>({});
   const [canDictate, setCanDictate] = useState(false);
   const [listening, setListening] = useState(false);
   const started = useRef(false);
@@ -246,11 +247,9 @@ export function ScoutChat({
   async function requestCall(event: React.FormEvent) {
     event.preventDefault();
     if (!callEnabled) return;
-    const problem = phoneIssue(callPhone);
-    if (problem || callWhen.trim().length < 2) {
-      setCallNote(problem || "Add a preferred time.");
-      return;
-    }
+    const issues = callRequestFieldIssue({ phone: callPhone, preferredTime: callWhen });
+    setCallErrors(issues);
+    if (issues.phone || issues.time) return;
     const { data } = await supabase.auth.getSession();
     const token = data.session?.access_token;
     const response = await fetch("/api/scout/call-request", {
@@ -263,9 +262,11 @@ export function ScoutChat({
         phone: callPhone.trim(),
         preferredTime: callWhen.trim(),
         note: "Requested from the Scout chat.",
+        clientId,
       }),
     });
-    const body = await response.json().catch(() => ({})) as { message?: string };
+    const body = await response.json().catch(() => ({})) as { message?: string; field?: "phone" | "time" | "note" };
+    if (body.field) setCallErrors({ [body.field]: body.message || "Check that field." });
     setCallNote(typeof body.message === "string" && body.message.trim() ? body.message : "That request was not sent.");
   }
 
@@ -285,10 +286,10 @@ export function ScoutChat({
       </div>
       {callEnabled && callOpen ? (
         <form onSubmit={requestCall} className="mx-4 mb-3 grid gap-2 rounded-xl border border-line bg-card p-3">
-          <Field label="Contact number">
+          <Field label="Contact number" error={callErrors.phone}>
             <input className="input" type="tel" autoComplete="tel" value={callPhone} onChange={(event) => setCallPhone(event.target.value)} />
           </Field>
-          <Field label="Preferred time">
+          <Field label="Preferred time" error={callErrors.time}>
             <input className="input" value={callWhen} onChange={(event) => setCallWhen(event.target.value)} placeholder="Tomorrow afternoon" />
           </Field>
           {callNote ? <p className="text-sm text-muted">{callNote}</p> : null}

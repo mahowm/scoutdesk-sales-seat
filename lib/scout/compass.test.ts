@@ -54,12 +54,16 @@ test("call requests stay off unless the env flag is on, and the RPC result is sh
   assert.match(callRequestGuidance(false), /welcome email/);
   assert.match(callRequestGuidance(false), /account contact/);
   assert.match(callRequestGuidance(true), /Request a call/);
-  assert.deepEqual(requestCallArgs({ phone: " 07700 900000 ", preferredTime: " Tomorrow ", note: " Requested from the Scout chat. " }), {
+  assert.deepEqual(requestCallArgs({ phone: " 07700 900000 ", preferredTime: " Tomorrow ", note: " Requested from the Scout chat. ", clientId: "client-1" }), {
     p_phone: "07700 900000",
     p_preferred_time: "Tomorrow",
     p_note: "Requested from the Scout chat.",
+    p_client_id: "client-1",
   });
-  assert.equal(requestCallOutcome({ error: { message: "function request_call does not exist" }, data: null }).ok, false);
-  assert.match(requestCallOutcome({ error: null, data: { applied: false, error: "Not allowed" } }).message, /Not allowed/);
-  assert.equal(requestCallOutcome({ error: null, data: { applied: true, message: "Noted." } }).message, "Noted.");
+  assert.equal("p_client_id" in requestCallArgs({ phone: "07700 900000", preferredTime: "Tomorrow" }), false);
+  assert.equal(requestCallOutcome({ error: { message: "function request_call does not exist", code: "42883" }, data: null }).ok, false);
+  assert.equal(requestCallOutcome({ error: { message: "no", code: "42501" }, data: null }).message, "You can't request a call on this account.");
+  assert.equal(requestCallOutcome({ error: { message: "phone is too long", code: "22023" }, data: null }).field, "phone");
+  assert.match(requestCallOutcome({ error: { message: "slow", code: "PT429", hint: "retry_after_seconds=120" }, data: null }).message, /2 minutes/);
+  assert.equal(requestCallOutcome({ error: null, data: { ok: true, request_id: "r1" } }).message, "Thanks, we've let the team know and someone will call you at your preferred time.");
 });
