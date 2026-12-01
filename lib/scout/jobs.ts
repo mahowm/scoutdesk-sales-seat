@@ -131,6 +131,7 @@ export async function startBackgroundJob(payload: unknown, env: Record<string, s
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
+    redirect: "manual",
   });
-  return response.status === 202 || response.ok;
+  return response.status === 202;
 }

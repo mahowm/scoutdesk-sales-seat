@@ -6,7 +6,7 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore } from "@/lib/scout/idempotency";
-import { executeScoutJob, readScoutJob } from "@/lib/scout/jobs";
+import { executeScoutJob, readScoutJob, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
@@ -335,4 +335,18 @@ test("a background job saves once, stays with its owner, and keeps line breaks",
   assert.equal(calls.filter((name) => name === "scout_create_sequence").length, 1);
   const retry = await readScoutJob(store, "user-1", "job-2");
   assert.equal(retry?.sequences?.[0].ref, "SEQ-1");
+});
+
+test("a background start counts only a 202 and does not follow a login redirect", async () => {
+  let redirect: RequestRedirect | undefined;
+  const accepted = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async (_url, init) => {
+    redirect = init?.redirect;
+    return new Response(null, { status: 202 });
+  });
+  assert.equal(accepted, true);
+  assert.equal(redirect, "manual");
+  const redirected = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async () => new Response(null, { status: 307, headers: { location: "/login" } }));
+  assert.equal(redirected, false);
+  const loginPage = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async () => new Response("ok", { status: 200 }));
+  assert.equal(loginPage, false);
 });

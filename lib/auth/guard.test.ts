@@ -24,13 +24,21 @@ import {
   resendCooldownSeconds,
 } from "./guard";
 
-test("API routes skip the auth redirect so the handler can return JSON", () => {
+test("API routes skip the auth redirect so the handler can return JSON", async () => {
   assert.equal(authRedirect({ path: "/api/scout", aal: null }), null);
   assert.equal(authRedirect({ path: "/api/scout?x=1", aal: null }), null);
   assert.equal(authRedirect({ path: "/api/other", aal: null }), null);
   assert.equal(authRedirect({ path: "/api/scout", aal: "aal1" }), null);
   assert.equal(authRedirect({ path: "/api/scout", aal: "aal2" }), null);
   assert.equal(authRedirect({ path: "/today", aal: null }), "/login");
+  assert.equal(authRedirect({ path: "/.netlify/functions/scout-turn-background", aal: null }), null);
+  assert.equal(authRedirect({ path: "/.netlify/functions/scout-turn-background", aal: "aal1" }), null);
+  assert.equal(authRedirect({ path: "/_next/static/chunk.js", aal: null }), null);
+  assert.equal(authRedirect({ path: "/_next/image", aal: null }), null);
+  const { readFile } = await import("node:fs/promises");
+  const proxy = await readFile(new URL("../../proxy.ts", import.meta.url), "utf8");
+  assert.match(proxy, /\\.netlify\//);
+  assert.match(proxy, /_next\//);
 });
 
 test("anonymous visitors can open login, the email landing, and the auth callback", () => {

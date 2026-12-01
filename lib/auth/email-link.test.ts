@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { adoptEmailLink, AUTH_CALLBACK_PATH, emailLinkFromUrl, PRODUCTION_AUTH_CALLBACK } from "./email-link";
+import { adoptEmailLink, AUTH_CALLBACK_PATH, emailLinkFromUrl, PRODUCTION_AUTH_CALLBACK, unsignedHomeGoesToLogin } from "./email-link";
 
 test("an email link is a PKCE code, a token hash, or an implicit hash", () => {
   assert.deepEqual(emailLinkFromUrl({ search: "?code=abc", hash: "" }), { kind: "pkce", code: "abc" });
@@ -16,6 +16,14 @@ test("an email link is a PKCE code, a token hash, or an implicit hash", () => {
   assert.equal(emailLinkFromUrl({ search: "?token_hash=hash&type=nope", hash: "" }).kind, "none");
   assert.equal(PRODUCTION_AUTH_CALLBACK, "https://app.scoutdesk.co.uk/auth/callback");
   assert.equal(AUTH_CALLBACK_PATH, "/auth/callback");
+});
+
+test("a signed-out home with no email link goes to login before any seat query", () => {
+  const none = emailLinkFromUrl({ search: "", hash: "" });
+  assert.equal(unsignedHomeGoesToLogin({ link: none, hasSession: false }), true);
+  assert.equal(unsignedHomeGoesToLogin({ link: none, hasSession: true }), false);
+  const code = emailLinkFromUrl({ search: "?code=abc", hash: "" });
+  assert.equal(unsignedHomeGoesToLogin({ link: code, hasSession: false }), false);
 });
 
 test("invite and magiclink token hashes are both checked with verifyOtp", async () => {

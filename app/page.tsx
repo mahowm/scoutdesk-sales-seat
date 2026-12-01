@@ -6,7 +6,7 @@ import type { EmailOtpType } from "@supabase/supabase-js";
 import { onboardingSkipped, readActAsCookie } from "@/lib/act-as";
 import { createSalesClient } from "@/lib/sales/rpc";
 import { pathUsingAccessStatus, readAccessHint } from "@/lib/auth/access-status";
-import { adoptEmailLink, emailLinkFromUrl } from "@/lib/auth/email-link";
+import { adoptEmailLink, emailLinkFromUrl, unsignedHomeGoesToLogin } from "@/lib/auth/email-link";
 import { AAL_WAIT_MESSAGE, clientAalFailureAction, CODE_ALREADY_USED, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
 import { isNotAClientUser, postAuthDestination } from "@/lib/sales/routing";
 import { routeForNextStep } from "@/lib/signup/flow";
@@ -29,7 +29,14 @@ export default function HomePage() {
     const sales = createSalesClient(supabase, null);
     let cancelled = false;
     void (async () => {
-      if (link.kind !== "none") {
+      if (link.kind === "none") {
+        const { data } = await supabase.auth.getSession();
+        if (cancelled) return;
+        if (unsignedHomeGoesToLogin({ link, hasSession: Boolean(data.session) })) {
+          router.replace("/login");
+          return;
+        }
+      } else {
         const adopted = await adoptEmailLink({
           exchangeCodeForSession: (code) => supabase.auth.exchangeCodeForSession(code),
           verifyOtp: (args) => supabase.auth.verifyOtp({ token_hash: args.token_hash, type: args.type as EmailOtpType }),

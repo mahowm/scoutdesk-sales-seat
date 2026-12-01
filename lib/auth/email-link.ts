@@ -44,6 +44,11 @@ export type EmailLinkClient = {
 };
 
 /** Finish the email link. If the call fails, a session that is already there still counts. */
+/** No email-link tokens and no session: send them to login before any seat query. */
+export function unsignedHomeGoesToLogin(input: { link: EmailLink; hasSession: boolean }): boolean {
+  return input.link.kind === "none" && !input.hasSession;
+}
+
 export async function adoptEmailLink(client: EmailLinkClient, link: EmailLink): Promise<boolean> {
   if (link.kind === "pkce") {
     const { error } = await client.exchangeCodeForSession(link.code);
