@@ -7,10 +7,14 @@ import {
   clientAalFailureAction,
   EMAIL_NOT_FOUND,
   emailCodeError,
+  afterRejectedCode,
   codeStepAfterSend,
   codeStepMessage,
+  CODE_ALREADY_USED,
+  CODE_BOX_FOOTER,
   INVITE_CODE_HINT,
   NEWEST_CODE,
+  sendNewCodeLabel,
   otpSendFailure,
   RESEND_INVITE_FAILED,
   RESEND_INVITE_SENT,
@@ -29,8 +33,9 @@ test("API routes skip the auth redirect so the handler can return JSON", () => {
   assert.equal(authRedirect({ path: "/today", aal: null }), "/login");
 });
 
-test("anonymous visitors can open login and the auth callback only", () => {
+test("anonymous visitors can open login, the email landing, and the auth callback", () => {
   assert.equal(authRedirect({ path: "/login", aal: null }), null);
+  assert.equal(authRedirect({ path: "/", aal: null }), null);
   assert.equal(authRedirect({ path: "/auth/callback", aal: null }), null);
   assert.equal(authRedirect({ path: "/today", aal: null }), "/login");
   assert.equal(authRedirect({ path: "/admin", aal: null }), "/login");
@@ -90,6 +95,12 @@ test("the login screen is email-code only", async () => {
   assert.match(source, /Enter a code I've already received/);
   assert.equal(source.includes("I already have a code"), false);
   assert.match(source, /codeStepMessage/);
+  assert.match(source, /sendNewCodeLabel/);
+  assert.match(source, /CODE_BOX_FOOTER/);
+  assert.match(source, /getSession/);
+  assert.match(source, /afterRejectedCode/);
+  assert.equal(source.includes("Resend code in"), false);
+  assert.equal(source.includes("few minutes"), false);
   assert.match(source, /\/api\/auth\/resend-invite/);
   assert.match(source, /New to ScoutDesk\?/);
   assert.match(source, />Get started</);
@@ -181,6 +192,16 @@ test("resend invite sends the email and the public origin, and no auth header", 
   assert.equal(route.includes("authorization"), false);
   assert.equal(route.toLowerCase().includes("turnstile"), false);
   assert.match(route, /resendInviteOrigin/);
+});
+
+test("a used code continues when the email link already signed them in", () => {
+  assert.equal(afterRejectedCode({ message: "Token has expired or is invalid", hasSession: true }), "continue");
+  assert.equal(afterRejectedCode({ message: "Invalid OTP", hasSession: false }), "used");
+  assert.equal(afterRejectedCode({ message: "For security purposes, you can only request this once every 60 seconds", hasSession: false }), "other");
+  assert.equal(CODE_ALREADY_USED, "That code has already been used (perhaps from the link in your email) or a newer one replaced it.");
+  assert.equal(CODE_BOX_FOOTER, "Your code lasts 1 hour. Asking for a new one cancels the old one.");
+  assert.equal(sendNewCodeLabel(12), "Send a new code (available in 12s)");
+  assert.equal(sendNewCodeLabel(0), "Send a new code");
 });
 
 test("email code errors stay short", () => {

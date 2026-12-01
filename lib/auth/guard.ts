@@ -74,7 +74,9 @@ export function authRedirect(input: { path: string; aal: Assurance }): string | 
   const isMfa = path === "/mfa";
 
   if (!input.aal) {
-    if (isAuth || isLogin) return null;
+    // / is the Site URL. Invite links land here with a hash the server cannot see.
+    // Bouncing to /login first drops that hash, so the page must load and adopt the session.
+    if (isAuth || isLogin || path === "/") return null;
     return "/login";
   }
 
@@ -93,6 +95,24 @@ export const EMAIL_NOT_FOUND = "We couldn't find that email. Use the address you
 export const RESEND_INVITE_FAILED = "We couldn't send a code just now. Please try again in a minute, or reply to your ScoutDesk invite email and we'll sort it.";
 export const RESEND_INVITE_SENT = "If that address has a ScoutDesk invite, a new code is on its way. Check your email (and spam).";
 export const NEWEST_CODE = "Use the newest code we sent. The previous one stops working.";
+export const CODE_BOX_FOOTER = "Your code lasts 1 hour. Asking for a new one cancels the old one.";
+export const CODE_ALREADY_USED = "That code has already been used (perhaps from the link in your email) or a newer one replaced it.";
+
+export function sendNewCodeLabel(cooldownSeconds: number): string {
+  if (cooldownSeconds > 0) return `Send a new code (available in ${cooldownSeconds}s)`;
+  return "Send a new code";
+}
+
+/** Expired and invalid codes are the ones an invite link may already have used. */
+export function rejectedCodeMayBeUsed(message: string | null | undefined): boolean {
+  const lower = (message || "").toLowerCase();
+  return /expir|invalid|otp|token|not match/.test(lower);
+}
+
+export function afterRejectedCode(input: { message: string | null | undefined; hasSession: boolean }): "continue" | "used" | "other" {
+  if (!rejectedCodeMayBeUsed(input.message)) return "other";
+  return input.hasSession ? "continue" : "used";
+}
 
 export type CodeNote = "sent" | "resent" | "have";
 

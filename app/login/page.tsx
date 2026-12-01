@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { pathUsingAccessStatus } from "@/lib/auth/access-status";
-import { codeStepAfterSend, codeStepMessage, EMAIL_NOT_FOUND, emailCodeError, otpSendFailure, pathAfterEmailCode, RESEND_INVITE_FAILED, resendCooldownSeconds, type CodeNote } from "@/lib/auth/guard";
+import { afterRejectedCode, CODE_ALREADY_USED, CODE_BOX_FOOTER, codeStepAfterSend, codeStepMessage, EMAIL_NOT_FOUND, emailCodeError, otpSendFailure, pathAfterEmailCode, RESEND_INVITE_FAILED, resendCooldownSeconds, sendNewCodeLabel, type CodeNote } from "@/lib/auth/guard";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button, Field, Notice } from "@/components/ui";
@@ -87,9 +87,19 @@ function LoginForm() {
     const token = code.trim();
     const { error: verifyError } = await supabase.auth.verifyOtp({ email: emailAddress, token, type: "email" });
     if (verifyError) {
-      setBusy(false);
-      setError(emailCodeError(verifyError.message));
-      return;
+      const { data } = await supabase.auth.getSession();
+      const outcome = afterRejectedCode({ message: verifyError.message, hasSession: Boolean(data.session) });
+      if (outcome === "used") {
+        setBusy(false);
+        setCodeSent(true);
+        setError(CODE_ALREADY_USED);
+        return;
+      }
+      if (outcome !== "continue") {
+        setBusy(false);
+        setError(emailCodeError(verifyError.message));
+        return;
+      }
     }
     const [{ data: level }, { data: factors }] = await Promise.all([
       supabase.auth.mfa.getAuthenticatorAssuranceLevel(),
@@ -132,9 +142,10 @@ function LoginForm() {
                   required
                 />
               </Field>
+              <p className="text-xs text-muted">{CODE_BOX_FOOTER}</p>
               <Button type="submit" disabled={busy || code.length !== 6}>{busy ? "Checking…" : "Sign in"}</Button>
               <Button type="button" variant="secondary" disabled={busy || cooldown > 0} onClick={() => void sendCode()}>
-                {cooldown > 0 ? `Resend code in ${cooldown}s` : "Resend code"}
+                {sendNewCodeLabel(cooldown)}
               </Button>
             </form>
           ) : (
@@ -167,7 +178,7 @@ function LoginForm() {
             New to ScoutDesk?{" "}
             <a className="font-semibold text-copper underline underline-offset-2" href="https://scoutdesk.co.uk/#offer">Get started</a>
           </p>
-          <p className="text-xs text-muted">The code is valid for a few minutes. Invited accounts use this same screen.</p>
+          <p className="text-xs text-muted">Invited accounts use this same screen.</p>
         </div>
       </section>
     </main>

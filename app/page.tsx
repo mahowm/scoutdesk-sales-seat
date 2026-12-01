@@ -2,10 +2,12 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import type { EmailOtpType } from "@supabase/supabase-js";
 import { onboardingSkipped, readActAsCookie } from "@/lib/act-as";
 import { createSalesClient } from "@/lib/sales/rpc";
 import { pathUsingAccessStatus, readAccessHint } from "@/lib/auth/access-status";
-import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
+import { adoptEmailLink, emailLinkFromUrl } from "@/lib/auth/email-link";
+import { AAL_WAIT_MESSAGE, clientAalFailureAction, CODE_ALREADY_USED, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
 import { isNotAClientUser, postAuthDestination } from "@/lib/sales/routing";
 import { routeForNextStep } from "@/lib/signup/flow";
 import { createClient } from "@/lib/supabase/client";
@@ -16,7 +18,8 @@ export default function HomePage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const supabase = createClient();
+    const link = emailLinkFromUrl({ search: window.location.search, hash: window.location.hash });
+    const supabase = createClient({ detectSessionInUrl: false });
     if (!supabase) {
       setError("Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, then rebuild.");
       return;
@@ -26,6 +29,22 @@ export default function HomePage() {
     const sales = createSalesClient(supabase, null);
     let cancelled = false;
     void (async () => {
+      if (link.kind !== "none") {
+        const adopted = await adoptEmailLink({
+          exchangeCodeForSession: (code) => supabase.auth.exchangeCodeForSession(code),
+          verifyOtp: (args) => supabase.auth.verifyOtp({ token_hash: args.token_hash, type: args.type as EmailOtpType }),
+          setSession: (args) => supabase.auth.setSession(args),
+          getSession: async () => {
+            const { data } = await supabase.auth.getSession();
+            return { data: { session: data.session } };
+          },
+        }, link);
+        window.history.replaceState(null, "", window.location.pathname);
+        if (!adopted) {
+          router.replace(`/login?step=code&error=${encodeURIComponent(CODE_ALREADY_USED)}`);
+          return;
+        }
+      }
       const hint = await readAccessHint(supabase);
       if (cancelled) return;
       const stepped = hint ? destinationFromAccess(hint) ?? routeForNextStep(hint.next_step) : null;
