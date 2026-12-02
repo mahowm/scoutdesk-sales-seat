@@ -2,23 +2,34 @@
 
 import { useEffect, useState } from "react";
 
-const DISMISS_KEY = "sd-dismiss-authenticator-banner";
-
-export function authenticatorBannerDismissed(): boolean {
-  if (typeof window === "undefined") return true;
-  return window.localStorage.getItem(DISMISS_KEY) === "1";
+export function authenticatorDismissKey(userId: string): string {
+  return `sd-dismiss-authenticator:${userId}`;
 }
 
-export function dismissAuthenticatorBanner(): void {
-  window.localStorage.setItem(DISMISS_KEY, "1");
+const LEGACY_DISMISS_KEY = "sd-dismiss-authenticator-banner";
+
+export function authenticatorBannerDismissed(userId: string): boolean {
+  if (!userId || typeof window === "undefined") return true;
+  const key = authenticatorDismissKey(userId);
+  if (window.localStorage.getItem(key) === "1") return true;
+  if (window.localStorage.getItem(LEGACY_DISMISS_KEY) === "1") {
+    window.localStorage.setItem(key, "1");
+    return true;
+  }
+  return false;
 }
 
-export function SecurityBanner({ onDismiss }: { onDismiss: () => void }) {
+export function dismissAuthenticatorBanner(userId: string): void {
+  if (!userId) return;
+  window.localStorage.setItem(authenticatorDismissKey(userId), "1");
+}
+
+export function SecurityBanner({ userId, onDismiss }: { userId: string; onDismiss: () => void }) {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    setVisible(!authenticatorBannerDismissed());
-  }, []);
+    setVisible(Boolean(userId) && !authenticatorBannerDismissed(userId));
+  }, [userId]);
 
   if (!visible) return null;
 
@@ -29,7 +40,7 @@ export function SecurityBanner({ onDismiss }: { onDismiss: () => void }) {
         type="button"
         className="font-semibold underline"
         onClick={() => {
-          dismissAuthenticatorBanner();
+          dismissAuthenticatorBanner(userId);
           setVisible(false);
           onDismiss();
         }}

@@ -135,8 +135,8 @@ test("act-as never renders the admin layout", () => {
   assert.equal(seatHeaderLine("admin", "Opshand"), "Account owner · Opshand");
   assert.equal(seatHeaderLine("admin", "Opshand").includes("ADMIN"), false);
   assert.equal(CLIENT_NAV.some((item) => item.href.startsWith("/admin")), false);
-  assert.deepEqual(sidebarIdentity({ displayName: " Ada ", companyName: " North Roofs " }), { person: "Ada", company: "North Roofs" });
-  assert.deepEqual(sidebarIdentity({ displayName: "  ", companyName: "" }), { person: null, company: null });
+  assert.deepEqual(sidebarIdentity({ displayName: " Ada ", role: "admin", companyName: " North Roofs " }), { person: "Ada", role: "Account owner", company: "North Roofs" });
+  assert.deepEqual(sidebarIdentity({ displayName: "  ", role: "", companyName: "" }), { person: null, role: null, company: null });
 });
 
 test("old linkedin and support addresses land on the gated pages", () => {

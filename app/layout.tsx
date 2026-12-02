@@ -16,7 +16,10 @@ const fraunces = Fraunces({
 });
 
 export const metadata: Metadata = {
-  title: BRAND_NAME,
+  title: {
+    default: BRAND_NAME,
+    template: `%s · ${BRAND_NAME}`,
+  },
   description: `${BRAND_NAME} for your leads and messages.`,
   applicationName: BRAND_NAME,
   robots: { index: false, follow: false },
