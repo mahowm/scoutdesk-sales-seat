@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import test from "node:test";
+import { BRAND_NAME } from "@/lib/brand";
 import { authRedirect } from "@/lib/auth/guard";
-import { INSTALL_DISMISS_KEY, installSurface, isIosSafari, isSignInPath } from "@/lib/pwa/banner";
+import { INSTALL_DISMISS_KEY, hidesInstallBanner, installSurface, isIosSafari, isSignInPath } from "@/lib/pwa/banner";
 
 const policySource = readFileSync(new URL("../../public/pwa-policy.js", import.meta.url), "utf8");
 const workerSource = readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8");
@@ -39,6 +40,9 @@ test("the install banner waits for a signed-in browser that can install", () => 
   assert.equal(installSurface({ ...base, hasPrompt: true, iosSafari: true }), "prompt");
   assert.equal(installSurface({ ...base, hasPrompt: true, signedIn: false }), "hidden");
   assert.equal(installSurface({ ...base, hasPrompt: true, pathname: "/login" }), "hidden");
+  assert.equal(installSurface({ ...base, hasPrompt: true, pathname: "/onboarding" }), "hidden");
+  assert.equal(hidesInstallBanner("/onboarding"), true);
+  assert.equal(hidesInstallBanner("/today"), false);
   assert.equal(installSurface({ ...base, hasPrompt: true, pathname: "/mfa" }), "hidden");
   assert.equal(installSurface({ ...base, hasPrompt: true, pathname: "/mfa?next=/admin" }), "hidden");
   assert.equal(installSurface({ ...base, iosSafari: true, pathname: "/auth/callback" }), "hidden");
@@ -91,9 +95,9 @@ test("the service worker caches only hashed assets and icons", () => {
   assert.equal(authRedirect({ path: "/today", aal: null }), "/login");
 });
 
-test("the manifest names ScoutDesk and points at the generated icons", () => {
-  assert.equal(manifest.name, "ScoutDesk");
-  assert.equal(manifest.short_name, "ScoutDesk");
+test("the manifest names Scout Desk and points at the generated icons", () => {
+  assert.equal(manifest.name, BRAND_NAME);
+  assert.equal(manifest.short_name, BRAND_NAME);
   assert.equal(manifest.start_url, "/");
   assert.equal(manifest.display, "standalone");
   assert.equal(manifest.theme_color, "#241f1a");

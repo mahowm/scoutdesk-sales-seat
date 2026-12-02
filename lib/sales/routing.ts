@@ -1,3 +1,5 @@
+import { BRAND_NAME } from "@/lib/brand";
+
 export type SeatDestination = "/admin" | "/onboarding" | "/today";
 
 export type AdminAccess = "allow" | "forbidden";
@@ -89,7 +91,7 @@ export function clientRoleLabel(role: string | null | undefined): string {
 export function seatHeaderLine(role: string | null | undefined, client: string | null | undefined): string {
   const clientName = client?.trim() || "";
   const label = clientRoleLabel(role);
-  if (!label && !clientName) return "ScoutDesk";
+  if (!label && !clientName) return BRAND_NAME;
   return [label, clientName].filter(Boolean).join(" · ");
 }
 

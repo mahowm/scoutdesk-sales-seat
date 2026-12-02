@@ -7,6 +7,7 @@ import type { ProfileInput, UserProfile } from "@/lib/sales/types";
 
 export type CompanyWebsite = { clientId: string; clientName: string; website: string };
 import { Button, Field, Notice } from "@/components/ui";
+import { stillNeededLabels } from "@/lib/sales/getting-started";
 
 const REQUIRED: { key: keyof ProfileInput; label: string; hint?: string }[] = [
   { key: "display_name", label: "Name" },
@@ -121,8 +122,8 @@ export function ProfileForm({
   return (
     <form onSubmit={(event) => void submit(event)} className="grid gap-4">
       {email ? <p className="text-sm text-muted">Signed in as {email}</p> : null}
-      {missing && missing.length > 0 ? (
-        <Notice tone="warn">Still needed: {missing.map((item) => item.replaceAll("_", " ")).join(", ")}.</Notice>
+      {stillNeededLabels(missing).length > 0 ? (
+        <Notice tone="warn">Still needed: {stillNeededLabels(missing).join(", ")}.</Notice>
       ) : null}
       {recommended && recommended.length > 0 ? (
         <Notice>Worth adding when you can: {recommended.map((item) => item.replaceAll("_", " ")).join(", ")}.</Notice>

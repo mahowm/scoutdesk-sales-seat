@@ -1,3 +1,5 @@
+import { BRAND_NAME } from "@/lib/brand";
+
 export type AdminCan = {
   read: boolean;
   signoff: boolean;
@@ -101,7 +103,7 @@ export function friendlyAdminMessage(code: string | null | undefined, message: s
     case "42501":
       if (/sign-in required/i.test(detail)) return "Sign in to continue.";
       if (/mfa|aal2/i.test(detail)) return "Confirm your authenticator, then try again.";
-      if (/opshand staff only/i.test(detail)) return "This console is for ScoutDesk staff.";
+      if (/opshand staff only/i.test(detail)) return `This console is for ${BRAND_NAME} staff.`;
       if (/needs staff role/i.test(detail)) return `Your role cannot do that. ${detail}`;
       return detail;
     case "22023":

@@ -105,7 +105,7 @@ test("settings are checked against min, max and allowed values", () => {
 });
 
 test("admin error codes become short messages and still keep the server text", () => {
-  assert.equal(friendlyAdminMessage("42501", "Opshand staff only"), "This console is for ScoutDesk staff.");
+  assert.equal(friendlyAdminMessage("42501", "Opshand staff only"), "This console is for Scout Desk staff.");
   assert.match(friendlyAdminMessage("42501", "needs staff role admin"), /needs staff role admin/);
   assert.equal(friendlyAdminMessage("22023", "p_reason needs at least 3 characters"), "p_reason needs at least 3 characters");
   assert.match(friendlyAdminMessage("55000", "client is suspended (spam sign-up); use admin_reenable_signup"), /Re-enable sign-up/);

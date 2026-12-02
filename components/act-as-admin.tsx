@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { adminListUsers, type AdminUserRow } from "@/lib/admin/api";
 import { actAsPickerMessage } from "@/lib/admin/act-as-picker";
 import { useAdmin } from "@/components/admin/context";
+import { BRAND_NAME } from "@/lib/brand";
 import { ActAsNow, beginActAs } from "@/components/admin/act-as-now";
 import { SearchBox } from "@/components/admin/search-box";
 import { readRecentActAs, type RecentActAs } from "@/lib/act-as";
@@ -254,7 +255,7 @@ export function ActAsHistory() {
                     </Link>
                     <p className="text-xs text-muted">{row.reason}</p>
                   </td>
-                  <td className="px-3 py-3">{row.staff_label || "ScoutDesk staff"}</td>
+                  <td className="px-3 py-3">{row.staff_label || `${BRAND_NAME} staff`}</td>
                   <td className="px-3 py-3">
                     {row.target_email || row.target_user_id}
                     {row.target_role ? <span className="block text-xs text-muted">{row.target_role}</span> : null}

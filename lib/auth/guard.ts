@@ -103,10 +103,10 @@ export function authRedirect(input: { path: string; aal: Assurance }): string | 
   return null;
 }
 
-export const INVITE_CODE_HINT = "Use the 6-digit code from your ScoutDesk invite email.";
+export const INVITE_CODE_HINT = "Enter the 6-digit code we emailed you.";
 export const EMAIL_NOT_FOUND = "We couldn't find that email. Use the address you were invited with.";
-export const RESEND_INVITE_FAILED = "We couldn't send a code just now. Please try again in a minute, or reply to your ScoutDesk invite email and we'll sort it.";
-export const RESEND_INVITE_SENT = "If that address has a ScoutDesk invite, a new code is on its way. Check your email (and spam).";
+export const RESEND_INVITE_FAILED = "We couldn't send a code just now. Please try again in a minute, or reply to your invite email and we'll sort it.";
+export const RESEND_INVITE_SENT = "If that address has an invite, a new code is on its way. Check your email (and spam).";
 export const NEWEST_CODE = "Use the newest code we sent. The previous one stops working.";
 export const CODE_BOX_FOOTER = "Your code lasts 1 hour. Asking for a new one cancels the old one.";
 export const CODE_ALREADY_USED = "That code has already been used (perhaps from the link in your email) or a newer one replaced it.";
@@ -137,9 +137,9 @@ export function codeStepAfterSend(input: { failure: OtpSendFailure | null; resen
 }
 
 export function codeStepMessage(note: CodeNote, email: string): string {
-  if (note === "have") return `${INVITE_CODE_HINT} ${NEWEST_CODE}`;
-  if (note === "resent") return `${RESEND_INVITE_SENT} ${NEWEST_CODE}`;
-  return `We sent a 6-digit code to ${email}. ${NEWEST_CODE}`;
+  if (note === "have") return INVITE_CODE_HINT;
+  if (note === "resent") return `${INVITE_CODE_HINT} ${RESEND_INVITE_SENT} ${NEWEST_CODE}`;
+  return `${INVITE_CODE_HINT} We sent it to ${email}. ${NEWEST_CODE}`;
 }
 
 export type OtpSendFailure = "invite" | "missing" | "message";

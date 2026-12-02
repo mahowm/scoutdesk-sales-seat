@@ -10,6 +10,12 @@ export function isSignInPath(pathname: string): boolean {
     || path === "/auth/callback" || path.startsWith("/auth/callback/");
 }
 
+/** Onboarding keeps Skip for now clear. The banner returns once that page is left. */
+export function hidesInstallBanner(pathname: string): boolean {
+  const path = pathname.split("?")[0] || "/";
+  return isSignInPath(path) || path === "/onboarding" || path.startsWith("/onboarding/");
+}
+
 export function isIosSafari(input: { userAgent: string; platform?: string; maxTouchPoints?: number }): boolean {
   const ua = input.userAgent || "";
   const iPhone = /iPad|iPhone|iPod/.test(ua);
@@ -29,7 +35,7 @@ export function installSurface(input: {
   iosSafari: boolean;
 }): InstallSurface {
   if (!input.signedIn) return "hidden";
-  if (isSignInPath(input.pathname)) return "hidden";
+  if (hidesInstallBanner(input.pathname)) return "hidden";
   if (input.standalone || input.installed || input.dismissed) return "hidden";
   if (input.hasPrompt) return "prompt";
   if (input.iosSafari) return "ios";

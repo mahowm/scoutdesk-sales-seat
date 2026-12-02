@@ -55,11 +55,24 @@ export function Notice({
   return <div className={cx("rounded-xl px-3 py-2 text-sm", toneClass)}>{children}</div>;
 }
 
-export function EmptyState({ title, body }: { title: string; body: string }) {
+export function EmptyState({ title, body, action }: { title: string; body: string; action?: ReactNode }) {
   return (
     <div className="card px-5 py-8">
       <h2 className="font-serif text-2xl">{title}</h2>
       <p className="mt-2 max-w-xl text-muted">{body}</p>
+      {action ? <div className="mt-4">{action}</div> : null}
+    </div>
+  );
+}
+
+/** A blank frame while auth or profile state is still resolving. */
+export function QuietScreen() {
+  return (
+    <div className="min-h-screen bg-paper" aria-busy="true">
+      <div className="mx-auto max-w-3xl px-4 py-10 md:px-8">
+        <div className="h-8 w-40 rounded bg-line" />
+        <div className="mt-6 h-28 rounded-xl bg-line/80" />
+      </div>
     </div>
   );
 }

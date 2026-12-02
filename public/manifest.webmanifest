@@ -1,6 +1,6 @@
 {
-  "name": "ScoutDesk",
-  "short_name": "ScoutDesk",
+  "name": "Scout Desk",
+  "short_name": "Scout Desk",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

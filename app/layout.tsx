@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Figtree, Fraunces } from "next/font/google";
 import { InstallBanner } from "@/components/install-banner";
+import { BRAND_NAME } from "@/lib/brand";
 import "./globals.css";
 
 const figtree = Figtree({
@@ -14,14 +15,14 @@ const fraunces = Fraunces({
 });
 
 export const metadata: Metadata = {
-  title: "ScoutDesk",
-  description: "ScoutDesk for your leads and messages.",
-  applicationName: "ScoutDesk",
+  title: BRAND_NAME,
+  description: `${BRAND_NAME} for your leads and messages.`,
+  applicationName: BRAND_NAME,
   robots: { index: false, follow: false },
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
-    title: "ScoutDesk",
+    title: BRAND_NAME,
     statusBarStyle: "default",
   },
   icons: {

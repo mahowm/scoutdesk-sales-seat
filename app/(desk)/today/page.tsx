@@ -6,15 +6,23 @@ import { LinkedInQueue } from "@/components/linkedin-queue";
 import { useDesk } from "@/components/desk-provider";
 import { Button, Notice } from "@/components/ui";
 import { londonDate } from "@/lib/format";
+import { PROFILE_BANNER } from "@/lib/sales/profile-gate";
+import { gettingStartedCards, profileStartDone, stillNeededLabels } from "@/lib/sales/getting-started";
 import { clearLegacyTasks, readLegacyTasks, type LegacyTask } from "@/lib/seat/legacy-tasks";
 import { dateInputToTimestamp, notifyTasksChanged, taskBucket } from "@/lib/sales/task-due";
+import { listSequences } from "@/lib/sequences/api";
+import { parseCards } from "@/lib/sequences/model";
 import type { BdmTask, LeadSummary } from "@/lib/sales/types";
 
+const PROFILE_REMINDER_KEY = "sd-today-profile-reminder";
+
 export default function TodayPage() {
-  const { sales, profile, readOnly } = useDesk();
+  const { sales, profile, readOnly, supabase, actAsSession } = useDesk();
   const [tasks, setTasks] = useState<BdmTask[]>([]);
   const [leads, setLeads] = useState<LeadSummary[]>([]);
   const [leadsLoaded, setLeadsLoaded] = useState(false);
+  const [toldScout, setToldScout] = useState(false);
+  const [remindProfile, setRemindProfile] = useState(false);
   const [legacy, setLegacy] = useState<LegacyTask[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
@@ -33,11 +41,23 @@ export default function TodayPage() {
       setLeads([]);
       setLeadsLoaded(true);
     });
+    void listSequences(supabase, actAsSession)
+      .then((result) => setToldScout(parseCards(result).length > 0))
+      .catch(() => setToldScout(false));
   }
 
   useEffect(() => {
     reload();
-  }, [profile, sales]);
+  }, [profile, sales, supabase, actAsSession]);
+
+  useEffect(() => {
+    const needed = Boolean(profile && (profile.onboarding_required || stillNeededLabels(profile.missing_required).length > 0));
+    if (!needed) {
+      setRemindProfile(false);
+      return;
+    }
+    setRemindProfile(window.sessionStorage.getItem(PROFILE_REMINDER_KEY) !== "1");
+  }, [profile]);
 
   if (!profile) return null;
   const overdue = tasks.filter((task) => taskBucket(task, today) === "overdue");
@@ -106,6 +126,24 @@ export default function TodayPage() {
         <h1 className="font-serif text-4xl">Today</h1>
         <p className="mt-2 max-w-2xl text-muted">What needs you today.</p>
       </header>
+      {remindProfile ? (
+        <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl bg-warn-bg px-3 py-2 text-sm text-warn">
+          <div>
+            <p>{PROFILE_BANNER}</p>
+            <Link href="/profile" className="mt-1 inline-block font-semibold underline-offset-2 hover:underline">Complete your profile</Link>
+          </div>
+          <button
+            type="button"
+            className="font-semibold underline"
+            onClick={() => {
+              window.sessionStorage.setItem(PROFILE_REMINDER_KEY, "1");
+              setRemindProfile(false);
+            }}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {legacy.length > 0 ? (
         <div className="card p-4">
@@ -116,19 +154,28 @@ export default function TodayPage() {
           </Button>
         </div>
       ) : null}
+      {!leadsLoaded ? <div className="h-28 rounded-xl bg-line/80" aria-busy="true" /> : null}
       {leadsLoaded && leads.length === 0 ? (
-        <section className="card grid gap-3 p-4">
+        <section className="grid gap-3">
           <h2 className="font-serif text-2xl">Get started</h2>
-          <ol className="grid list-decimal gap-2 pl-5 text-sm">
-            <li><Link className="font-semibold underline-offset-2 hover:underline" href="/profile">Complete your profile</Link></li>
-            <li>
-              <Link className="font-semibold underline-offset-2 hover:underline" href="/sequences">Tell us what you sell</Link>
-              <span className="text-muted"> Scout is your ScoutDesk assistant. Tell it what you sell and it drafts how we find your leads.</span>
-            </li>
-            <li>Your first 10 leads. We'll email you when they're ready.</li>
-          </ol>
+          {gettingStartedCards({
+            profileDone: profileStartDone({ onboardingRequired: profile.onboarding_required, missingRequired: profile.missing_required }),
+            toldScout,
+          }).map((card) => (
+            <article key={card.id} className="card flex flex-wrap items-center justify-between gap-3 p-4">
+              <div className="min-w-0">
+                <h3 className="font-semibold">{card.title}</h3>
+                <p className="mt-1 text-sm text-muted">{card.detail}</p>
+              </div>
+              <div className="flex items-center gap-3">
+                {card.done ? <span className="rounded-full bg-moss px-2 py-1 text-xs text-pine">Done</span> : null}
+                <Link href={card.href} className="btn btn-primary">{card.action}</Link>
+              </div>
+            </article>
+          ))}
         </section>
-      ) : (
+      ) : null}
+      {leadsLoaded && leads.length > 0 ? (
       <section className="grid gap-3">
         <h2 className="font-serif text-2xl">Overdue</h2>
         <TaskList tasks={overdue} readOnly={readOnly} empty="Nothing overdue." onSnooze={snooze} onDone={done} />
@@ -140,10 +187,10 @@ export default function TodayPage() {
             <TaskList tasks={snoozed} readOnly={readOnly} empty="" onSnooze={snooze} onDone={done} />
           </>
         ) : null}
-        {leadsLoaded ? <LinkedInQueue embedded /> : null}
+        <LinkedInQueue embedded />
       </section>
-      )}
-      {leadsLoaded && leads.length === 0 ? null : (
+      ) : null}
+      {leadsLoaded && leads.length > 0 ? (
       <section className="grid gap-3">
         <h2 className="font-serif text-2xl">Follow-ups due</h2>
         {followUps.length === 0 && followLeads.length === 0 ? <p className="text-sm text-muted">No follow-ups due.</p> : null}
@@ -157,7 +204,7 @@ export default function TodayPage() {
           ))}
         </ul>
       </section>
-      )}
+      ) : null}
     </div>
   );
 }

@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { BRAND_NAME } from "@/lib/brand";
 import { useDesk } from "@/components/desk-provider";
 import { ScoutChat } from "@/components/sequences/scout-chat";
 import { ScoutSequencePanel } from "@/components/sequences/scout-panel";
@@ -34,6 +35,8 @@ export function SequenceList() {
   const [loading, setLoading] = useState(true);
   const [chat, setChat] = useState(false);
   const [manual, setManual] = useState(false);
+  const params = useSearchParams();
+  const askedForScout = useRef(false);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -59,12 +62,19 @@ export function SequenceList() {
 
   const writable = clientMayWrite({ role, canEdit, readOnly });
 
+  useEffect(() => {
+    if (askedForScout.current || params.get("scout") !== "1" || !writable || !clientId) return;
+    askedForScout.current = true;
+    setManual(false);
+    setChat(true);
+  }, [params, writable, clientId]);
+
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-serif text-3xl">Sequences</h1>
-          <p className="mt-1 text-sm text-muted">Scout is your ScoutDesk assistant. Tell it what you sell and it drafts how we find your leads.</p>
+          <p className="mt-1 text-sm text-muted">Scout is your {BRAND_NAME} assistant. Tell it what you sell and it drafts how we find your leads.</p>
         </div>
         {writable && clientId ? (
           <div className="flex flex-col items-end gap-2">

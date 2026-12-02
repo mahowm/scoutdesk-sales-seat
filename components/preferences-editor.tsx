@@ -5,6 +5,7 @@ import { formatWhen } from "@/lib/format";
 import type { Preference, PreferenceList } from "@/lib/sales/types";
 import { useDesk } from "@/components/desk-provider";
 import { Button, Field, Notice } from "@/components/ui";
+import { BRAND_NAME } from "@/lib/brand";
 
 export function PreferencesEditor() {
   const { sales, profile, readOnly } = useDesk();
@@ -203,7 +204,7 @@ function PreferenceGroup({
               <p className={item.active ? "" : "text-muted line-through"}>{item.instruction}</p>
               <p className="mt-1 text-xs text-muted">
                 {item.active ? "Active" : "Switched off"}
-                {item.added_by_opshand ? " · added by ScoutDesk" : ""}
+                {item.added_by_opshand ? ` · added by ${BRAND_NAME}` : ""}
                 {item.created_at ? ` · ${formatWhen(item.created_at)}` : ""}
               </p>
               {canEdit && item.active ? (
