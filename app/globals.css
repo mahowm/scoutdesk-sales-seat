@@ -130,6 +130,21 @@
     transition: width 500ms ease;
   }
 
+  .nav-progress {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 70;
+    height: 2px;
+    width: 40%;
+    background: var(--color-copper);
+    animation: nav-progress 1s ease-in-out infinite;
+  }
+
+  a[data-pending="true"] {
+    opacity: 0.6;
+  }
+
   .scout-markdown {
     overflow-wrap: anywhere;
   }
@@ -186,6 +201,11 @@
   }
 }
 
+@keyframes nav-progress {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(350%); }
+}
+
 @keyframes scout-rise {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: none; }
@@ -197,6 +217,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .nav-progress,
   .scout-lane,
   .scout-card {
     animation: none;

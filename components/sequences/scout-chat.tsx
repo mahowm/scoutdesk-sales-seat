@@ -316,7 +316,6 @@ export function ScoutChat({
       setMessages([]);
       setBusy(false);
       setBooting(false);
-      void ask([]);
       return;
     }
     setMessages(chat);
@@ -370,11 +369,7 @@ export function ScoutChat({
     }
     setBooting(false);
     const stored = readStored(userId, clientId);
-    if (stored.length) {
-      setMessages(stored);
-      return;
-    }
-    void ask([]);
+    if (stored.length) setMessages(stored);
     // The opening turn runs once per open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientId, historyFlag, userId]);
@@ -546,7 +541,7 @@ export function ScoutChat({
           </ul>
         ) : null}
         {building ? <ScoutBuild /> : null}
-        {busy && !building ? <p className="text-sm text-muted">Scout is thinking…</p> : null}
+        {busy && !building && !booting ? <p className="text-sm text-muted">Scout is thinking…</p> : null}
         {manualOffer ? (
           <Button type="button" variant="secondary" onClick={onManual}>Prefer to fill in a form?</Button>
         ) : null}
