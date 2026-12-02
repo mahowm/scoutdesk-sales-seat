@@ -34,6 +34,10 @@ test("API routes skip the auth redirect so the handler can return JSON", async (
   assert.equal(authRedirect({ path: "/.netlify/functions/scout-turn-background", aal: null }), null);
   assert.equal(authRedirect({ path: "/.netlify/functions/scout-turn-background", aal: "aal1" }), null);
   assert.equal(authRedirect({ path: "/_next/static/chunk.js", aal: null }), null);
+  assert.equal(authRedirect({ path: "/manifest.webmanifest", aal: null }), null);
+  assert.equal(authRedirect({ path: "/sw.js", aal: null }), null);
+  assert.equal(authRedirect({ path: "/pwa-policy.js", aal: null }), null);
+  assert.equal(authRedirect({ path: "/icons/icon-192.png", aal: null }), null);
   assert.equal(authRedirect({ path: "/_next/image", aal: null }), null);
   const { readFile } = await import("node:fs/promises");
   const proxy = await readFile(new URL("../../proxy.ts", import.meta.url), "utf8");
