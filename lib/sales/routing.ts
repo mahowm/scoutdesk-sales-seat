@@ -88,14 +88,16 @@ export function clientRoleLabel(role: string | null | undefined): string {
   return raw.charAt(0).toUpperCase() + raw.slice(1);
 }
 
-/** Person and company from stored fields. Blank values stay blank. */
+/** Person, role and company from stored fields. Blank values stay blank. */
 export function sidebarIdentity(input: {
   displayName: string | null | undefined;
+  role: string | null | undefined;
   companyName: string | null | undefined;
-}): { person: string | null; company: string | null } {
+}): { person: string | null; role: string | null; company: string | null } {
   const person = input.displayName?.trim() || null;
+  const role = clientRoleLabel(input.role) || null;
   const company = input.companyName?.trim() || null;
-  return { person, company };
+  return { person, role, company };
 }
 
 export function seatHeaderLine(role: string | null | undefined, client: string | null | undefined): string {

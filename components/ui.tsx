@@ -65,11 +65,14 @@ export function EmptyState({ title, body, action }: { title: string; body: strin
   );
 }
 
-/** A blank frame while auth or profile state is still resolving. */
+/** The seat frame, with the mark, while auth or a route is still resolving. */
 export function QuietScreen() {
   return (
-    <div className="min-h-screen bg-paper" aria-busy="true">
-      <div className="mx-auto max-w-3xl px-4 py-10 md:px-8">
+    <div className="min-h-screen bg-paper md:grid md:grid-cols-[15rem_1fr]" aria-busy="true" aria-label="Loading">
+      <aside className="bg-rail px-4 py-4 md:min-h-screen">
+        <BrandLogo tone="dark" />
+      </aside>
+      <div className="px-4 py-8 md:px-8">
         <div className="h-8 w-40 rounded bg-line" />
         <div className="mt-6 h-28 rounded-xl bg-line/80" />
       </div>

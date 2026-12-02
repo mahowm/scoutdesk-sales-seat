@@ -59,6 +59,8 @@ test("Scout is told to use the site, the call button, and choices", () => {
   assert.match(prompt, /cannot send email/i);
   assert.match(prompt, /Saying "build it" saves the sequence/);
   assert.equal(prompt.includes("press Submit"), false);
+  assert.match(prompt, /Scout Desk setup specialist/);
+  assert.equal(prompt.includes("ScoutDesk"), false);
   assert.match(prompt, /No website on file|Website yoursite/);
 });
 

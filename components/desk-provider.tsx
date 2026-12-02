@@ -23,7 +23,7 @@ import { readAccessHint } from "@/lib/auth/access-status";
 import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
 import { routeForNextStep } from "@/lib/signup/flow";
 import { SecurityBanner } from "@/components/auth/security-banner";
-import { CLIENT_NAV, clientRoleLabel, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, sidebarIdentity, staffMayOpen } from "@/lib/sales/routing";
+import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, sidebarIdentity, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
@@ -370,6 +370,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   );
   const identity = sidebarIdentity({
     displayName: profile?.profile?.display_name,
+    role: membership?.role,
     companyName: membership?.client_name,
   });
   const readOnly = profile?.acting_as?.mode === "read_only";
@@ -379,7 +380,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const banner = deskBanner({
     acting: showBanner,
     profile: profileOnThisPage && pathname !== "/today",
-    authenticator: offerAuthenticator && profileReminder !== null && !profileOnThisPage && pathname !== "/preferences",
+    authenticator: offerAuthenticator && pathname === "/today" && profileReminder !== null && !profileOnThisPage,
   });
 
   const value: DeskContextValue = {
@@ -400,9 +401,10 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
           <div className="flex items-end justify-between gap-3 px-4 py-4 md:block">
             <div>
               <BrandLogo tone="dark" href="/today" />
-              {identity.person ? <p className="mt-2 text-sm text-paper">{identity.person}</p> : null}
+              {identity.person ? <p className="mt-3 text-sm text-paper">{identity.person}</p> : null}
+              {identity.role ? <p className="text-xs text-paper/70">{identity.role}</p> : null}
               {identity.company ? (
-                <p className="mt-1 text-xs text-paper/80">
+                <p className="mt-3 text-xs text-paper/80">
                   <span className="block text-[0.65rem] uppercase tracking-wide text-paper/50">Company</span>
                   {identity.company}
                 </p>
@@ -456,14 +458,6 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
               );
             })}
           </nav>
-          <div className="hidden px-4 pb-6 text-xs text-paper/60 md:block">
-            {(profile?.memberships ?? []).map((membership) => (
-              <p key={membership.client_id} className="mt-2">
-                {membership.client_name}
-                <span className="block text-paper/40">{clientRoleLabel(membership.role)}</span>
-              </p>
-            ))}
-          </div>
         </aside>
         <div className="min-w-0">
           {banner === "acting" ? (
@@ -482,7 +476,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
               </Link>
             </div>
           ) : banner === "authenticator" ? (
-            <SecurityBanner onDismiss={() => setOfferAuthenticator(false)} />
+            <SecurityBanner userId={profile?.user_id || ""} onDismiss={() => setOfferAuthenticator(false)} />
           ) : null}
           <main className="px-4 py-6 md:px-8 md:py-8">{children}</main>
         </div>

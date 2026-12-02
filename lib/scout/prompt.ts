@@ -40,11 +40,11 @@ export function buildSystemPrompt(input: { preRead: string; memory: string; call
   const triggers = triggerReference();
   const stages = JSON.stringify(stageReference())
     .replaceAll(
-      "Check it, press Submit, and the ScoutDesk team will review it.",
+      "Check it, press Submit, and the Scout Desk team will review it.",
       "Say \"build it\" and we save it and send it to our team for review.",
     )
     .replaceAll(
-      "they check it, press Submit, and the ScoutDesk team approves it before anything runs.",
+      "they check it, press Submit, and the Scout Desk team approves it before anything runs.",
       "saying \"build it\" saves it and sends it to our team for review.",
     );
   const filled = book.system_prompt
@@ -56,11 +56,11 @@ export function buildSystemPrompt(input: { preRead: string; memory: string; call
     .replaceAll("{current_sequence_draft}", "none yet")
     .replaceAll("{session_recap}", "The messages after this prompt are the live conversation.")
     .replaceAll(
-      "Check it, press Submit, and the ScoutDesk team will review it.",
+      "Check it, press Submit, and the Scout Desk team will review it.",
       "Say \"build it\" and we save it and send it to our team for review.",
     )
     .replaceAll(
-      "they check it, press Submit, and the ScoutDesk team approves it before anything runs.",
+      "they check it, press Submit, and the Scout Desk team approves it before anything runs.",
       "saying \"build it\" saves it and sends it to our team for review.",
     );
   return [
