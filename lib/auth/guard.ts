@@ -66,13 +66,22 @@ function isPlatformPath(path: string): boolean {
   return path === "/.netlify" || path.startsWith("/.netlify/") || path.startsWith("/_next/");
 }
 
+/** The manifest, worker, and icons must load before a session exists. */
+function isInstallAsset(path: string): boolean {
+  return path === "/sw.js"
+    || path === "/pwa-policy.js"
+    || path === "/manifest.webmanifest"
+    || path === "/apple-touch-icon.png"
+    || path.startsWith("/icons/");
+}
+
 /**
  * Where the proxy should send this request.
  * Null means the request can continue.
  */
 export function authRedirect(input: { path: string; aal: Assurance }): string | null {
   const path = input.path.split("?")[0] || "/";
-  if (isApiPath(path) || isPlatformPath(path)) return null;
+  if (isApiPath(path) || isPlatformPath(path) || isInstallAsset(path)) return null;
   const isAuth = path.startsWith("/auth");
   const isLogin = path === "/login";
   const isMfa = path === "/mfa";

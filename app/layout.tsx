@@ -1,5 +1,6 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Figtree, Fraunces } from "next/font/google";
+import { InstallBanner } from "@/components/install-banner";
 import "./globals.css";
 
 const figtree = Figtree({
@@ -15,8 +16,29 @@ const fraunces = Fraunces({
 export const metadata: Metadata = {
   title: "ScoutDesk",
   description: "ScoutDesk for your leads and messages.",
+  applicationName: "ScoutDesk",
   robots: { index: false, follow: false },
-  icons: { icon: "/favicon.svg" },
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    title: "ScoutDesk",
+    statusBarStyle: "default",
+  },
+  icons: {
+    icon: [
+      { url: "/favicon.svg" },
+      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180" }],
+  },
+  other: {
+    "mobile-web-app-capable": "yes",
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#241f1a",
 };
 
 export const dynamic = "force-dynamic";
@@ -24,7 +46,10 @@ export const dynamic = "force-dynamic";
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en-GB">
-      <body className={`${figtree.variable} ${fraunces.variable} antialiased`}>{children}</body>
+      <body className={`${figtree.variable} ${fraunces.variable} antialiased`}>
+        {children}
+        <InstallBanner />
+      </body>
     </html>
   );
 }
