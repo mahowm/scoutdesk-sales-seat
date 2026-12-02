@@ -14,6 +14,7 @@ import { LinkedInBackground } from "@/components/linkedin-background";
 import { contractLines, glanceForBrief, rankedContacts, textList } from "@/lib/sales/brief";
 import { listLeadGlance } from "@/lib/sales/list-glance";
 import { formatGbp, formatWhen, stageLabel, titleCaseKey } from "@/lib/format";
+import { BRAND_NAME } from "@/lib/brand";
 import { dateInputToTimestamp, notifyTasksChanged } from "@/lib/sales/task-due";
 import type { BdmTask } from "@/lib/sales/types";
 import type { ReactNode } from "react";
@@ -742,7 +743,7 @@ function DraftCard({
         applyAsPreference: remember,
         preferenceText: remember ? preference.trim() || comment.trim() || null : null,
       });
-      setFeedbackMessage(review ? "Saved, and flagged for ScoutDesk staff to review." : "Feedback saved.");
+      setFeedbackMessage(review ? `Saved, and flagged for ${BRAND_NAME} staff to review.` : "Feedback saved.");
     } catch (err) {
       setFeedbackMessage(err instanceof Error ? err.message : "Feedback was not saved.");
     } finally {

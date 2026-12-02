@@ -27,7 +27,8 @@ import { CLIENT_NAV, clientRoleLabel, isActAsHistoryRefused, isNotAClientUser, p
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
-import { Button, cx, LoadingScreen } from "@/components/ui";
+import { Button, cx, LoadingScreen, QuietScreen } from "@/components/ui";
+import { BRAND_NAME } from "@/lib/brand";
 
 type DeskContextValue = {
   profile: MyProfile | null;
@@ -335,7 +336,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
 
   if (!supabase || !sales) return <ConfigMissing />;
   if (!cookieReady || (!profile && !staffWithoutClient && !error)) {
-    return <LoadingScreen label="Signing you in…" />;
+    return <QuietScreen />;
   }
   if (staffWithoutClient && !staffMayOpen(pathname, true)) {
     return <LoadingScreen label="Opening the admin console…" />;
@@ -343,22 +344,22 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   if (!profile && !staffWithoutClient) {
     return error ? (
       <div className="mx-auto max-w-lg px-6 py-20">
-        <h1 className="font-serif text-3xl">ScoutDesk could not open</h1>
+        <h1 className="font-serif text-3xl">{BRAND_NAME} could not open</h1>
         <p className="mt-3 text-muted">{error}</p>
         {error === AAL_WAIT_MESSAGE ? (
-          <p className="mt-4 text-sm"><a className="underline" href="/mfa?next=/admin">ScoutDesk staff: set up your authenticator</a></p>
+          <p className="mt-4 text-sm"><a className="underline" href="/mfa?next=/admin">{BRAND_NAME} staff: set up your authenticator</a></p>
         ) : null}
         <Button className="mt-6" onClick={() => void signOut()}>
           Sign out
         </Button>
       </div>
     ) : (
-      <LoadingScreen label="Signing you in…" />
+      <QuietScreen />
     );
   }
 
   if (profile?.onboarding_required && !onboardingSkipped() && !staffWithoutClient) {
-    return <LoadingScreen label="Your profile needs a few details…" />;
+    return <QuietScreen />;
   }
 
   const actingName = profile?.profile?.display_name || profile?.email || "this user";
@@ -374,8 +375,8 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const profileOnThisPage = profileReminder === true && (profileReminderPath === null || profileReminderPath === pathname);
   const banner = deskBanner({
     acting: showBanner,
-    profile: profileOnThisPage,
-    authenticator: offerAuthenticator && profileReminder !== null && !profileOnThisPage,
+    profile: profileOnThisPage && pathname !== "/today",
+    authenticator: offerAuthenticator && profileReminder !== null && !profileOnThisPage && pathname !== "/preferences",
   });
 
   const value: DeskContextValue = {

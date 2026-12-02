@@ -9,6 +9,7 @@ import { isNotAClientUser } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
+import { Button } from "@/components/ui";
 import { ProfileForm, profileToInput } from "@/components/profile-form";
 
 export default function OnboardingPage() {
@@ -63,10 +64,18 @@ export default function OnboardingPage() {
     };
   }, [router]);
 
+  function skip() {
+    skipOnboarding();
+    router.replace("/today");
+  }
+
   return (
     <main className="mx-auto max-w-2xl px-6 py-12">
       <BrandLogo tone="light" />
-      <h1 className="mt-3 font-serif text-4xl">Your profile</h1>
+      <div className="mt-3 flex flex-wrap items-end justify-between gap-3">
+        <h1 className="font-serif text-4xl">Your profile</h1>
+        <Button type="button" variant="secondary" onClick={skip}>Skip for now</Button>
+      </div>
       <p className="mt-2 text-muted">{PROFILE_BANNER}</p>
       {!profile && error ? <p className="mt-4 text-sm text-danger">{error}</p> : null}
       {!profile && !error ? <p className="mt-6 text-muted">Loading your profile…</p> : null}
@@ -81,10 +90,7 @@ export default function OnboardingPage() {
             busy={busy}
             serverError={error}
             submitLabel="Save and open leads"
-            onSkip={() => {
-              skipOnboarding();
-              router.replace("/today");
-            }}
+            onSkip={skip}
             websites={websiteOn ? (profile.memberships ?? []).filter((item) => item.can_edit_website).map((item) => ({
               clientId: item.client_id,
               clientName: item.client_name,

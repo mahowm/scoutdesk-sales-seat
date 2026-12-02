@@ -1,4 +1,5 @@
 import { stageLabel } from "@/lib/format";
+import { BRAND_NAME } from "@/lib/brand";
 
 export type StageDetails = "reason" | "when" | "deal";
 
@@ -44,7 +45,7 @@ export function stageMovedTitle(from: string, to: string): string {
 }
 
 function refuseMessage(from: string): string {
-  if (from === "rejected") return "A rejected lead can only be reopened by ScoutDesk support.";
+  if (from === "rejected") return `A rejected lead can only be reopened by ${BRAND_NAME} support.`;
   if (from === "won") return "A sale is recorded on this lead and cannot be moved.";
   if (from === "expired") return "The time on this lead has ended, so it cannot be moved.";
   return "That stage change is not available.";

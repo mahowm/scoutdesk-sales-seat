@@ -11,7 +11,8 @@ import { AAL_WAIT_MESSAGE, clientAalFailureAction, CODE_ALREADY_USED, destinatio
 import { isNotAClientUser, postAuthDestination } from "@/lib/sales/routing";
 import { routeForNextStep } from "@/lib/signup/flow";
 import { createClient } from "@/lib/supabase/client";
-import { LoadingScreen } from "@/components/ui";
+import { QuietScreen } from "@/components/ui";
+import { BRAND_NAME } from "@/lib/brand";
 
 export default function HomePage() {
   const router = useRouter();
@@ -123,11 +124,11 @@ export default function HomePage() {
         <p className="mt-3 text-muted">{error}</p>
         {error === AAL_WAIT_MESSAGE ? (
           <p className="mt-4 text-sm">
-            <a className="underline" href="/mfa?next=/admin">ScoutDesk staff: set up your authenticator</a>
+            <a className="underline" href="/mfa?next=/admin">{BRAND_NAME} staff: set up your authenticator</a>
           </p>
         ) : null}
       </main>
     );
   }
-  return <LoadingScreen label="Signing you in…" />;
+  return <QuietScreen />;
 }

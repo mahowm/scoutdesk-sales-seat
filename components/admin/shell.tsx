@@ -14,7 +14,8 @@ import { NotificationMenu } from "@/components/sequences/notification-menu";
 import { AdminProvider } from "@/components/admin/context";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
-import { cx, LoadingScreen } from "@/components/ui";
+import { cx, LoadingScreen, QuietScreen } from "@/components/ui";
+import { BRAND_NAME } from "@/lib/brand";
 
 function navActive(pathname: string, href: string): boolean {
   if (href === "/admin") return pathname === "/admin";
@@ -48,7 +49,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       .catch((err: unknown) => {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not open the admin console.";
-        if (/ScoutDesk staff|Opshand staff/i.test(message)) {
+        if (new RegExp(`${BRAND_NAME} staff|Opshand staff`, "i").test(message)) {
           router.replace("/today");
           return;
         }
@@ -133,7 +134,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
       </main>
     );
   }
-  if (!checked || acting) return <LoadingScreen label={acting ? "Signing you in…" : "Opening the admin console…"} />;
+  if (!checked || acting) return acting ? <LoadingScreen label="Opening the seat…" /> : <QuietScreen />;
   if (!whoami) return <LoadingScreen label="Opening the admin console…" />;
 
   const items = [

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { Button, Field, Notice } from "@/components/ui";
+import { BRAND_NAME } from "@/lib/brand";
 
 type EnrollState = { factorId: string; qr: string; secret: string };
 
@@ -38,7 +39,7 @@ export function AuthenticatorPanel({
       }
       const { data, error: enrollError } = await supabase.auth.mfa.enroll({
         factorType: "totp",
-        friendlyName: "ScoutDesk",
+        friendlyName: BRAND_NAME,
       });
       if (cancelled) return;
       if (enrollError || !data || data.type !== "totp") {

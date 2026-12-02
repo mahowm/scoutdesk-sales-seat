@@ -7,6 +7,7 @@ import { afterRejectedCode, CODE_ALREADY_USED, CODE_BOX_FOOTER, codeStepAfterSen
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button, Field, Notice } from "@/components/ui";
+import { BRAND_NAME } from "@/lib/brand";
 
 function LoginForm() {
   const router = useRouter();
@@ -117,7 +118,7 @@ function LoginForm() {
     <main className="grid min-h-screen md:grid-cols-2">
       <section className="bg-rail px-8 py-12 text-paper md:px-12">
         <BrandLogo tone="dark" />
-        <h1 className="mt-8 font-serif text-5xl leading-tight">ScoutDesk</h1>
+        <h1 className="mt-8 font-serif text-5xl leading-tight">{BRAND_NAME}</h1>
         <p className="mt-4 max-w-md text-paper/80">Leads, drafts, and how we find the people you sell to.</p>
       </section>
       <section className="flex items-center px-6 py-12 md:px-12">
@@ -175,7 +176,7 @@ function LoginForm() {
             </form>
           )}
           <p className="text-sm text-muted">
-            New to ScoutDesk?{" "}
+            New to {BRAND_NAME}?{" "}
             <a className="font-semibold text-copper underline underline-offset-2" href="https://scoutdesk.co.uk/#offer">Get started</a>
           </p>
           <p className="text-xs text-muted">Invited accounts use this same screen.</p>

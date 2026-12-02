@@ -114,7 +114,7 @@ test("the login screen is email-code only", async () => {
   assert.equal(source.includes("Resend code in"), false);
   assert.equal(source.includes("few minutes"), false);
   assert.match(source, /\/api\/auth\/resend-invite/);
-  assert.match(source, /New to ScoutDesk\?/);
+  assert.match(source, /New to \{BRAND_NAME\}\?/);
   assert.match(source, />Get started</);
   assert.match(source, /href="https:\/\/scoutdesk\.co\.uk\/#offer"/);
   assert.equal(source.includes('target="_blank"'), false);
@@ -133,11 +133,13 @@ test("signup_disabled does not open the code step until a new code is actually s
   assert.equal(codeStepAfterSend({ failure: "invite", resendOk: true }), "resent");
   assert.equal(codeStepAfterSend({ failure: null }), "sent");
   assert.equal(codeStepAfterSend({ failure: "missing" }), "stay");
-  assert.equal(codeStepMessage("resent", "ada@example.com"), `${RESEND_INVITE_SENT} ${NEWEST_CODE}`);
+  assert.equal(codeStepMessage("resent", "ada@example.com"), `${INVITE_CODE_HINT} ${RESEND_INVITE_SENT} ${NEWEST_CODE}`);
+  assert.match(codeStepMessage("resent", "ada@example.com"), /Enter the 6-digit code we emailed you/);
   assert.match(codeStepMessage("resent", "ada@example.com"), /new code is on its way/);
   assert.match(codeStepMessage("resent", "ada@example.com"), /newest code we sent/);
-  assert.equal(codeStepMessage("have", "ada@example.com").startsWith(INVITE_CODE_HINT), true);
-  assert.equal(codeStepMessage("sent", "ada@example.com").startsWith("We sent a 6-digit code to ada@example.com."), true);
+  assert.equal(codeStepMessage("have", "ada@example.com"), INVITE_CODE_HINT);
+  assert.match(codeStepMessage("sent", "ada@example.com"), /Enter the 6-digit code we emailed you/);
+  assert.match(codeStepMessage("sent", "ada@example.com"), /We sent it to ada@example.com/);
   assert.equal(EMAIL_NOT_FOUND.includes("couldn't find that email"), true);
   assert.match(RESEND_INVITE_FAILED, /couldn't send a code just now/);
   assert.equal(emailCodeError("User not found"), EMAIL_NOT_FOUND);

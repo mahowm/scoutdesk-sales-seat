@@ -6,6 +6,7 @@ import type { EmailOtpType } from "@supabase/supabase-js";
 import { pathUsingAccessStatus } from "@/lib/auth/access-status";
 import { adoptEmailLink, emailLinkFromUrl } from "@/lib/auth/email-link";
 import { CODE_ALREADY_USED, pathAfterEmailCode } from "@/lib/auth/guard";
+import { BRAND_NAME } from "@/lib/brand";
 import { createClient } from "@/lib/supabase/client";
 import { LoadingScreen } from "@/components/ui";
 
@@ -61,7 +62,7 @@ export default function AuthCallbackPage() {
   if (error) {
     return (
       <main className="mx-auto max-w-lg px-6 py-20">
-        <h1 className="font-serif text-3xl">ScoutDesk could not open</h1>
+        <h1 className="font-serif text-3xl">{BRAND_NAME} could not open</h1>
         <p className="mt-3 text-muted">{error}</p>
       </main>
     );
