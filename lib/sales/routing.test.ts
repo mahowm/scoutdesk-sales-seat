@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { authRedirect } from "@/lib/auth/guard";
+import { LEGACY_REDIRECTS } from "@/lib/routing/legacy-redirects";
 import {
   CLIENT_NAV,
   adminAccess,
@@ -9,6 +11,7 @@ import {
   isActAsHistoryRefused,
   postAuthDestination,
   seatHeaderLine,
+  sidebarIdentity,
   shellFor,
   staffMayOpen,
 } from "./routing";
@@ -132,6 +135,21 @@ test("act-as never renders the admin layout", () => {
   assert.equal(seatHeaderLine("admin", "Opshand"), "Account owner · Opshand");
   assert.equal(seatHeaderLine("admin", "Opshand").includes("ADMIN"), false);
   assert.equal(CLIENT_NAV.some((item) => item.href.startsWith("/admin")), false);
+  assert.deepEqual(sidebarIdentity({ displayName: " Ada ", companyName: " North Roofs " }), { person: "Ada", company: "North Roofs" });
+  assert.deepEqual(sidebarIdentity({ displayName: "  ", companyName: "" }), { person: null, company: null });
+});
+
+test("old linkedin and support addresses land on the gated pages", () => {
+  assert.deepEqual(LEGACY_REDIRECTS.map((item) => [item.source, item.destination, item.permanent]), [
+    ["/linkedin", "/queue", true],
+    ["/support-access", "/act-as/history", true],
+  ]);
+  assert.equal(authRedirect({ path: "/queue", aal: null }), "/login");
+  assert.equal(authRedirect({ path: "/act-as/history", aal: null }), "/login");
+  assert.equal(authRedirect({ path: "/queue", aal: "aal1" }), null);
+  assert.equal(authRedirect({ path: "/act-as/history", aal: "aal1" }), null);
+  assert.equal(staffMayOpen("/queue", true), false);
+  assert.equal(staffMayOpen("/act-as/history", true), false);
 });
 
 test("no spend appears in client views", () => {

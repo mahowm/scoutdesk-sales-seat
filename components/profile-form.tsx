@@ -10,7 +10,7 @@ import { Button, Field, Notice } from "@/components/ui";
 import { stillNeededLabels } from "@/lib/sales/getting-started";
 
 const REQUIRED: { key: keyof ProfileInput; label: string; hint?: string }[] = [
-  { key: "display_name", label: "Name" },
+  { key: "display_name", label: "Your name" },
   { key: "job_title", label: "Job title" },
   { key: "area_covered", label: "Your area", hint: "The area you cover. We use it in messages in place of a blank." },
 ];

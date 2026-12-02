@@ -88,6 +88,16 @@ export function clientRoleLabel(role: string | null | undefined): string {
   return raw.charAt(0).toUpperCase() + raw.slice(1);
 }
 
+/** Person and company from stored fields. Blank values stay blank. */
+export function sidebarIdentity(input: {
+  displayName: string | null | undefined;
+  companyName: string | null | undefined;
+}): { person: string | null; company: string | null } {
+  const person = input.displayName?.trim() || null;
+  const company = input.companyName?.trim() || null;
+  return { person, company };
+}
+
 export function seatHeaderLine(role: string | null | undefined, client: string | null | undefined): string {
   const clientName = client?.trim() || "";
   const label = clientRoleLabel(role);

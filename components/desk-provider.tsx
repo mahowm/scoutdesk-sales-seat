@@ -23,7 +23,7 @@ import { readAccessHint } from "@/lib/auth/access-status";
 import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
 import { routeForNextStep } from "@/lib/signup/flow";
 import { SecurityBanner } from "@/components/auth/security-banner";
-import { CLIENT_NAV, clientRoleLabel, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, seatHeaderLine, staffMayOpen } from "@/lib/sales/routing";
+import { CLIENT_NAV, clientRoleLabel, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, sidebarIdentity, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
@@ -368,7 +368,10 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     actingName,
     viewingPlace(membership?.client_name ?? null, membership?.branch_name ?? null, Boolean(membership?.all_branches)),
   );
-  const headerLine = seatHeaderLine(membership?.role, membership?.client_name);
+  const identity = sidebarIdentity({
+    displayName: profile?.profile?.display_name,
+    companyName: membership?.client_name,
+  });
   const readOnly = profile?.acting_as?.mode === "read_only";
   const showBanner = Boolean(profile?.acting_as || (actAsSession && profile));
   const nav = NAV.filter((item) => (item.href === "/act-as/history" ? showHistory && !staffWithoutClient : true));
@@ -397,7 +400,13 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
           <div className="flex items-end justify-between gap-3 px-4 py-4 md:block">
             <div>
               <BrandLogo tone="dark" href="/today" />
-              <p className="mt-1 text-xs tracking-wide text-paper/70">{headerLine}</p>
+              {identity.person ? <p className="mt-2 text-sm text-paper">{identity.person}</p> : null}
+              {identity.company ? (
+                <p className="mt-1 text-xs text-paper/80">
+                  <span className="block text-[0.65rem] uppercase tracking-wide text-paper/50">Company</span>
+                  {identity.company}
+                </p>
+              ) : null}
             </div>
             <div className="flex gap-2">
               <button
@@ -458,7 +467,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
         </aside>
         <div className="min-w-0">
           {banner === "acting" ? (
-            <div className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 bg-warn-bg px-3 py-2 text-sm text-warn md:px-4">
+            <div className="sticky top-[var(--install-offset,0px)] z-20 flex flex-wrap items-center justify-between gap-2 bg-warn-bg px-3 py-2 text-sm text-warn md:px-4">
               <p className="font-semibold">{viewingLabel}</p>
               <Button variant="danger" onClick={() => void endActAs()} disabled={ending}>
                 {ending ? "Exiting…" : "Exit"}
@@ -466,7 +475,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
               {bannerError ? <p className="w-full text-sm text-danger">{bannerError}</p> : null}
             </div>
           ) : banner === "profile" ? (
-            <div className="sticky top-0 z-20 bg-warn-bg px-3 py-2 text-sm text-warn md:px-4">
+            <div className="sticky top-[var(--install-offset,0px)] z-20 bg-warn-bg px-3 py-2 text-sm text-warn md:px-4">
               <p>{PROFILE_BANNER}</p>
               <Link href="/profile" className="mt-1 inline-block font-semibold underline-offset-2 hover:underline">
                 Complete your profile

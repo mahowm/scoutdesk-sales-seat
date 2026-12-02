@@ -15,6 +15,7 @@ type InstallPromptEvent = Event & {
 export function InstallBanner() {
   const pathname = usePathname() || "/";
   const bar = useRef<HTMLDivElement>(null);
+  const [compactTop, setCompactTop] = useState(false);
   const [signedIn, setSignedIn] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [standalone, setStandalone] = useState(false);
@@ -40,6 +41,10 @@ export function InstallBanner() {
       setDismissed(false);
     }
     setReady(true);
+    const narrow = window.matchMedia("(max-width: 767px)");
+    const applyNarrow = () => setCompactTop(narrow.matches);
+    applyNarrow();
+    narrow.addEventListener("change", applyNarrow);
 
     const onPrompt = (event: Event) => {
       event.preventDefault();
@@ -66,6 +71,7 @@ export function InstallBanner() {
     }
 
     return () => {
+      narrow.removeEventListener("change", applyNarrow);
       media.removeEventListener("change", syncStandalone);
       window.removeEventListener("beforeinstallprompt", onPrompt);
       window.removeEventListener("appinstalled", onInstalled);
@@ -91,7 +97,16 @@ export function InstallBanner() {
       return;
     }
     const apply = () => {
-      root.style.paddingBottom = `${node.offsetHeight}px`;
+      const space = `${node.offsetHeight}px`;
+      if (compactTop) {
+        root.style.paddingTop = space;
+        root.style.setProperty("--install-offset", space);
+        root.style.removeProperty("padding-bottom");
+      } else {
+        root.style.paddingBottom = space;
+        root.style.removeProperty("padding-top");
+        root.style.removeProperty("--install-offset");
+      }
     };
     apply();
     const observer = new ResizeObserver(apply);
@@ -99,8 +114,10 @@ export function InstallBanner() {
     return () => {
       observer.disconnect();
       root.style.removeProperty("padding-bottom");
+      root.style.removeProperty("padding-top");
+      root.style.removeProperty("--install-offset");
     };
-  }, [surface]);
+  }, [surface, compactTop]);
 
   if (surface === "hidden") return null;
 
@@ -122,14 +139,29 @@ export function InstallBanner() {
   }
 
   return (
-    <div ref={bar} className="pointer-events-none fixed inset-x-0 bottom-0 z-50 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-      <div className="pointer-events-auto mx-auto flex max-w-md items-center gap-3 rounded-2xl border border-line bg-card p-3 shadow-lg" role="region" aria-label={`Install ${BRAND_NAME}`}>
-        <img src="/icons/icon-192.png" alt="" width={40} height={40} className="h-10 w-10 shrink-0 rounded-xl" />
+    <div
+      ref={bar}
+      className={compactTop
+        ? "pointer-events-none fixed inset-x-0 top-0 z-50"
+        : "pointer-events-none fixed inset-x-0 bottom-0 z-50 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"}
+    >
+      <div
+        className={compactTop
+          ? "pointer-events-auto flex items-center gap-2 border-b border-line bg-card px-3 py-2"
+          : "pointer-events-auto mx-auto flex max-w-md items-center gap-3 rounded-2xl border border-line bg-card p-3 shadow-lg"}
+        role="region"
+        aria-label={`Install ${BRAND_NAME}`}
+      >
+        <img src="/icons/icon-192.png" alt="" width={40} height={40} className={compactTop ? "h-6 w-6 shrink-0 rounded-md" : "h-10 w-10 shrink-0 rounded-xl"} />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold">Install {BRAND_NAME}</p>
-          <p className="text-sm text-muted">
-            {surface === "ios" ? "Tap Share, then Add to Home Screen." : "Open it from your home screen, like an app."}
-          </p>
+          {compactTop && surface === "ios" ? (
+            <p className="text-xs text-muted">Tap Share, then Add to Home Screen.</p>
+          ) : compactTop ? null : (
+            <p className="text-sm text-muted">
+              {surface === "ios" ? "Tap Share, then Add to Home Screen." : "Open it from your home screen, like an app."}
+            </p>
+          )}
         </div>
         {surface === "prompt" ? (
           <Button type="button" className="shrink-0" onClick={() => void install()}>Install</Button>
