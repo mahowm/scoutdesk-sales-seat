@@ -1,0 +1,61 @@
+import type { ScoutStore } from "@/lib/scout/idempotency";
+import { SEARCH_CAP } from "@/lib/scout/v2/signals";
+
+/** Homework and the search count for one chat. Searches stay for the session even when the company changes. */
+export type SessionHomework = {
+  domain: string;
+  industryKey: string;
+  shortlist: unknown[];
+  facts: unknown[];
+  searches: number;
+};
+
+export function homeworkIsFresh(
+  cached: Pick<SessionHomework, "domain" | "industryKey"> | null,
+  input: { domain: string; industryKey: string },
+): boolean {
+  if (!cached) return false;
+  return cached.domain === input.domain && cached.industryKey === input.industryKey;
+}
+
+/** A search the database accepted counts for the rest of the session. A refused call does not. */
+export function countedSearch(searches: number, called: boolean): number {
+  if (!called || searches >= SEARCH_CAP) return searches;
+  return searches + 1;
+}
+
+export function sessionHomeworkKey(userId: string, sessionId: string): string {
+  return `homework/${userId}/session/${sessionId}`;
+}
+
+export type HomeworkMemory = {
+  recall(userId: string, sessionId: string): Promise<SessionHomework | null>;
+  remember(userId: string, sessionId: string, note: SessionHomework): Promise<void>;
+};
+
+export function homeworkMemoryFrom(store: ScoutStore): HomeworkMemory {
+  return {
+    async recall(userId, sessionId) {
+      if (!sessionId) return null;
+      const found = await store.get(sessionHomeworkKey(userId, sessionId)) as Partial<SessionHomework> | null;
+      if (!found || !Array.isArray(found.shortlist) || !Array.isArray(found.facts) || typeof found.searches !== "number") return null;
+      return {
+        domain: typeof found.domain === "string" ? found.domain : "",
+        industryKey: typeof found.industryKey === "string" ? found.industryKey : "",
+        shortlist: found.shortlist,
+        facts: found.facts,
+        searches: found.searches,
+      };
+    },
+    async remember(userId, sessionId, note) {
+      if (!sessionId) return;
+      await store.set(sessionHomeworkKey(userId, sessionId), {
+        domain: note.domain,
+        industryKey: note.industryKey,
+        shortlist: note.shortlist,
+        facts: note.facts,
+        searches: note.searches,
+      });
+    },
+  };
+}

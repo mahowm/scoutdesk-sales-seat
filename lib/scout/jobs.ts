@@ -5,6 +5,7 @@ import { stripForClient } from "@/lib/scout/redact";
 import { splitSuggestions } from "@/lib/scout/suggestions";
 import { assistantClientMsgId, recordAssistantTurn, scoutHistoryEnabled } from "@/lib/scout/history";
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
+import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
 import { HOMEWORK_LINE } from "@/lib/scout/v2/playbook";
 import { publicEnv } from "@/lib/supabase/env";
 
@@ -110,6 +111,7 @@ export async function executeScoutJob(input: {
     fetchImpl: input.fetchImpl,
     saveMemory: saveMemoryFrom(input.store),
     websiteMemory: websiteMemoryFrom(input.store),
+    homeworkMemory: homeworkMemoryFrom(input.store),
     skipRateLimit: true,
   });
   if ("status" in opened) {

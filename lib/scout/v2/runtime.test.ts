@@ -5,7 +5,10 @@ import { SCOUT_INTRO } from "@/lib/scout/suggestions";
 import { guardClientText } from "@/lib/scout/v2/guard";
 import { resolvePlaybook, scoutPlaybook, V2_LOCKED_INTRO, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
-import { connectorStatusIssue, parseConnectorRegistry, parseSignalGaps } from "@/lib/scout/v2/registry";
+import { countedSearch, homeworkIsFresh, homeworkMemoryFrom } from "@/lib/scout/v2/homework";
+import { memoryStore } from "@/lib/scout/idempotency";
+import { runScoutTurn } from "@/lib/scout/turn";
+import { connectorRegistryArgs, connectorStatusArgs, connectorStatusIssue, parseConnectorRegistry, parseSignalGaps, signalGapArgs } from "@/lib/scout/v2/registry";
 import { reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
 import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge } from "@/lib/scout/v2/setup";
@@ -185,19 +188,57 @@ test("request-changes and reject need one of the eight review reasons", () => {
   assert.equal(reviewDecisionIssue({ action: "approve", reason: "", note: "" }), null);
 });
 
-test("registry and gaps parse, and live or retired needs a confirmed note", () => {
+test("registry and gaps use the live argument names and fields", () => {
   const registry = parseConnectorRegistry({
-    connectors: [{ id: "ch", name: "Companies House", connection_status: "connected", owner: "Connectors", signals: ["Filings"], region: "UK", cadence: "daily", cost: "free", health: "green" }],
-    uncovered: [{ name: "Operator licences" }],
+    connectors: [{
+      id: "ch",
+      name: "Companies House",
+      connection_status: "connected",
+      owner: "Connectors",
+      signals: ["Filings"],
+      region: "UK",
+      cadence: "daily",
+      cost_kind: "free",
+      cost_note: "open data",
+      health: { status: "ok", note: "fresh" },
+      outcomes_28d: 12,
+    }],
+    unregistered: [{ name: "Operator licences" }],
   });
   assert.equal(registry.rows[0].name, "Companies House");
+  assert.equal(registry.rows[0].cost, "free · open data");
+  assert.equal(registry.rows[0].health, "ok · fresh");
+  assert.equal(registry.rows[0].outcomes28d, 12);
+  assert.equal("acceptedRate" in registry.rows[0], false);
   assert.equal(registry.counts.connected, 1);
-  assert.deepEqual(registry.uncovered, ["Operator licences"]);
+  assert.deepEqual(registry.unregistered, ["Operator licences"]);
   assert.equal(parseSignalGaps({ gaps: [{ id: "g1", need_text: "Operator licences", times_seen: 4, status: "open" }] })[0].timesSeen, 4);
+  assert.deepEqual(connectorRegistryArgs(), {
+    p_connection_status: null,
+    p_owner: null,
+    p_search: null,
+    p_include_unregistered: true,
+  });
+  assert.equal("p_status" in connectorRegistryArgs({ connectionStatus: "building" }), false);
+  assert.equal(connectorRegistryArgs({ connectionStatus: "building" }).p_connection_status, "building");
+  assert.deepEqual(signalGapArgs({ id: "g1", status: "covered", notes: "  Built the source  " }), {
+    p_id: "g1",
+    p_status: "covered",
+    p_notes: "Built the source",
+  });
+  assert.equal("p_note" in signalGapArgs({ id: "g1", status: "covered", notes: "Built" }), false);
   assert.match(connectorStatusIssue({ status: "connected", note: "", confirmed: false }) || "", /Compass/);
   assert.equal(connectorStatusIssue({ status: "connected", note: "Compass agreed", confirmed: true }), null);
-  assert.equal(connectorStatusIssue({ status: "building", note: "", confirmed: false }), null);
-  assert.match(connectorStatusIssue({ status: "retired", note: "", confirmed: true }) || "", /note/i);
+  assert.match(connectorStatusIssue({ status: "connected", note: "too short", confirmed: true }) || "", /10/);
+  assert.match(connectorStatusIssue({ status: "building", note: "no", confirmed: false }) || "", /3/);
+  assert.equal(connectorStatusIssue({ status: "building", note: "Moved", confirmed: false }), null);
+  assert.match(connectorStatusIssue({ status: "retired", note: "", confirmed: true }) || "", /10/);
+  assert.deepEqual(connectorStatusArgs({ id: "ch", status: "building", note: "  Moved  " }), {
+    p_id: "ch",
+    p_status: "building",
+    p_note: "Moved",
+  });
+  assert.notEqual(connectorStatusArgs({ id: "ch", status: "building", note: "Moved" }).p_note, null);
 });
 
 test("a waiting step tells the client it is setting up, and staff see the key", () => {
@@ -217,12 +258,97 @@ test("a waiting step tells the client it is setting up, and staff see the key", 
   assert.equal(badge?.keyNeeded, "Free CQC API key needed");
   assert.equal(clientSetupLine({ ...waiting, connection_status: "connected" }), null);
   assert.equal(clientVisibleStep({ ...waiting, connection_status: "connected" }), "Inspection rating dropped");
+  const fromMigration = {
+    connection_status: "not_connected",
+    queue_id: "q1",
+    queue_request: "dir:cqc_api",
+    key_needed: "Free CQC API key needed",
+    setup_estimate: "usually about a week",
+  };
+  assert.equal(clientSetupLine(fromMigration), "Setting up, usually about a week");
+  assert.equal(staffBuildBadge(fromMigration)?.queue, "dir:cqc_api");
+  assert.equal(staffBuildBadge(fromMigration)?.keyNeeded, "Free CQC API key needed");
+  assert.equal(staffBuildBadge({ connection_status: "building", queue_id: "q9" })?.queue, "q9");
+  assert.equal(clientSetupLine({ connection_status: "not_connected", setup_estimate: "usually about a week" }), SETTING_UP_LINE);
 });
 
 test("a leaked source name is rewritten before the client sees it", () => {
   const guarded = guardClientText("This comes from Companies House.");
   assert.equal(guarded.leaked, true);
   assert.equal(/companies house/i.test(guarded.text), false);
+});
+
+test("homework is cached for the chat and a search counts for the session", async () => {
+  assert.equal(homeworkIsFresh(null, { domain: "", industryKey: "care" }), false);
+  assert.equal(homeworkIsFresh({ domain: "", industryKey: "care" }, { domain: "", industryKey: "care" }), true);
+  assert.equal(homeworkIsFresh({ domain: "https://ada.example", industryKey: "care" }, { domain: "", industryKey: "care" }), false);
+  assert.equal(countedSearch(3, true), 4);
+  assert.equal(countedSearch(4, true), 4);
+  assert.equal(countedSearch(2, false), 2);
+
+  const memory = homeworkMemoryFrom(memoryStore());
+  const calls: string[] = [];
+  let industry = "care";
+  const notes: string[] = [];
+  const supabase = {
+    schema() {
+      return {
+        rpc: async (name: string, args: Record<string, unknown>) => {
+          calls.push(name);
+          if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+          if (name === "scout_get_context") return { data: { client: { industry_key: industry, website: null } }, error: null };
+          if (name === "scout_research_company") {
+            assert.equal(args.p_purpose, "homework");
+            return { data: { facts: [{ fact_key: "trade", value: "Care" }] }, error: null };
+          }
+          if (name === "scout_industry_shortlist") return { data: [], error: null };
+          if (name === "scout_search_signals") return { data: { results: [], total_matches: 0 }, error: null };
+          return { data: null, error: null };
+        },
+      };
+    },
+  };
+  const env = { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" };
+  const fetchImpl = async (_url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: unknown }> };
+    const last = body.messages[body.messages.length - 1];
+    if (last && Array.isArray(last.content)) {
+      const block = last.content[0] as { content?: string };
+      const parsed = JSON.parse(block.content || "{}") as { note?: string };
+      if (parsed.note) notes.push(parsed.note);
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "Noted." }] }), { headers: { "content-type": "application/json" } });
+    }
+    return new Response(JSON.stringify({
+      content: [{ type: "tool_use", id: "toolu_search", name: "search_signals", input: { query: "new care home opening" } }],
+    }), { headers: { "content-type": "application/json" } });
+  };
+  const turn = () => runScoutTurn({
+    supabase: supabase as never,
+    userId: "homework-user",
+    env,
+    skipRateLimit: true,
+    homeworkMemory: memory,
+    fetchImpl,
+    body: { messages: [{ role: "user", content: "Hello there." }], clientId: "c1", sessionId: "session-1" },
+  });
+  const count = (name: string) => calls.filter((item) => item === name).length;
+  await turn();
+  await turn();
+  assert.equal(count("scout_research_company"), 1);
+  assert.equal(count("scout_industry_shortlist"), 1);
+  assert.equal(count("scout_search_signals"), 2);
+  industry = "construction";
+  await turn();
+  assert.equal(count("scout_research_company"), 2);
+  assert.equal(count("scout_industry_shortlist"), 2);
+  assert.equal(count("scout_search_signals"), 3);
+  const saved = await memory.recall("homework-user", "session-1");
+  assert.equal(saved?.searches, 3);
+  assert.equal(saved?.industryKey, "construction");
+  await memory.remember("homework-user", "session-1", { ...saved!, searches: 4 });
+  await turn();
+  assert.equal(count("scout_search_signals"), 3);
+  assert.match(notes.at(-1) || "", /cap reached/i);
 });
 
 test("the eval harness passes its ten personas without a network call", () => {

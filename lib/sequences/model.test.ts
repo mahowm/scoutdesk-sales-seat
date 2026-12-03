@@ -223,3 +223,34 @@ test("badges and diffs stay on client-facing words", () => {
   ]);
   assert.equal(staffSourceLines({ internal: { directory_code: "find_a_tender" }, adapter_status: "needs_adapter" }).length, 2);
 });
+
+test("a client card and step keep the setup estimate, and a save does not send staff fields back", () => {
+  const card = parseCard({
+    sequence_id: "s1",
+    ref: "SEQ-1",
+    status: "live",
+    connection_status: "not_connected",
+    setup_estimate: "usually about a week",
+  });
+  assert.equal(card?.start_connection_status, "not_connected");
+  assert.equal(card?.setup_estimate, "usually about a week");
+  const steps = parseSteps([{
+    key: "a",
+    lane: "buying_moments",
+    type: "signal",
+    client_label: "Inspection rating dropped",
+    connection_status: "not_connected",
+    setup_estimate: "usually about a week",
+    queue_id: "q1",
+    queue_request: "dir:cqc",
+    key_needed: "A key",
+  }]);
+  assert.equal(steps[0].connection_status, "not_connected");
+  assert.equal(steps[0].setup_estimate, "usually about a week");
+  assert.equal("queue_request" in steps[0], false);
+  const saved = (definitionForSave(steps, {}).steps as Array<Record<string, unknown>>)[0];
+  assert.equal("connection_status" in saved, false);
+  assert.equal("setup_estimate" in saved, false);
+  assert.equal("queue_id" in saved, false);
+  assert.equal("key_needed" in saved, false);
+});

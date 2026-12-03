@@ -11,8 +11,7 @@ export type ConnectorRow = {
   cost: string;
   lastRun: string | null;
   health: string;
-  leads28d: number | null;
-  acceptedRate: string;
+  outcomes28d: number | null;
   notes: string;
 };
 
@@ -32,7 +31,49 @@ function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-export function parseConnectorRegistry(value: unknown): { rows: ConnectorRow[]; counts: Record<string, number>; uncovered: string[] } {
+function nameList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => text(asRecord(item)?.name) || text(item)).filter(Boolean);
+}
+
+/** cost_kind and cost_note. A bare cost string is not the live shape. */
+function costLabel(entry: Record<string, unknown>): string {
+  return [text(entry.cost_kind), text(entry.cost_note)].filter(Boolean).join(" · ");
+}
+
+/** Health is an object. A status and a note are the parts the screen can say. */
+function healthLabel(value: unknown): string {
+  const row = asRecord(value);
+  if (!row) return "";
+  return [text(row.status) || text(row.state), text(row.note) || text(row.message)].filter(Boolean).join(" · ");
+}
+
+/** The live registry function. p_status is not an argument. */
+export function connectorRegistryArgs(input: {
+  connectionStatus?: string | null;
+  owner?: string | null;
+  search?: string | null;
+  includeUnregistered?: boolean;
+} = {}): Record<string, unknown> {
+  return {
+    p_connection_status: input.connectionStatus || null,
+    p_owner: input.owner || null,
+    p_search: input.search || null,
+    p_include_unregistered: input.includeUnregistered !== false,
+  };
+}
+
+/** A required note is the trimmed text. Never null. */
+export function connectorStatusArgs(input: { id: string; status: string; note: string }): Record<string, unknown> {
+  return { p_id: input.id, p_status: input.status, p_note: input.note.trim() };
+}
+
+/** The live gap update takes p_notes. */
+export function signalGapArgs(input: { id: string; status: string; notes: string }): Record<string, unknown> {
+  return { p_id: input.id, p_status: input.status, p_notes: input.notes.trim() };
+}
+
+export function parseConnectorRegistry(value: unknown): { rows: ConnectorRow[]; counts: Record<string, number>; unregistered: string[] } {
   const row = asRecord(value);
   const list = Array.isArray(value) ? value : Array.isArray(row?.connectors) ? row.connectors : Array.isArray(row?.rows) ? row.rows : [];
   const rows = list.flatMap((item) => {
@@ -50,20 +91,16 @@ export function parseConnectorRegistry(value: unknown): { rows: ConnectorRow[]; 
       signals,
       region: text(entry.region),
       cadence: text(entry.cadence),
-      cost: text(entry.cost),
+      cost: costLabel(entry),
       lastRun: text(entry.last_run_at) || text(entry.last_run) || null,
-      health: text(entry.health) || "unknown",
-      leads28d: typeof entry.leads_28d === "number" ? entry.leads_28d : null,
-      acceptedRate: text(entry.accepted_rate),
+      health: healthLabel(entry.health),
+      outcomes28d: typeof entry.outcomes_28d === "number" ? entry.outcomes_28d : null,
       notes: text(entry.notes),
     }];
   });
   const counts: Record<string, number> = {};
   for (const item of rows) counts[item.status] = (counts[item.status] ?? 0) + 1;
-  const uncovered = Array.isArray(row?.uncovered)
-    ? row.uncovered.map((item) => text(asRecord(item)?.name) || text(item)).filter(Boolean)
-    : [];
-  return { rows, counts, uncovered };
+  return { rows, counts, unregistered: nameList(row?.unregistered) };
 }
 
 export function parseSignalGaps(value: unknown): GapRow[] {
@@ -85,10 +122,14 @@ export function parseSignalGaps(value: unknown): GapRow[] {
   }).sort((a, b) => b.timesSeen - a.timesSeen);
 }
 
-/** Connected and retired need an explicit confirmation and a note. Nothing else flips them. */
+/** Connected and retired need Compass's confirmation and a note of 10 characters. Every other status needs 3. */
 export function connectorStatusIssue(input: { status: string; note: string; confirmed: boolean }): string | null {
-  if (input.status !== "connected" && input.status !== "retired") return null;
-  if (!input.confirmed) return "Compass approves a change to connected or retired. Confirm that choice.";
-  if (input.note.trim().length < 3) return "Add a note for Compass.";
+  const note = input.note.trim();
+  if (input.status === "connected" || input.status === "retired") {
+    if (!input.confirmed) return "Compass approves a change to connected or retired. Confirm that choice.";
+    if (note.length < 10) return "Add a note of at least 10 characters for Compass.";
+    return null;
+  }
+  if (note.length < 3) return "Add a note of at least 3 characters.";
   return null;
 }

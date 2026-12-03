@@ -58,6 +58,9 @@ export type SequenceStep = {
   type: string;
   client_label: string;
   client_settings: Record<string, unknown>;
+  /** Client payload from 0099. Staff-only queue fields are not kept here. */
+  connection_status?: string | null;
+  setup_estimate?: string | null;
 };
 
 export type SequenceLink = {
@@ -257,7 +260,7 @@ export function parseCard(value: unknown): SequenceCard | null {
     latest_status: latest.status,
     scout_session_id: text(row.scout_session_id) || null,
     start_mode: text(row.start_mode) || text(record(row.settings)?.start_mode) || null,
-    start_connection_status: text(row.start_connection_status) || null,
+    start_connection_status: text(row.start_connection_status) || text(row.connection_status) || null,
     setup_estimate: text(row.setup_estimate) || null,
   };
 }
@@ -288,12 +291,16 @@ export function parseSteps(value: unknown): SequenceStep[] {
     for (const [field, fieldValue] of Object.entries(settings)) {
       if (!HIDDEN_FIELD.test(field)) clean[field] = fieldValue;
     }
+    const connection = text(row.connection_status);
+    const estimate = text(row.setup_estimate);
     steps.push({
       key,
       lane: LANE_IDS.has(lane) ? lane : "buying_moments",
       type: text(row.type) || "qualify",
       client_label: text(row.client_label) || "Untitled step",
       client_settings: clean,
+      connection_status: connection || null,
+      setup_estimate: estimate || null,
     });
   }
   return steps;

@@ -48,7 +48,7 @@ The portal resolves each `internal.signal_ids` value through `core.kb_resolve_si
 3. Gaps: `sales.admin_signal_gaps` and `sales.admin_update_signal_gap`.
 4. Health: link to `/admin/connections`.
 
-`sales.admin_set_connector_status` is offered to staff. A change to `connected` or `retired` requires an explicit confirmation and a note, and the screen says Compass approves those two. The UI does not auto-flip them.
+`sales.admin_connector_registry` is called with `p_connection_status`, `p_owner`, `p_search` and `p_include_unregistered`. `sales.admin_set_connector_status(p_id, p_status, p_note)` is offered to staff. Connected or retired needs Compass's confirmation and a note of at least 10 characters. Any other status needs a note of at least 3. The note is never sent as null. The UI does not auto-flip a status. `sales.admin_update_signal_gap` takes `p_notes`.
 
 ## 6.10 Build on order
 
@@ -86,11 +86,11 @@ The picker blocks the action until one is chosen. If the RPC does not yet accept
 | RPC | Used for | If missing |
 |---|---|---|
 | `sales.scout_industry_shortlist` | `{{industry_shortlist}}` | Empty shortlist ("none yet"). Asks for 15 rows. |
-| `sales.scout_search_signals` | `search_signals` | Needs a client or a session. Tool result says search is not available, or that the cap is reached. No fifth call is sent. |
+| `sales.scout_search_signals` | `search_signals`, counted for the session | Needs a client or a session. The portal refuses the fifth search before the database does. |
 | `sales.scout_resolve_signal_ids` | submit resolver | Directory codes are copied onto the save payload only. The model result never includes them. |
-| `sales.scout_research_company` | homework and the research tool | Website brief only, or a note that research is capped or unavailable. |
-| `sales.admin_connector_registry` | Registry tab | "The registry is not on this database yet." |
-| `sales.admin_set_connector_status` | status editor | Message that status changes are not available. Live/retired still require confirm + note before the call. |
+| `sales.scout_research_company` | homework once per chat, and the research tool | Cached with the shortlist until the company or industry changes. A missing call uses the website brief, or says research is capped or unavailable. |
+| `sales.admin_connector_registry` | Registry tab (`p_connection_status`, `p_owner`, `p_search`, `p_include_unregistered`) | "The registry is not on this database yet." |
+| `sales.admin_set_connector_status` | status editor | Message that status changes are not available. Connected and retired need a confirmed note of 10 characters. Other statuses need 3. The note is never null. |
 | `sales.admin_signal_gaps` | Gaps tab | "The gap list is not on this database yet." |
 | `sales.admin_update_signal_gap` | gap actions | The row stays as it was. |
 | `sales.admin_request_sequence_changes` / `sales.admin_reject_sequence_version` | review | Reason is required in the UI. Unknown `p_review_reason_code` is retried inside the note. |

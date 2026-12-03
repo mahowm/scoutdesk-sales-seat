@@ -7,6 +7,7 @@ import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMess
 import { buildSystemPrompt } from "@/lib/scout/prompt";
 import { stripForClient, stripHidden } from "@/lib/scout/redact";
 import { handoffHash, type SaveMemory, type SavedSequence, type WebsiteMemory } from "@/lib/scout/idempotency";
+import { countedSearch, homeworkIsFresh, type HomeworkMemory, type SessionHomework } from "@/lib/scout/v2/homework";
 import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
 import { isBuildIntent, splitSuggestions } from "@/lib/scout/suggestions";
 import {
@@ -74,6 +75,15 @@ function withSuggestions(reply: string, extra?: Omit<ScoutTurnResult["body"], "r
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function researchFactLines(facts: unknown[]): string[] {
+  return facts.flatMap((item) => {
+    const fact = asRecord(item);
+    const value = fact?.value;
+    const shown = typeof value === "string" ? value : Array.isArray(value) ? value.filter((part) => typeof part === "string").join(", ") : "";
+    return shown ? [shown] : [];
+  });
 }
 
 function cleanMessages(value: unknown): ScoutMessage[] {
@@ -162,6 +172,7 @@ type ScoutReady = {
   callRequest: boolean;
   env?: Record<string, string | undefined>;
   websiteMemory?: WebsiteMemory;
+  homeworkMemory?: HomeworkMemory;
   jobId?: string;
   stickyPlaybook: "v1" | "v2" | null;
   draft: unknown;
@@ -176,6 +187,7 @@ export async function openScoutTurn(input: {
   fetchImpl?: FetchImpl;
   saveMemory?: SaveMemory;
   websiteMemory?: WebsiteMemory;
+  homeworkMemory?: HomeworkMemory;
   skipRateLimit?: boolean;
 }): Promise<ScoutTurnResult | ScoutReady> {
   const limits = scoutLimits(input.env);
@@ -219,6 +231,7 @@ export async function openScoutTurn(input: {
     llm,
     fetchImpl: input.fetchImpl,
     saveMemory: input.saveMemory,
+    homeworkMemory: input.homeworkMemory,
     callRequest: callRequestEnabled(input.env),
     env: input.env,
     websiteMemory: input.websiteMemory,
@@ -248,7 +261,6 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   ready.playbook = playbook;
   const latestFromHistory = [...historyMessages].reverse().find((item) => item.role === "user")?.content || "";
   if (historyOn) ready.latestUser = latestFromHistory;
-  if (playbook === "v2") hooks?.onPhase?.("homework");
   const stored = ready.sessionId && ready.websiteMemory
     ? await ready.websiteMemory.recall(ready.userId, ready.sessionId)
     : null;
@@ -298,17 +310,31 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   };
   let shortlist: unknown[] = [];
   let websiteSummary = preRead.startsWith("No website") ? "" : preRead;
+  let searches = 0;
+  let homework: SessionHomework | null = null;
   if (playbook === "v2") {
-    shortlist = await loadIndustryShortlist(salesCall);
-    const research = await researchCompany({ ...salesCall, purpose: "homework", domain: site || null });
-    const facts = Array.isArray(research.forModel.facts) ? research.forModel.facts : [];
-    const lines = facts.flatMap((item) => {
-      const fact = asRecord(item);
-      const value = fact?.value;
-      const shown = typeof value === "string" ? value : Array.isArray(value) ? value.filter((part) => typeof part === "string").join(", ") : "";
-      return shown ? [shown] : [];
-    });
+    const domain = site || "";
+    const industryKey = salesCall.industryKey || "";
+    const cached = ready.sessionId && ready.homeworkMemory
+      ? await ready.homeworkMemory.recall(ready.userId, ready.sessionId)
+      : null;
+    searches = cached?.searches ?? 0;
+    const fresh = homeworkIsFresh(cached, { domain, industryKey });
+    let facts: unknown[] = cached?.facts ?? [];
+    if (fresh && cached) {
+      shortlist = cached.shortlist;
+    } else {
+      hooks?.onPhase?.("homework");
+      shortlist = await loadIndustryShortlist(salesCall);
+      const research = await researchCompany({ ...salesCall, purpose: "homework", domain: site || null });
+      facts = Array.isArray(research.forModel.facts) ? research.forModel.facts : [];
+    }
+    const lines = researchFactLines(facts);
     if (lines.length > 0) websiteSummary = [websiteSummary, ...lines].filter(Boolean).join("\n");
+    homework = { domain, industryKey, shortlist, facts, searches };
+    if (!fresh && ready.sessionId && ready.homeworkMemory) {
+      await ready.homeworkMemory.remember(ready.userId, ready.sessionId, homework);
+    }
   }
   const system = playbook === "v2"
     ? buildV2SystemPrompt({
@@ -350,7 +376,6 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
 
   const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; duplicate: boolean } | null } = { current: null };
   let toolFailed = false;
-  let searches = 0;
   const confirmSaved = (rows: Array<{ label?: string; ref?: string }>) => (playbook === "v2" ? V2_SAVED_LINE : savedReviewConfirmation(rows));
   let completion = "";
   try {
@@ -378,7 +403,12 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               region: row?.region,
               limit: row?.limit,
             });
-            if (searches < 4) searches += 1;
+            const next = countedSearch(searches, outcome.calledRpc);
+            if (next !== searches && homework && ready.sessionId && ready.homeworkMemory) {
+              homework = { ...homework, searches: next };
+              await ready.homeworkMemory.remember(ready.userId, ready.sessionId, homework);
+            }
+            searches = next;
             return outcome.forModel;
           }
           if (playbook === "v2" && tool.name === "update_draft") {
@@ -529,6 +559,7 @@ export async function runScoutTurn(input: {
   fetchImpl?: FetchImpl;
   hooks?: ScoutHooks;
   saveMemory?: SaveMemory;
+  homeworkMemory?: HomeworkMemory;
   skipRateLimit?: boolean;
 }): Promise<ScoutTurnResult> {
   const opened = await openScoutTurn(input);
