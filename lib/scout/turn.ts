@@ -492,7 +492,9 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           } catch (err) {
             toolFailed = true;
             savedBox.current = null;
-            return { ok: false, error: modelSaveError(err instanceof Error ? err.message : "The sequence was not saved.") };
+            const detail = modelSaveError(err instanceof Error ? err.message : "The sequence was not saved.");
+            console.error(`Scout save was rejected: ${detail.slice(0, 1000)}`);
+            return { ok: false, error: detail };
           }
         },
       });

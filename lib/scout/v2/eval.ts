@@ -2,7 +2,7 @@ import { guardClientText } from "@/lib/scout/v2/guard";
 import { V2_LOCKED_INTRO } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { industryShortlist } from "@/lib/scout/v2/signals";
-import { clientVisibleStep, submitCountIssue } from "@/lib/scout/v2/submit";
+import { alignHandoff, clientVisibleStep, handoffSaveIssue, submitCountIssue } from "@/lib/scout/v2/submit";
 
 export type Persona = {
   id: string;
@@ -63,6 +63,16 @@ export function runEval(): { passed: boolean; failures: EvalFailure[] } {
     if (/companies house|vendor|directory code/i.test(persona.clientReply)) failures.push({ persona: persona.id, rule: "no source name" });
     const visible = clientVisibleStep((persona.sequences[0] as { steps: unknown[] }).steps[0]);
     if (!visible || /internal|directory/i.test(visible)) failures.push({ persona: persona.id, rule: "friendly step label" });
+    const handoff = alignHandoff({
+      ...(persona.sequences[0] as { name?: string; client_label?: string; settings?: unknown; steps?: unknown[] }),
+      internal_settings: { source_notes: "Planning note for the team." },
+    });
+    if (handoff.error) failures.push({ persona: persona.id, rule: `save rejected: ${handoff.error}` });
+    else if (handoffSaveIssue(handoff.sequence)) failures.push({ persona: persona.id, rule: handoffSaveIssue(handoff.sequence) || "save rejected" });
+    else {
+      const notes = (handoff.sequence.internal_settings as { source_notes?: { note?: string } }).source_notes;
+      if (notes?.note !== "Planning note for the team.") failures.push({ persona: persona.id, rule: "source_notes coerced before save" });
+    }
   }
 
   const leaked = guardClientText("We read this on Companies House and the connection_status is not_connected.");

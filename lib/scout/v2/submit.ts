@@ -67,7 +67,29 @@ export function alignHandoff(sequence: HandoffSequence): { sequence: HandoffSequ
   if (start !== "audience_led" && watchlists.length > 0) {
     return { sequence, error: "A watchlist step is only for an audience-led sequence." };
   }
-  return { sequence: { ...sequence, settings, steps }, error: null };
+  return { sequence: { ...sequence, settings, internal_settings: coerceInternalSettings(sequence.internal_settings), steps }, error: null };
+}
+
+/** The database rejects a bare string. A note becomes { note }. An array or object is left as it is. */
+export function coerceInternalSettings(value: unknown): unknown {
+  const row = asRecord(value);
+  if (!row) return value;
+  const next = { ...row };
+  if (typeof next.source_notes === "string") {
+    next.source_notes = { note: next.source_notes };
+  }
+  if (typeof next.readiness === "string") next.readiness = { note: next.readiness };
+  if (typeof next.scout_rationale === "string") next.scout_rationale = { note: next.scout_rationale };
+  if (typeof next.open_questions === "string") next.open_questions = [next.open_questions];
+  return next;
+}
+
+/** What would make scout_create_sequence reject the payload before it is sent. */
+export function handoffSaveIssue(sequence: HandoffSequence): string | null {
+  const internal = asRecord(sequence.internal_settings);
+  const notes = internal?.source_notes;
+  if (notes != null && typeof notes !== "object") return "internal_settings.source_notes must be a JSON object or array.";
+  return null;
 }
 
 /** Copy directory codes onto the save payload only. The model result never includes them. */

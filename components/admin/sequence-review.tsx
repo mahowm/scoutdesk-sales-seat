@@ -255,8 +255,7 @@ function StepColumn({
                   {badge.connectionStatus ? ` · ${badge.connectionStatus.replaceAll("_", " ")}` : ""}
                   {badge.queueRequest ? ` · queue ${badge.queueRequest}` : badge.queueId ? ` · queue ${badge.queueId}` : ""}
                   {badge.queueStatus ? ` · ${badge.queueStatus.replaceAll("_", " ")}` : ""}
-                  {badge.keyNeeded ? ` · ${badge.keyNeeded}` : ""}
-                  {badge.keyName && badge.keyPresent === false ? ` · ${badge.keyName} missing` : ""}
+                  {badge.keyNeeded ? ` · ${badge.keyNeeded}` : badge.keyName && badge.keyPresent === false ? ` · ${badge.keyName} missing` : ""}
                 </p>
               ))}
               {sources.length > 0 ? <p className="text-xs text-muted">{sources.join(" · ")}</p> : null}

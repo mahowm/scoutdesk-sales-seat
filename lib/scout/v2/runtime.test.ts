@@ -12,8 +12,8 @@ import { connectorRegistryArgs, connectorStatusArgs, connectorStatusIssue, parse
 import { reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
 import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge, staffQueueRequests } from "@/lib/scout/v2/setup";
-import { capRefusalNote, industryShortlist, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
-import { alignHandoff, applySignalResolution, clientVisibleStep, submitCountIssue } from "@/lib/scout/v2/submit";
+import { capRefusalNote, industryShortlist, resolveSignalIds, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
+import { alignHandoff, applySignalResolution, clientVisibleStep, handoffSaveIssue, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
 import { laneLabel, stepTypeLabel } from "@/lib/sequences/model";
 
@@ -198,6 +198,47 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.equal(alignHandoff({ settings: {}, steps: [{ type: "signal", client_label: "Hiring" }] }).error, null);
   assert.match(alignHandoff({ settings: { start_mode: "soon" }, steps: [] }).error || "", /start_mode/);
   assert.match(String(V2_TOOLS.find((tool) => tool.name === "submit_sequences")?.description), /watchlist/);
+  assert.deepEqual(V2_TOOLS.map((tool) => tool.name), ["search_signals", "update_draft", "submit_sequences", "research_company"]);
+});
+
+test("a typical v2 handoff coerces source notes and copies source refs before save", async () => {
+  const handoff = {
+    name: "Care providers",
+    client_label: "New care locations",
+    audience_summary: "Ltd care providers in Yorkshire",
+    settings: { start_mode: "event_led", tone: { voice: "plain" } },
+    internal_settings: {
+      source_notes: "Planning is not connected yet.",
+      readiness: "Check the care register.",
+      scout_rationale: "A new location means they are hiring.",
+      open_questions: "Confirm the area.",
+    },
+    steps: [{
+      key: "s_location",
+      lane: "buying_moments",
+      type: "signal",
+      client_label: "New care location",
+      client_settings: { region: "Yorkshire" },
+      internal: { signal_ids: ["sig_plan"] },
+    }],
+  };
+  const aligned = alignHandoff(handoff);
+  assert.equal(aligned.error, null);
+  const notes = (aligned.sequence.internal_settings as { source_notes: { note: string }; readiness: { note: string }; open_questions: string[] }).source_notes;
+  assert.deepEqual(notes, { note: "Planning is not connected yet." });
+  const resolved = await resolveSignalIds({
+    supabase: {
+      schema: () => ({
+        rpc: async () => ({ data: [{ signal_id: "sig_plan", source_refs: ["src_cqc"] }], error: null }),
+      }),
+    } as never,
+    clientId: "client-1",
+  }, signalIdsIn(aligned.sequence));
+  const saved = applySignalResolution(aligned.sequence, resolved);
+  const step = (saved.steps as Array<{ internal: { directory_codes: string[] } }>)[0];
+  assert.deepEqual(step.internal.directory_codes, ["src_cqc"]);
+  assert.equal(handoffSaveIssue(saved), null);
+  assert.equal(handoffSaveIssue({ internal_settings: { source_notes: "still a string" } }), "internal_settings.source_notes must be a JSON object or array.");
 });
 
 test("request-changes and reject need one of the eight review reasons", () => {
