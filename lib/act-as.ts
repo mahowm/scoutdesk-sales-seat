@@ -1,5 +1,6 @@
 export const ACT_AS_COOKIE = "sd_act_as";
 export const ONBOARDING_SKIP_KEY = "sd_onboarding_skip";
+export const ONBOARDING_SKIP_COOKIE = "sd_onboarding_skip";
 
 export function readActAsCookie(): string | null {
   if (typeof document === "undefined") return null;
@@ -25,17 +26,27 @@ export function writeActAsCookie(sessionId: string | null) {
   document.cookie = `${ACT_AS_COOKIE}=${encodeURIComponent(sessionId)}; Path=/; Max-Age=${eightHours}; SameSite=Lax${secure}`;
 }
 
+export function onboardingSkipCookie(header: string | null | undefined): boolean {
+  if (!header) return false;
+  return header.split(";").some((part) => part.trim() === `${ONBOARDING_SKIP_COOKIE}=1`);
+}
+
 export function onboardingSkipped(): boolean {
-  if (typeof sessionStorage === "undefined") return false;
-  return sessionStorage.getItem(ONBOARDING_SKIP_KEY) === "1";
+  if (typeof document === "undefined") return false;
+  if (window.sessionStorage.getItem(ONBOARDING_SKIP_KEY) === "1") return true;
+  return onboardingSkipCookie(document.cookie);
 }
 
 export function skipOnboarding() {
   sessionStorage.setItem(ONBOARDING_SKIP_KEY, "1");
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `${ONBOARDING_SKIP_COOKIE}=1; Path=/; SameSite=Lax${secure}`;
 }
 
 export function clearOnboardingSkip() {
   sessionStorage.removeItem(ONBOARDING_SKIP_KEY);
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `${ONBOARDING_SKIP_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${secure}`;
 }
 
 const RETURN_KEY = "sd_act_as_return";
