@@ -33,13 +33,20 @@ export function transcriptEdition(messages: Array<{ role: string; content: strin
 
 export const V2_SAVED_LINE = "I've sent it to the Scout Desk team. They check every sequence before anything runs.";
 
-/** The homework line stays only while that phase is still running and no reply has landed. */
+export const HOMEWORK_LINE = "Doing some homework on your business…";
+
+/** A real Scout reply. The status string is not a reply. */
+export function scoutJobReply(reply: string | undefined): string {
+  const text = (reply || "").trim();
+  if (!text || text === HOMEWORK_LINE) return "";
+  return text;
+}
+
+/** Shown only while this turn's research phase is still running and no reply has landed. */
 export function homeworkVisible(job: { phase?: string; status?: string; reply?: string }): boolean {
-  if (job.status === "done" || job.status === "error") return false;
-  if ((job.reply || "").trim()) return false;
-  return job.phase === "homework" && job.status === "running";
+  if (job.status !== "running") return false;
+  if (scoutJobReply(job.reply)) return false;
+  return job.phase === "homework";
 }
 
 export const V2_LOCKED_INTRO = "Hi, I'm Scout. I've done some homework on your business already. I'll suggest who your best-fit customers are and the moments they're most likely to need you, and you tell me where I'm right or wrong. It takes about 10 minutes, and you'll see your draft build as we go. Our team checks everything before it goes live.";
-
-export const HOMEWORK_LINE = "Doing some homework on your business…";

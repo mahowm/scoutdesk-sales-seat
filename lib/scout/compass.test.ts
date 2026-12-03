@@ -3,7 +3,7 @@ import test from "node:test";
 import { callRequestEnabled, callRequestGuidance, requestCallArgs, requestCallOutcome } from "./call-request";
 import { buildSystemPrompt } from "./prompt";
 import { isBuildIntent, NOT_SURE, SCOUT_INTRO, SKIP, SOMETHING_ELSE, splitSuggestions, staticIntro, TELL_ME_MORE } from "./suggestions";
-import { chooseWebsiteBrief, keyPageUrls, mentionedWebsite, websiteSummary } from "./website";
+import { chooseWebsiteBrief, contextWithWebsite, keyPageUrls, mentionedWebsite, recordedClientWebsite, websiteSummary } from "./website";
 import { memoryStore, websiteMemoryFrom } from "./idempotency";
 
 test("a website brief stays for the session and a repeat build does not need the model", async () => {
@@ -57,6 +57,19 @@ test("a homepage yields up to two key pages and a short brief", () => {
   assert.match(brief, /We fit roofs/);
   assert.equal(mentionedWebsite("https://yoursite.co.uk/about."), "https://yoursite.co.uk/about");
   assert.equal(mentionedWebsite("yoursite.co.uk"), "https://yoursite.co.uk");
+  assert.equal(recordedClientWebsite({
+    context: { client: { website: "" } },
+    memberships: [{ client_id: "75bca105-7e57-433f-8c08-8cb08e37b6ec", client_website: "qualintro.co.uk" }],
+    clientId: "75bca105-7e57-433f-8c08-8cb08e37b6ec",
+  }), "https://qualintro.co.uk");
+  assert.equal(recordedClientWebsite({
+    context: { client: { website: "https://from-context.example" } },
+    memberships: [{ client_id: "c1", client_website: "other.example" }],
+    clientId: "c1",
+  }), "https://from-context.example");
+  assert.equal(recordedClientWebsite({ context: { client: {} }, memberships: [{ client_id: "c1", client_website: "" }] }), "");
+  const filled = contextWithWebsite({ client: { name: "Qualintro" } }, "https://qualintro.co.uk") as { client: { website: string } };
+  assert.equal(filled.client.website, "https://qualintro.co.uk");
 });
 
 test("Scout is told to use the site, the call button, and choices", () => {

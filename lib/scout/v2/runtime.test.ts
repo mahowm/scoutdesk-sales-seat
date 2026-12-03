@@ -190,8 +190,9 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.equal(laneLabel("buying_moments", null), "Buying moments");
   assert.equal(V2_SAVED_LINE, "I've sent it to the Scout Desk team. They check every sequence before anything runs.");
   assert.equal(homeworkVisible({ phase: "homework", status: "running" }), true);
-  assert.equal(homeworkVisible({ phase: "homework", status: "running", reply: "Who do you sell to?" }), false);
-  assert.equal(homeworkVisible({ phase: "homework", status: "done", reply: "Who do you sell to?" }), false);
+  assert.equal(homeworkVisible({ phase: "homework", status: "running", reply: "Doing some homework on your business…" }), true);
+  assert.equal(homeworkVisible({ phase: "homework", status: "running", reply: "What's Qualintro's website address?" }), false);
+  assert.equal(homeworkVisible({ phase: "homework", status: "done", reply: "What's Qualintro's website address?" }), false);
   assert.equal(homeworkVisible({ phase: "thinking", status: "running" }), false);
   const prompt = buildV2SystemPrompt({ context: { client: { name: "North" } }, websiteSummary: "Vans." });
   assert.match(prompt, /direct answer to the question|answer to that question/);

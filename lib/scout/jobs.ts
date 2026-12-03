@@ -6,7 +6,6 @@ import { splitSuggestions } from "@/lib/scout/suggestions";
 import { assistantClientMsgId, recordAssistantTurn, scoutHistoryEnabled } from "@/lib/scout/history";
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
 import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
-import { HOMEWORK_LINE } from "@/lib/scout/v2/playbook";
 import { publicEnv } from "@/lib/supabase/env";
 
 export const BUILDING_DRAFT = "Building your draft sequence…";
@@ -140,7 +139,7 @@ export async function executeScoutJob(input: {
         void writer.progress({ status: "running", phase: "thinking", reply: stripForClient(reply) });
       },
       onPhase: (phase) => {
-        const shown = phase === "building" ? BUILDING_DRAFT : phase === "homework" ? HOMEWORK_LINE : stripForClient(reply);
+        const shown = phase === "building" ? BUILDING_DRAFT : stripForClient(reply);
         void writer.progress({ status: "running", phase, reply: shown });
       },
     });

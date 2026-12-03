@@ -137,6 +137,44 @@ async function fetchPublicPage(rawUrl: string, lookupFn: LookupFn, signal: Abort
   return { url: rawUrl, html: "", text: "" };
 }
 
+function withScheme(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+}
+
+/**
+ * Scout reads sales.scout_get_context → client.website. The profile form stores
+ * the same address on sales.get_my_profile → memberships[].client_website via
+ * upsert_my_profile p_website. Use the context value, then the membership.
+ */
+export function recordedClientWebsite(input: {
+  context: unknown;
+  memberships?: Array<{ client_id?: string | null; client_website?: string | null }>;
+  clientId?: string;
+}): string {
+  const root = input.context && typeof input.context === "object" ? input.context as { client?: unknown } : null;
+  const client = root?.client && typeof root.client === "object" ? root.client as { website?: unknown } : null;
+  const fromContext = typeof client?.website === "string" ? client.website.trim() : "";
+  const rows = input.memberships ?? [];
+  const match = rows.find((item) => input.clientId && item.client_id === input.clientId && item.client_website?.trim())
+    || rows.find((item) => item.client_website?.trim());
+  return withScheme(fromContext || match?.client_website || "");
+}
+
+/** Put a profile website onto the context Scout's prompt already reads. */
+export function contextWithWebsite(context: unknown, website: string): unknown {
+  if (!website) return context;
+  const root = context && typeof context === "object" && !Array.isArray(context) ? { ...(context as Record<string, unknown>) } : {};
+  const client = root.client && typeof root.client === "object" && !Array.isArray(root.client)
+    ? { ...(root.client as Record<string, unknown>) }
+    : {};
+  if (typeof client.website === "string" && client.website.trim()) return context ?? root;
+  client.website = website;
+  root.client = client;
+  return root;
+}
+
 /** Keep a brief from this session. Never fall back to "no website" once a site is known. */
 export function chooseWebsiteBrief(input: {
   stored: { url: string; brief: string } | null;

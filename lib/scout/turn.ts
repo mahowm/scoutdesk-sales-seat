@@ -25,7 +25,7 @@ import {
 } from "@/lib/scout/history";
 import { callRequestEnabled } from "@/lib/scout/call-request";
 import { normaliseWebsite, profileWebsiteEnabled } from "@/lib/sales/profile-website";
-import { chooseWebsiteBrief, mentionedWebsite, publicLookup, readClientWebsite } from "@/lib/scout/website";
+import { chooseWebsiteBrief, contextWithWebsite, mentionedWebsite, publicLookup, readClientWebsite, recordedClientWebsite } from "@/lib/scout/website";
 import { guardClientText } from "@/lib/scout/v2/guard";
 import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
@@ -96,13 +96,6 @@ function cleanMessages(value: unknown): ScoutMessage[] {
     const content = typeof row?.content === "string" ? row.content : "";
     return role && content.trim() ? [{ role, content }] : [];
   });
-}
-
-function websiteFrom(context: unknown, latestUser: string): string {
-  const client = asRecord(asRecord(context)?.client);
-  const recorded = typeof client?.website === "string" ? client.website.trim() : "";
-  if (recorded) return recorded.startsWith("http") ? recorded : `https://${recorded}`;
-  return mentionedWebsite(latestUser);
 }
 
 function stubReply(messages: ScoutMessage[]): string {
@@ -179,6 +172,7 @@ type ScoutReady = {
   stickyPlaybook: "v1" | "v2" | null;
   draft: unknown;
   playbook?: "v1" | "v2";
+  memberships: Array<{ client_id?: string; client_website?: string | null; can_edit_website?: boolean }>;
 };
 
 export async function openScoutTurn(input: {
@@ -211,10 +205,17 @@ export async function openScoutTurn(input: {
   const profileCall = await input.supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
   if (profileCall.error) return { status: 403, body: { error: "This sign-in cannot open Scout.", manual: true } };
   const memberships = Array.isArray(asRecord(profileCall.data)?.memberships) ? asRecord(profileCall.data)?.memberships as unknown[] : [];
-  const ids = memberships.flatMap((item) => {
-    const id = asRecord(item)?.client_id;
-    return typeof id === "string" ? [id] : [];
+  const profileMemberships = memberships.flatMap((item) => {
+    const row = asRecord(item);
+    const id = row?.client_id;
+    if (typeof id !== "string") return [];
+    return [{
+      client_id: id,
+      client_website: typeof row?.client_website === "string" ? row.client_website : null,
+      can_edit_website: row?.can_edit_website === true,
+    }];
   });
+  const ids = profileMemberships.map((item) => item.client_id);
   const requested = typeof body.clientId === "string" ? body.clientId : "";
   const clientId = requested && ids.includes(requested) ? requested : ids[0] || "";
   if (!clientId) return { status: 403, body: { error: "This sign-in is not linked to a client.", manual: true } };
@@ -239,6 +240,7 @@ export async function openScoutTurn(input: {
     websiteMemory: input.websiteMemory,
     stickyPlaybook: body.playbook === "v1" || body.playbook === "v2" ? body.playbook : null,
     draft: body.draft ?? null,
+    memberships: profileMemberships,
   };
 }
 
@@ -268,7 +270,8 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     ? await ready.websiteMemory.recall(ready.userId, ready.sessionId)
     : null;
   const given = mentionedWebsite(ready.latestUser);
-  const recorded = websiteFrom(context, "");
+  const recorded = recordedClientWebsite({ context, memberships: ready.memberships, clientId });
+  const promptContext = contextWithWebsite(context, recorded);
   const site = given || recorded || stored?.url || "";
   let fetched = "";
   const sameStored = Boolean(stored && site && stored.url.replace(/\/$/, "") === site.replace(/\/$/, "") && !given);
@@ -285,23 +288,17 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const preRead = chooseWebsiteBrief({ stored, site, given: Boolean(given), fetched });
   if (given && profileWebsiteEnabled(ready.env)) {
     try {
-      const mine = await supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
-      const memberships = Array.isArray((mine.data as { memberships?: unknown } | null)?.memberships)
-        ? (mine.data as { memberships: { client_id?: string; can_edit_website?: boolean }[] }).memberships
-        : [];
-      const editable = memberships.filter((item) => item.can_edit_website && item.client_id);
-      const target = editable.find((item) => item.client_id === clientId) || editable[0];
-      if (target?.client_id) {
-        const args: Record<string, unknown> = { p_website: normaliseWebsite(given), p_act_as_session: actAs };
-        if (memberships.length > 1) args.p_client_id = target.client_id;
-        await supabase.schema("sales").rpc("upsert_my_profile", args);
-      }
+      await supabase.schema("sales").rpc("upsert_my_profile", {
+        p_website: normaliseWebsite(given),
+        p_client_id: clientId,
+        p_act_as_session: actAs,
+      });
     } catch {
       // The chat still continues if the website could not be stored.
     }
   }
 
-  const memory = JSON.stringify(stripHidden(contextForMemory(context)) ?? {}).slice(0, 8000);
+  const memory = JSON.stringify(stripHidden(contextForMemory(promptContext)) ?? {}).slice(0, 8000);
   const salesCall = {
     supabase,
     clientId,
@@ -341,7 +338,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   }
   const system = playbook === "v2"
     ? buildV2SystemPrompt({
-      context,
+      context: promptContext,
       websiteSummary,
       memory,
       draft: ready.draft,

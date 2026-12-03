@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normaliseWebsite, profileWebsiteEnabled, upsertProfileArgs, websiteInputIssue } from "./profile-website";
+import { companyWebsiteFields, normaliseWebsite, profileWebsiteEnabled, upsertProfileArgs, websiteInputIssue } from "./profile-website";
 
 const profile = {
   display_name: "Ada",
@@ -30,4 +30,8 @@ test("the website flag stays off, and a profile save omits p_website until it is
   assert.equal(websiteInputIssue(""), null);
   assert.match(websiteInputIssue("not a url") || "", /website/);
   assert.match(websiteInputIssue("x".repeat(210)) || "", /200/);
+  assert.deepEqual(companyWebsiteFields([
+    { client_id: "c1", client_name: "Qualintro", client_website: "qualintro.co.uk" },
+    { client_id: "  ", client_name: "Skip" },
+  ]), [{ clientId: "c1", clientName: "Qualintro", website: "qualintro.co.uk" }]);
 });

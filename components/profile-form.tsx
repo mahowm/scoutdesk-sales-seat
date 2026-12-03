@@ -8,6 +8,7 @@ import type { ProfileInput, UserProfile } from "@/lib/sales/types";
 export type CompanyWebsite = { clientId: string; clientName: string; website: string };
 import { Button, Field, Notice } from "@/components/ui";
 import { stillNeededLabels } from "@/lib/sales/getting-started";
+import { emailSignOffExample } from "@/lib/sales/sign-off";
 
 const REQUIRED: { key: keyof ProfileInput; label: string; hint?: string }[] = [
   { key: "display_name", label: "Your name" },
@@ -25,7 +26,7 @@ const OPTIONAL: { key: keyof ProfileInput; label: string; hint?: string; area?: 
   { key: "about", label: "About", area: true },
   { key: "products_focus", label: "Products focus", area: true },
   { key: "tone_preferences", label: "Tone", area: true, hint: "How you want drafts to sound." },
-  { key: "sign_off", label: "Sign-off", area: true, hint: "Plain text. Links belong in the LinkedIn field." },
+  { key: "sign_off", label: "Email sign-off", area: true, hint: "This is how drafts end. Plain text. Links belong in the LinkedIn field." },
 ];
 
 export function emptyProfile(): ProfileInput {
@@ -67,6 +68,7 @@ export function ProfileForm({
   serverError,
   submitLabel,
   websites,
+  companyName,
   onSubmit,
   onSkip,
 }: {
@@ -78,6 +80,7 @@ export function ProfileForm({
   serverError?: string | null;
   submitLabel: string;
   websites?: CompanyWebsite[];
+  companyName?: string | null;
   onSubmit: (input: ProfileInput, websites?: { clientId: string; website: string }[]) => Promise<void>;
   onSkip?: () => void;
 }) {
@@ -146,6 +149,7 @@ export function ProfileForm({
             <textarea
               className="textarea"
               value={form[field.key] as string}
+              placeholder={field.key === "sign_off" ? emailSignOffExample({ name: form.display_name, title: form.job_title, company: companyName }) : undefined}
               onChange={(event) => set(field.key, event.target.value)}
             />
           ) : (

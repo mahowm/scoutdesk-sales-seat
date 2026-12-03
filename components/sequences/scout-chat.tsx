@@ -24,7 +24,7 @@ import {
 } from "@/lib/scout/history";
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, staticIntro } from "@/lib/scout/suggestions";
-import { HOMEWORK_LINE, homeworkVisible, transcriptEdition, V2_LOCKED_INTRO } from "@/lib/scout/v2/playbook";
+import { HOMEWORK_LINE, homeworkVisible, scoutJobReply, transcriptEdition, V2_LOCKED_INTRO } from "@/lib/scout/v2/playbook";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[]; id?: string };
 
@@ -247,13 +247,14 @@ export function ScoutChat({
           return;
         }
         const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[] };
+        const reply = scoutJobReply(job.reply);
         setHomework(homeworkVisible(job));
         if (job.playbook === "v1" || job.playbook === "v2") {
           setEdition(job.playbook);
           const id = historyMode.current ? historySession.current : scoutSessionId(userId, clientId);
           if (id) sessionStorage.setItem(`sd-scout-playbook:${id}`, job.playbook);
         }
-        if (job.phase === "homework" && job.status === "running" && !(job.reply || "").trim()) {
+        if (job.phase === "homework" && job.status === "running" && !reply) {
           setBuilding(false);
           continue;
         }
@@ -261,19 +262,21 @@ export function ScoutChat({
           setBuilding(true);
           continue;
         }
-        if (job.reply && job.status === "running") {
+        if (reply && job.status === "running") {
+          setHomework(false);
           setBuilding(false);
-          const split = splitSuggestions(stripForClient(job.reply));
+          const split = splitSuggestions(stripForClient(reply));
           setMessages([...history, { role: "assistant", content: split.reply }]);
         }
         if (job.status === "done" || job.status === "error") {
           setBuilding(false);
-          if (job.error && !job.reply) {
+          setHomework(false);
+          if (job.error && !reply) {
             remember([...history, { role: "assistant", content: stripForClient(job.error) }]);
             if (job.manual) setManualOffer(true);
             return;
           }
-          applyReply(history, { reply: job.reply, suggestions: job.suggestions, manual: job.manual, handoff: job.handoff, sequences: job.sequences });
+          applyReply(history, { reply, suggestions: job.suggestions, manual: job.manual, handoff: job.handoff, sequences: job.sequences });
           return;
         }
       }

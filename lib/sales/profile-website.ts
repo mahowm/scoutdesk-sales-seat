@@ -6,6 +6,21 @@ export function profileWebsiteEnabled(env: Record<string, string | undefined> = 
   return value === "1" || value === "true";
 }
 
+export type CompanyWebsiteField = { clientId: string; clientName: string; website: string };
+
+/**
+ * One field per company on the profile. The flag decides whether the form
+ * shows them. can_edit_website is not required: a missing flag hid the field
+ * even when PROFILE_WEBSITE_ENABLED was on.
+ */
+export function companyWebsiteFields(memberships: Array<{ client_id?: string | null; client_name?: string | null; client_website?: string | null }> | null | undefined): CompanyWebsiteField[] {
+  return (memberships ?? []).flatMap((item) => {
+    const clientId = item.client_id?.trim() || "";
+    if (!clientId) return [];
+    return [{ clientId, clientName: item.client_name?.trim() || "Company", website: item.client_website ?? "" }];
+  });
+}
+
 /** Empty stays empty so a clear is sent as ''. A bare host gets https://. */
 export function normaliseWebsite(value: string): string {
   const trimmed = value.trim();
