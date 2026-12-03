@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Figtree, Fraunces } from "next/font/google";
 import { InstallBanner } from "@/components/install-banner";
 import { NavigationProgress } from "@/components/navigation-progress";
+import { RouteTitle } from "@/components/route-title";
 import { BRAND_NAME } from "@/lib/brand";
 import "./globals.css";
 
@@ -52,6 +53,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en-GB">
       <body className={`${figtree.variable} ${fraunces.variable} antialiased`}>
+        <RouteTitle />
         <NavigationProgress />
         {children}
         <InstallBanner />

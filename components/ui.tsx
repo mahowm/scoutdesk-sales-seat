@@ -65,6 +65,16 @@ export function EmptyState({ title, body, action }: { title: string; body: strin
   );
 }
 
+/** Bars for the page slot, once the seat frame is already on screen. */
+export function QuietContent() {
+  return (
+    <div aria-busy="true" aria-label="Loading">
+      <div className="h-8 w-40 rounded bg-line" />
+      <div className="mt-6 h-28 rounded-xl bg-line/80" />
+    </div>
+  );
+}
+
 /** The seat frame, with the mark, while auth or a route is still resolving. */
 export function QuietScreen() {
   return (
