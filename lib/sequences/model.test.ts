@@ -24,6 +24,8 @@ import {
   pendingLinkLine,
   placeStep,
   refVersion,
+  settingLabel,
+  settingValueLabel,
   suggestedLink,
   sequenceErrorText,
   staffMay,
@@ -232,25 +234,34 @@ test("a client card and step keep the setup estimate, and a save does not send s
     connection_status: "not_connected",
     setup_estimate: "usually about a week",
   });
-  assert.equal(card?.start_connection_status, "not_connected");
   assert.equal(card?.setup_estimate, "usually about a week");
+  assert.equal(JSON.stringify(card).includes("connection_status"), false);
+  assert.equal(JSON.stringify(card).includes("directory_codes"), false);
   const steps = parseSteps([{
     key: "a",
     lane: "buying_moments",
     type: "signal",
     client_label: "Inspection rating dropped",
     connection_status: "not_connected",
+    directory_codes: ["dir:cqc"],
     setup_estimate: "usually about a week",
     queue_id: "q1",
     queue_request: "dir:cqc",
     key_needed: "A key",
+    client_settings: { region: "Yorkshire", connection_status: "not_connected", directory_codes: ["dir:cqc"] },
   }]);
-  assert.equal(steps[0].connection_status, "not_connected");
   assert.equal(steps[0].setup_estimate, "usually about a week");
-  assert.equal("queue_request" in steps[0], false);
+  assert.equal(JSON.stringify(steps[0]).includes("connection_status"), false);
+  assert.equal(JSON.stringify(steps[0]).includes("directory_codes"), false);
+  assert.equal(JSON.stringify(steps[0]).includes("dir:cqc"), false);
   const saved = (definitionForSave(steps, {}).steps as Array<Record<string, unknown>>)[0];
   assert.equal("connection_status" in saved, false);
   assert.equal("setup_estimate" in saved, false);
   assert.equal("queue_id" in saved, false);
   assert.equal("key_needed" in saved, false);
+  assert.equal(settingLabel("start_mode"), "Start");
+  assert.equal(settingLabel("watchlist_action"), "Next step");
+  assert.equal(settingValueLabel("start_mode", "audience_led"), "Audience-led");
+  assert.equal(settingValueLabel("watchlist_action", "wait_for_signal"), "Wait for a buying moment");
+  assert.equal(settingValueLabel("watchlist_action", "enrich_now"), "Introduce them now");
 });

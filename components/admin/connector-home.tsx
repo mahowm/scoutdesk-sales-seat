@@ -193,6 +193,7 @@ function GapsTab() {
   return (
     <div className="grid gap-3">
       {missing ? <Notice>The gap list is not on this database yet.</Notice> : null}
+      {!missing && gaps.length === 0 ? <p className="text-sm text-muted">No gaps yet. Scout has not asked for a source that is missing.</p> : null}
       <Field label="Reason"><input className="input" value={note} onChange={(event) => setNote(event.target.value)} /></Field>
       <ul className="grid gap-2">
         {gaps.map((gap) => (

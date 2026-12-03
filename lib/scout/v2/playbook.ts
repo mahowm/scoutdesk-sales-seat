@@ -11,12 +11,24 @@ export function resolvePlaybook(input: {
   flag: "v1" | "v2";
   sticky: "v1" | "v2" | null;
   hasPriorAssistant: boolean;
+  /** Set from stored replies. v1 replies are never promoted. */
+  transcript?: "v1" | "v2" | null;
 }): "v1" | "v2" {
   if (input.flag !== "v2") return "v1";
+  if (input.transcript === "v1") return "v1";
+  if (input.transcript === "v2") return "v2";
   if (input.sticky === "v1") return "v1";
   if (input.sticky === "v2") return "v2";
   if (input.hasPriorAssistant) return "v1";
   return "v2";
+}
+
+/** The locked intro marks a v2 chat. Any other stored reply stays on v1. */
+export function transcriptEdition(messages: Array<{ role: string; content: string }>): "v1" | "v2" | null {
+  const assistants = messages.filter((item) => item.role === "assistant" && item.content.trim());
+  if (assistants.length === 0) return null;
+  if (assistants.some((item) => item.content.includes(V2_LOCKED_INTRO))) return "v2";
+  return "v1";
 }
 
 export const V2_SAVED_LINE = "I've sent it to the ScoutDesk team. They check every sequence before anything runs.";

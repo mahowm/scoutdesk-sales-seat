@@ -145,8 +145,15 @@ export function beforeArg(value: string | null | undefined): number | string | n
   return value;
 }
 
-export function openSessionArgs(clientId: string, actAs: string | null) {
-  return { p_client_id: clientId, p_act_as_session: actAs };
+export function openSessionArgs(clientId: string, actAs: string | null, playbook?: "v1" | "v2" | null) {
+  const args: Record<string, unknown> = { p_client_id: clientId, p_act_as_session: actAs };
+  if (playbook === "v1" || playbook === "v2") args.p_playbook = playbook;
+  return args;
+}
+
+/** Stable id for the locked v2 opening, so a retry does not store it twice. */
+export function v2IntroClientMsgId(sessionId: string): string {
+  return assistantClientMsgId(`v2-intro:${sessionId}`);
 }
 
 export function getMessagesArgs(sessionId: string, actAs: string | null, limit = 50, before?: string | null) {

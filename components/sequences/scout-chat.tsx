@@ -19,10 +19,12 @@ import {
   SCOUT_HISTORY_RPC,
   sessionIdFromOpen,
   USER_MESSAGE_MAX,
+  v2IntroClientMsgId,
 } from "@/lib/scout/history";
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions } from "@/lib/scout/suggestions";
-import { HOMEWORK_LINE } from "@/lib/scout/v2/playbook";
+import { HOMEWORK_LINE, transcriptEdition, V2_LOCKED_INTRO } from "@/lib/scout/v2/playbook";
+import { isMissingSequenceRpc } from "@/lib/sequences/model";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[]; id?: string };
 
@@ -288,7 +290,12 @@ export function ScoutChat({
   async function resumeChat() {
     historyMode.current = true;
     setBusy(true);
-    const opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession));
+    const flagBody = await fetch("/api/scout").then((response) => response.json()).catch(() => ({})) as { playbook?: string };
+    const flag = flagBody.playbook === "v2" ? "v2" : "v1";
+    let opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession, flag === "v2" ? "v2" : null));
+    if (flag === "v2" && opened.error && isMissingSequenceRpc(opened.error.code, opened.error.message)) {
+      opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession));
+    }
     const openResult = historyError(opened.error, opened.data);
     if (!openResult.ok) {
       setBanner(openResult.message);
@@ -316,7 +323,19 @@ export function ScoutChat({
     const page = parseMessagePage(pageResult.data);
     setHasMore(page.hasMore);
     setNextBefore(page.nextBefore);
-    const chat = panelMessages(page);
+    let chat = panelMessages(page);
+    const editionNow = transcriptEdition(chat) ?? flag;
+    setEdition(editionNow);
+    if (editionNow === "v2" && !chat.some((item) => item.role === "assistant" && item.content.includes(V2_LOCKED_INTRO))) {
+      await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.append, appendMessageArgs({
+        sessionId: id,
+        role: "assistant",
+        content: V2_LOCKED_INTRO,
+        clientMsgId: v2IntroClientMsgId(id),
+        actAs: actAsSession,
+      }));
+      chat = [{ role: "assistant", content: V2_LOCKED_INTRO, id: "v2-intro" }, ...chat];
+    }
     let legacy: string | null = null;
     try {
       legacy = legacyTranscriptNotice(localStorage.getItem(storageKey(userId, clientId)));
@@ -379,13 +398,15 @@ export function ScoutChat({
 
   useEffect(() => {
     const id = historySession.current || (userId && clientId ? scoutSessionId(userId, clientId) : "");
+    const storedEdition = transcriptEdition(messages);
+    if (storedEdition) {
+      setEdition(storedEdition);
+      if (id) sessionStorage.setItem(`sd-scout-playbook:${id}`, storedEdition);
+      return;
+    }
     const sticky = id ? sessionStorage.getItem(`sd-scout-playbook:${id}`) : null;
     if (sticky === "v1" || sticky === "v2") {
       setEdition(sticky);
-      return;
-    }
-    if (messages.some((item) => item.role === "assistant")) {
-      setEdition("v1");
       return;
     }
     let cancelled = false;
@@ -401,6 +422,14 @@ export function ScoutChat({
       cancelled = true;
     };
   }, [userId, clientId, messages]);
+
+  useEffect(() => {
+    if (historyFlag !== false || edition !== "v2") return;
+    if (messages.some((item) => item.role === "assistant" && item.content.includes(V2_LOCKED_INTRO))) return;
+    const next = [{ role: "assistant" as const, content: V2_LOCKED_INTRO }, ...messages];
+    setMessages(next);
+    if (userId && clientId) localStorage.setItem(storageKey(userId, clientId), JSON.stringify(next));
+  }, [historyFlag, edition, messages, userId, clientId]);
 
   useEffect(() => {
     if (historyFlag === null || started.current) return;
@@ -545,6 +574,9 @@ export function ScoutChat({
       ) : null}
       <div ref={scroller} className="flex flex-1 flex-col gap-3 overflow-y-auto px-4" aria-live="polite">
         {edition === "v1" ? <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p> : null}
+        {edition === "v2" && !messages.some((item) => item.role === "assistant" && item.content.includes(V2_LOCKED_INTRO)) ? (
+          <p className="rounded-xl bg-card p-3 text-sm">{V2_LOCKED_INTRO}</p>
+        ) : null}
         {banner ? <p className="text-sm text-muted">{banner}</p> : null}
         {hasMore ? (
           <button type="button" className="text-sm text-muted underline" onClick={() => void loadEarlier()} disabled={loadingEarlier}>

@@ -6,12 +6,12 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
-import { createJobWriter, executeScoutJob, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
+import { backgroundFunctionUrl, createJobWriter, executeScoutJob, newScoutJob, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
 import { buildSystemPrompt, triggerReference } from "@/lib/scout/prompt";
-import { stripForClient, stripHidden } from "@/lib/scout/redact";
+import { modelSaveError, stripForClient, stripHidden } from "@/lib/scout/redact";
 import { assertPublicUrl, isBlockedIp, SsrfError } from "@/lib/scout/ssrf";
 
 test("a fenced handoff is removed from the text the client sees", () => {
@@ -50,6 +50,9 @@ test("a HANDOFF marker and a second sequence each become one call", () => {
 
 test("vendor names and internal keys are stripped", () => {
   const shown = stripForClient("We use Bright Data and Companies House Streaming, plus Adzuna and GDELT. See internal_settings.");
+  const saveError = "p_handoff.internal_settings must be a JSON object or array";
+  assert.equal(modelSaveError(saveError), saveError);
+  assert.equal(stripForClient(saveError).includes("internal_settings"), false);
   assert.equal(/bright data|companies house|adzuna|gdelt|internal_settings/i.test(shown), false);
   const hidden = stripHidden({
     client_label: "Hiring",
@@ -338,15 +341,15 @@ test("a background job saves once, stays with its owner, and keeps line breaks",
 
 test("a background start counts only a 202 and does not follow a login redirect", async () => {
   let redirect: RequestRedirect | undefined;
-  const accepted = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async (_url, init) => {
+  const accepted = await startBackgroundJob({ jobId: "job-1" }, { CONTEXT: "production", URL: "https://app.scoutdesk.co.uk" }, async (_url, init) => {
     redirect = init?.redirect;
     return new Response(null, { status: 202 });
   });
   assert.equal(accepted, true);
   assert.equal(redirect, "manual");
-  const redirected = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async () => new Response(null, { status: 307, headers: { location: "/login" } }));
+  const redirected = await startBackgroundJob({ jobId: "job-1" }, { CONTEXT: "production", URL: "https://app.scoutdesk.co.uk" }, async () => new Response(null, { status: 307, headers: { location: "/login" } }));
   assert.equal(redirected, false);
-  const loginPage = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async () => new Response("ok", { status: 200 }));
+  const loginPage = await startBackgroundJob({ jobId: "job-1" }, { CONTEXT: "production", URL: "https://app.scoutdesk.co.uk" }, async () => new Response("ok", { status: 200 }));
   assert.equal(loginPage, false);
 });
 
@@ -416,6 +419,27 @@ test("a saved sequence does not call the model again", async () => {
   assert.equal(result.body.reply, "Roof owners is saved and with our team for review. We'll let you know when it's approved.");
   assert.equal((result.body.reply || "").includes("could not reply"), false);
   assert.equal(result.body.manual, false);
+  assert.equal(backgroundFunctionUrl({
+    CONTEXT: "production",
+    URL: "https://app.scoutdesk.co.uk",
+    DEPLOY_PRIME_URL: "https://branch.example.netlify.app",
+  }), "https://app.scoutdesk.co.uk/.netlify/functions/scout-turn-background");
+  assert.equal(backgroundFunctionUrl({
+    CONTEXT: "branch-deploy",
+    URL: "https://app.scoutdesk.co.uk",
+    DEPLOY_PRIME_URL: "https://branch.example.netlify.app/",
+    DEPLOY_URL: "https://deploy.example.netlify.app",
+  }), "https://branch.example.netlify.app/.netlify/functions/scout-turn-background");
+  assert.equal(backgroundFunctionUrl({
+    CONTEXT: "deploy-preview",
+    URL: "https://app.scoutdesk.co.uk",
+    DEPLOY_URL: "https://deploy.example.netlify.app",
+  }), "https://deploy.example.netlify.app/.netlify/functions/scout-turn-background");
+  assert.equal(backgroundFunctionUrl({
+    CONTEXT: "branch-deploy",
+    URL: "https://app.scoutdesk.co.uk",
+  }), null);
+  assert.equal(newScoutJob("user-1", 1_700_000_000_000).updatedAt, 1_700_000_000_000);
   const now = 1_700_000_000_000;
   assert.equal(scoutJobResponse({
     userId: "user-1",

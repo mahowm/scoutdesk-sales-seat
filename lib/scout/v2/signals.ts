@@ -105,6 +105,21 @@ export function scoutRpcKind(error: { code?: string | null; message?: string | n
   return "failed";
 }
 
+const SEARCH_CAP_NOTE = "Search cap reached. Do not call search_signals again in this conversation.";
+const RESEARCH_CAP_NOTE = "Research cap reached. Do not call research_company again in this conversation.";
+
+/** A 200 body can refuse the cap without an error. That is not an empty success. */
+export function capRefusalNote(data: unknown, kind: "search" | "research"): string | null {
+  const row = asRecord(data);
+  if (!row) return null;
+  const refused = text(row.refused);
+  const note = text(row.note) || text(row.message);
+  const limit = refused === "session_cap" || /session[_ ]cap|cap reached|limit reached|too many/i.test(`${refused} ${note}`);
+  if (!limit && !refused) return null;
+  if (!limit && refused && !/cap|limit/i.test(refused)) return null;
+  return kind === "search" ? SEARCH_CAP_NOTE : RESEARCH_CAP_NOTE;
+}
+
 function rpcNote(kind: ReturnType<typeof scoutRpcKind>, missing: string, cap: string): string {
   if (kind === "missing") return missing;
   if (kind === "denied") return "This sign-in cannot use that lookup.";
@@ -159,9 +174,13 @@ export async function searchSignals(input: SalesCall & {
         forModel: {
           results: [],
           total_matches: 0,
-          note: rpcNote(kind, "Signal search is not available yet.", "Search cap reached. Do not call search_signals again in this conversation."),
+          note: rpcNote(kind, "Signal search is not available yet.", SEARCH_CAP_NOTE),
         },
       };
+    }
+    const refused = capRefusalNote(data, "search");
+    if (refused) {
+      return { calledRpc: true, forModel: { results: [], total_matches: 0, note: refused } };
     }
     const row = asRecord(data);
     const raw = Array.isArray(data) ? data : Array.isArray(row?.results) ? row.results : [];
@@ -251,9 +270,11 @@ export async function researchCompany(input: SalesCall & {
       const kind = scoutRpcKind(error);
       return {
         calledRpc: kind !== "missing",
-        forModel: { ok: false, note: rpcNote(kind, "The registry profile is not available yet.", "Research cap reached. Do not call research_company again in this conversation.") },
+        forModel: { ok: false, note: rpcNote(kind, "The registry profile is not available yet.", RESEARCH_CAP_NOTE) },
       };
     }
+    const refused = capRefusalNote(data, "research");
+    if (refused) return { calledRpc: true, forModel: { ok: false, note: refused } };
     const row = asRecord(data);
     const facts = Array.isArray(row?.facts) ? row.facts.flatMap((item) => {
       const fact = asRecord(item);

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createClient as createSupabase } from "@supabase/supabase-js";
 import { scoutHttpError } from "@/lib/scout/http";
-import { jobKey, netlifyBlobStore, startBackgroundJob, type ScoutJob } from "@/lib/scout/jobs";
+import { jobKey, netlifyBlobStore, newScoutJob, startBackgroundJob } from "@/lib/scout/jobs";
 import { openScoutTurn } from "@/lib/scout/turn";
 import { scoutPlaybook } from "@/lib/scout/v2/playbook";
 import { publicEnv } from "@/lib/supabase/env";
@@ -54,7 +54,7 @@ export async function POST(request: Request) {
   if ("status" in opened) return json(opened.status, opened.body);
 
   const jobId = randomUUID();
-  const job: ScoutJob = { userId, status: "running", phase: "thinking", reply: "" };
+  const job = newScoutJob(userId);
   try {
     const store = netlifyBlobStore();
     await store.set(jobKey(userId, jobId), job);

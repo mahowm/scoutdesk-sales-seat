@@ -3,7 +3,7 @@ import test from "node:test";
 import { triggerReference } from "@/lib/scout/prompt";
 import { SCOUT_INTRO } from "@/lib/scout/suggestions";
 import { guardClientText } from "@/lib/scout/v2/guard";
-import { resolvePlaybook, scoutPlaybook, V2_LOCKED_INTRO, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
+import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_LOCKED_INTRO, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { countedSearch, homeworkIsFresh, homeworkMemoryFrom } from "@/lib/scout/v2/homework";
 import { memoryStore } from "@/lib/scout/idempotency";
@@ -12,7 +12,7 @@ import { connectorRegistryArgs, connectorStatusArgs, connectorStatusIssue, parse
 import { reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
 import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge } from "@/lib/scout/v2/setup";
-import { industryShortlist, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
+import { capRefusalNote, industryShortlist, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
 import { alignHandoff, applySignalResolution, clientVisibleStep, submitCountIssue } from "@/lib/scout/v2/submit";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
 import { laneLabel, stepTypeLabel } from "@/lib/sequences/model";
@@ -26,6 +26,11 @@ test("a new v2 chat uses the locked intro once and an in-flight v1 chat stays on
   assert.equal(resolvePlaybook({ flag: "v2", sticky: null, hasPriorAssistant: true }), "v1");
   assert.equal(resolvePlaybook({ flag: "v2", sticky: null, hasPriorAssistant: false }), "v2");
   assert.equal(resolvePlaybook({ flag: "v2", sticky: "v2", hasPriorAssistant: true }), "v2");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: null, hasPriorAssistant: true, transcript: "v2" }), "v2");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: "v2", hasPriorAssistant: true, transcript: "v1" }), "v1");
+  assert.equal(transcriptEdition([{ role: "assistant", content: V2_LOCKED_INTRO }]), "v2");
+  assert.equal(transcriptEdition([{ role: "assistant", content: "Who is your ideal client?" }]), "v1");
+  assert.equal(transcriptEdition([]), null);
   assert.equal(V2_LOCKED_INTRO.includes("signals we can track"), false);
   assert.equal(SCOUT_INTRO.includes(V2_LOCKED_INTRO), false);
   const labels = triggerReference().map((item) => item.client_label);
@@ -82,6 +87,20 @@ test("search_signals refuses a fifth call and does not show connection status to
   assert.equal(outcome.calledRpc, false);
   assert.match(String(outcome.forModel.note), /cap reached/i);
   assert.equal(calls.length, 0);
+  const capped = await searchSignals({
+    supabase: {
+      schema: () => ({
+        rpc: async () => ({ data: { refused: "session_cap", results: [], note: "no close match" }, error: null }),
+      }),
+    } as never,
+    clientId: "client-1",
+    sessionId: "session-1",
+    callsSoFar: 1,
+    query: "new care home opening",
+  });
+  assert.match(String(capped.forModel.note), /cap reached/i);
+  assert.equal(String(capped.forModel.note).includes("no close match"), false);
+  assert.equal(capRefusalNote({ note: "session cap reached" }, "research"), "Research cap reached. Do not call research_company again in this conversation.");
   const missing = await searchSignals({
     supabase: {
       schema: () => ({

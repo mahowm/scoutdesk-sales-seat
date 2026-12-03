@@ -192,10 +192,20 @@ export function netlifyBlobStore(): ScoutStore {
   };
 }
 
+/**
+ * Production uses URL. Every other context uses this deploy's own address.
+ * URL on a branch or alias deploy is the production site, so a staging token
+ * must not be sent there.
+ */
 export function backgroundFunctionUrl(env: Record<string, string | undefined> = process.env): string | null {
-  const base = env.URL || env.DEPLOY_PRIME_URL || env.DEPLOY_URL;
+  const production = (env.CONTEXT || "").trim() === "production";
+  const base = production ? env.URL : env.DEPLOY_PRIME_URL || env.DEPLOY_URL;
   if (!base) return null;
   return `${base.replace(/\/$/, "")}/.netlify/functions/scout-turn-background`;
+}
+
+export function newScoutJob(userId: string, now = Date.now()): ScoutJob {
+  return { userId, status: "running", phase: "thinking", reply: "", updatedAt: now };
 }
 
 export async function startBackgroundJob(payload: unknown, env: Record<string, string | undefined> = process.env, fetchImpl: typeof fetch = fetch): Promise<boolean> {

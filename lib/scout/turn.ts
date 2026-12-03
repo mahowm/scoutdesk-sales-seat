@@ -5,7 +5,7 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { completeScout, readScoutLlm, type FetchImpl } from "@/lib/scout/llm";
 import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMessage } from "@/lib/scout/limiter";
 import { buildSystemPrompt } from "@/lib/scout/prompt";
-import { stripForClient, stripHidden } from "@/lib/scout/redact";
+import { modelSaveError, stripForClient, stripHidden } from "@/lib/scout/redact";
 import { handoffHash, type SaveMemory, type SavedSequence, type WebsiteMemory } from "@/lib/scout/idempotency";
 import { countedSearch, homeworkIsFresh, type HomeworkMemory, type SessionHomework } from "@/lib/scout/v2/homework";
 import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
@@ -26,7 +26,7 @@ import { callRequestEnabled } from "@/lib/scout/call-request";
 import { normaliseWebsite, profileWebsiteEnabled } from "@/lib/sales/profile-website";
 import { chooseWebsiteBrief, mentionedWebsite, publicLookup, readClientWebsite } from "@/lib/scout/website";
 import { guardClientText } from "@/lib/scout/v2/guard";
-import { resolvePlaybook, scoutPlaybook, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
+import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
 import { alignHandoff, applySignalResolution, clientVisibleStep, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
@@ -257,6 +257,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     flag: scoutPlaybook(ready.env),
     sticky: ready.stickyPlaybook,
     hasPriorAssistant: messages.some((item) => item.role === "assistant"),
+    transcript: transcriptEdition(messages),
   });
   ready.playbook = playbook;
   const latestFromHistory = [...historyMessages].reverse().find((item) => item.role === "user")?.content || "";
@@ -489,7 +490,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           } catch (err) {
             toolFailed = true;
             savedBox.current = null;
-            return { ok: false, error: stripForClient(err instanceof Error ? err.message : "The sequence was not saved.") };
+            return { ok: false, error: modelSaveError(err instanceof Error ? err.message : "The sequence was not saved.") };
           }
         },
       });

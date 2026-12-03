@@ -22,13 +22,15 @@ function estimateOf(step: unknown): string {
   return text(row?.setup_estimate) || text(internal?.setup_estimate);
 }
 
-/** Client line for a step that still needs a connection. Gone once it is connected. */
+/** Client line from the estimate. The status itself is not shown. */
 export function clientSetupLine(step: unknown): string | null {
-  const status = statusOf(step);
-  if (!WAITING.has(status)) return null;
   const estimate = estimateOf(step);
-  if (!estimate || /source|vendor|connect|queue|key/i.test(estimate)) return SETTING_UP_LINE;
-  return `Setting up, ${estimate}`;
+  if (estimate) {
+    if (/source|vendor|connect|queue|key|directory|status/i.test(estimate)) return SETTING_UP_LINE;
+    return /^setting up\b/i.test(estimate) ? estimate : `Setting up, ${estimate}`;
+  }
+  if (!WAITING.has(statusOf(step))) return null;
+  return SETTING_UP_LINE;
 }
 
 export type StaffBuildBadge = {

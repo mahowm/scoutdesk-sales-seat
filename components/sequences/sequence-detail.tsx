@@ -45,6 +45,8 @@ import {
   pendingLinkLine,
   refVersion,
   stepsEditable,
+  settingLabel,
+  settingValueLabel,
   suggestedLink,
   type DiffLine,
   type SequenceCard,
@@ -363,14 +365,18 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
         {Object.entries(settings).some(([key, value]) => key !== "suggested_link" && typeof value === "string") ? (
           <div className="card grid gap-2 p-4">
             <h3 className="font-semibold">Settings</h3>
-            {Object.entries(settings).filter(([key, value]) => key !== "suggested_link" && typeof value === "string").map(([key, value]) => (
-              <Field key={key} label={key.replaceAll("_", " ")}>
-                <input
-                  className="input"
-                  value={typeof value === "string" ? value : ""}
-                  disabled={!editable || busy || typeof value !== "string"}
-                  onChange={(event) => setSettings({ ...settings, [key]: event.target.value })}
-                />
+            {Object.entries(settings).filter((entry): entry is [string, string] => entry[0] !== "suggested_link" && typeof entry[1] === "string").map(([key, value]) => (
+              <Field key={key} label={settingLabel(key)}>
+                {key === "start_mode" || key === "watchlist_action" ? (
+                  <p className="text-sm">{settingValueLabel(key, value)}</p>
+                ) : (
+                  <input
+                    className="input"
+                    value={value}
+                    disabled={!editable || busy}
+                    onChange={(event) => setSettings({ ...settings, [key]: event.target.value })}
+                  />
+                )}
               </Field>
             ))}
           </div>

@@ -58,8 +58,7 @@ export type SequenceStep = {
   type: string;
   client_label: string;
   client_settings: Record<string, unknown>;
-  /** Client payload from 0099. Staff-only queue fields are not kept here. */
-  connection_status?: string | null;
+  /** Present when this step is still being connected. The status itself is not stored. */
   setup_estimate?: string | null;
 };
 
@@ -110,7 +109,6 @@ export type SequenceCard = {
   latest_status: string | null;
   scout_session_id: string | null;
   start_mode: string | null;
-  start_connection_status: string | null;
   setup_estimate: string | null;
 };
 
@@ -260,7 +258,6 @@ export function parseCard(value: unknown): SequenceCard | null {
     latest_status: latest.status,
     scout_session_id: text(row.scout_session_id) || null,
     start_mode: text(row.start_mode) || text(record(row.settings)?.start_mode) || null,
-    start_connection_status: text(row.start_connection_status) || text(row.connection_status) || null,
     setup_estimate: text(row.setup_estimate) || null,
   };
 }
@@ -289,9 +286,9 @@ export function parseSteps(value: unknown): SequenceStep[] {
     const settings = record(row.client_settings) ?? {};
     const clean: Record<string, unknown> = {};
     for (const [field, fieldValue] of Object.entries(settings)) {
-      if (!HIDDEN_FIELD.test(field)) clean[field] = fieldValue;
+      if (HIDDEN_FIELD.test(field) || field === "connection_status" || field === "directory_codes") continue;
+      clean[field] = fieldValue;
     }
-    const connection = text(row.connection_status);
     const estimate = text(row.setup_estimate);
     steps.push({
       key,
@@ -299,8 +296,7 @@ export function parseSteps(value: unknown): SequenceStep[] {
       type: text(row.type) || "qualify",
       client_label: text(row.client_label) || "Untitled step",
       client_settings: clean,
-      connection_status: connection || null,
-      setup_estimate: estimate || null,
+      ...(estimate ? { setup_estimate: estimate } : {}),
     });
   }
   return steps;
@@ -393,6 +389,24 @@ export function startModeLabel(mode: string | null | undefined): string | null {
   if (mode === "audience_led") return "Audience-led";
   if (mode === "event_led") return "Event-led";
   return null;
+}
+
+export function watchlistActionLabel(action: string | null | undefined): string | null {
+  if (action === "wait_for_signal") return "Wait for a buying moment";
+  if (action === "enrich_now") return "Introduce them now";
+  return null;
+}
+
+export function settingLabel(key: string): string {
+  if (key === "start_mode") return "Start";
+  if (key === "watchlist_action") return "Next step";
+  return key.replaceAll("_", " ");
+}
+
+export function settingValueLabel(key: string, value: string): string {
+  if (key === "start_mode") return startModeLabel(value) || value;
+  if (key === "watchlist_action") return watchlistActionLabel(value) || value;
+  return value;
 }
 
 export function isStepType(type: string): type is StepTypeId {
