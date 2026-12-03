@@ -6,7 +6,7 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
-import { backgroundFunctionUrl, createJobWriter, executeScoutJob, newScoutJob, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
+import { backgroundFunctionUrl, backgroundHostAllowed, createJobWriter, executeScoutJob, newScoutJob, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
@@ -353,6 +353,29 @@ test("a background start counts only a 202 and does not follow a login redirect"
   assert.equal(loginPage, false);
 });
 
+test("a branch turn accepts only this site's hosts, and production still uses URL", () => {
+  const path = "/.netlify/functions/scout-turn-background";
+  const branch = { CONTEXT: "branch-deploy", URL: "https://app.scoutdesk.co.uk" };
+  const allow = (host: string) => backgroundFunctionUrl(branch, { origin: `https://${host}`, host });
+  assert.equal(backgroundHostAllowed("scoutdesk.co.uk"), true);
+  assert.equal(backgroundHostAllowed("app.scoutdesk.co.uk"), true);
+  assert.equal(backgroundHostAllowed("scoutdesk-app.netlify.app"), true);
+  assert.equal(backgroundHostAllowed("deploy-preview-12--scoutdesk-app.netlify.app"), true);
+  assert.equal(allow("app.scoutdesk.co.uk"), `https://app.scoutdesk.co.uk${path}`);
+  assert.equal(allow("deploy-preview-12--scoutdesk-app.netlify.app"), `https://deploy-preview-12--scoutdesk-app.netlify.app${path}`);
+  assert.equal(backgroundHostAllowed("evil.netlify.app"), false);
+  assert.equal(backgroundHostAllowed("scoutdesk-app.netlify.app.evil.com"), false);
+  assert.equal(backgroundHostAllowed("foo--other-site.netlify.app"), false);
+  assert.equal(backgroundHostAllowed("scoutdesk.co.uk.evil.com"), false);
+  assert.equal(allow("evil.netlify.app"), null);
+  assert.equal(allow("scoutdesk-app.netlify.app.evil.com"), null);
+  assert.equal(allow("foo--other-site.netlify.app"), null);
+  assert.equal(backgroundFunctionUrl(branch, { origin: "http://scoutdesk-app.netlify.app", host: "scoutdesk-app.netlify.app" }), null);
+  assert.equal(backgroundFunctionUrl(branch, { origin: "https://app.scoutdesk.co.uk", host: "evil.netlify.app" }), null);
+  assert.equal(backgroundFunctionUrl({ CONTEXT: "production", URL: "https://app.scoutdesk.co.uk" }, { origin: "https://evil.netlify.app", host: "evil.netlify.app" }), `https://app.scoutdesk.co.uk${path}`);
+  assert.equal(backgroundFunctionUrl(branch), null);
+});
+
 test("thinking blocks keep their signature and drop extra fields", () => {
   const reader = new AnthropicMessageReader();
   reader.push([
@@ -422,23 +445,7 @@ test("a saved sequence does not call the model again", async () => {
   assert.equal(backgroundFunctionUrl({
     CONTEXT: "production",
     URL: "https://app.scoutdesk.co.uk",
-  }, { origin: "https://branch.example.netlify.app", host: "branch.example.netlify.app" }), "https://app.scoutdesk.co.uk/.netlify/functions/scout-turn-background");
-  assert.equal(backgroundFunctionUrl({
-    CONTEXT: "branch-deploy",
-    URL: "https://app.scoutdesk.co.uk",
-  }, { origin: "https://branch.example.netlify.app", host: "branch.example.netlify.app" }), "https://branch.example.netlify.app/.netlify/functions/scout-turn-background");
-  assert.equal(backgroundFunctionUrl({
-    CONTEXT: "deploy-preview",
-    URL: "https://app.scoutdesk.co.uk",
-  }, { origin: "https://deploy-preview-1--site.netlify.app", host: "other.example" }), null);
-  assert.equal(backgroundFunctionUrl({
-    CONTEXT: "branch-deploy",
-    URL: "https://app.scoutdesk.co.uk",
-  }, { origin: "https://evil.example", host: "evil.example" }), null);
-  assert.equal(backgroundFunctionUrl({
-    CONTEXT: "branch-deploy",
-    URL: "https://app.scoutdesk.co.uk",
-  }), null);
+  }, { origin: "https://evil.netlify.app", host: "evil.netlify.app" }), "https://app.scoutdesk.co.uk/.netlify/functions/scout-turn-background");
   assert.equal(newScoutJob("user-1", 1_700_000_000_000).updatedAt, 1_700_000_000_000);
   const now = 1_700_000_000_000;
   assert.equal(scoutJobResponse({

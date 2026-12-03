@@ -194,10 +194,12 @@ export function netlifyBlobStore(): ScoutStore {
 
 const BACKGROUND_PATH = "/.netlify/functions/scout-turn-background";
 
-/** This site's hosts only. A branch alias is *.netlify.app. */
+/** This site only: scoutdesk.co.uk, its subdomains, and the scoutdesk-app Netlify site. */
 export function backgroundHostAllowed(host: string): boolean {
   const name = host.trim().toLowerCase().replace(/:\d+$/, "");
-  return name === "scoutdesk.co.uk" || name.endsWith(".scoutdesk.co.uk") || name.endsWith(".netlify.app");
+  if (name === "scoutdesk.co.uk" || name.endsWith(".scoutdesk.co.uk")) return true;
+  if (name === "scoutdesk-app.netlify.app" || name.endsWith("--scoutdesk-app.netlify.app")) return true;
+  return false;
 }
 
 function originFrom(value: string | null | undefined, host: string | null | undefined): string | null {
@@ -208,7 +210,7 @@ function originFrom(value: string | null | undefined, host: string | null | unde
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  if (url.protocol !== "https:") return null;
   const headerHost = host.split(",")[0]?.trim().toLowerCase() ?? "";
   if (!headerHost || url.host.toLowerCase() !== headerHost) return null;
   if (!backgroundHostAllowed(url.hostname)) return null;
