@@ -11,7 +11,7 @@ import { runScoutTurn } from "@/lib/scout/turn";
 import { connectorRegistryArgs, connectorStatusArgs, connectorStatusIssue, parseConnectorRegistry, parseSignalGaps, signalGapArgs } from "@/lib/scout/v2/registry";
 import { reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
-import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge, staffQueueRequests } from "@/lib/scout/v2/setup";
+import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge, staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { capRefusalNote, industryShortlist, resolveSignalIds, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
 import { alignHandoff, applySignalResolution, clientVisibleStep, handoffSaveIssue, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
@@ -198,7 +198,7 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.equal(alignHandoff({ settings: {}, steps: [{ type: "signal", client_label: "Hiring" }] }).error, null);
   assert.match(alignHandoff({ settings: { start_mode: "soon" }, steps: [] }).error || "", /start_mode/);
   assert.match(String(V2_TOOLS.find((tool) => tool.name === "submit_sequences")?.description), /watchlist/);
-  assert.deepEqual(V2_TOOLS.map((tool) => tool.name), ["search_signals", "update_draft", "submit_sequences", "research_company"]);
+  assert.deepEqual(V2_TOOLS.map((tool) => tool.name), ["search_signals", "update_draft", "submit_sequences", "propose_memory_update", "confirm_memory_update", "research_company"]);
 });
 
 test("a typical v2 handoff coerces source notes and copies source refs before save", async () => {
@@ -333,6 +333,8 @@ test("a waiting step tells the client it is setting up, and staff see the key", 
   });
   assert.equal(queues.length, 2);
   assert.equal(queues[0]?.keyNeeded, "API key (CQC)");
+  assert.equal(staffKeyLine({ ...queues[0], keyName: "API key (CQC)", keyNote: null }), "API key (CQC)");
+  assert.equal(staffKeyLine({ ...queues[0], keyNote: "Ask Compass for the CQC key", keyNeeded: "API key (CQC)" }), "Ask Compass for the CQC key");
   assert.equal(queues[1]?.queueRequest, "dir:collapse");
   assert.equal(staffBuildBadge({ connection_status: "building", queue_id: "q9" })?.queue, "q9");
 });

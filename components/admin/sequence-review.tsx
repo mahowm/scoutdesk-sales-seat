@@ -16,7 +16,7 @@ import {
   staffSaveDraft,
 } from "@/lib/sequences/api";
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
-import { staffQueueRequests } from "@/lib/scout/v2/setup";
+import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import {
   APPROVAL_GOES_LIVE,
   definitionForSave,
@@ -255,7 +255,7 @@ function StepColumn({
                   {badge.connectionStatus ? ` · ${badge.connectionStatus.replaceAll("_", " ")}` : ""}
                   {badge.queueRequest ? ` · queue ${badge.queueRequest}` : badge.queueId ? ` · queue ${badge.queueId}` : ""}
                   {badge.queueStatus ? ` · ${badge.queueStatus.replaceAll("_", " ")}` : ""}
-                  {badge.keyNeeded ? ` · ${badge.keyNeeded}` : badge.keyName && badge.keyPresent === false ? ` · ${badge.keyName} missing` : ""}
+                  {staffKeyLine(badge) ? ` · ${staffKeyLine(badge)}` : ""}
                 </p>
               ))}
               {sources.length > 0 ? <p className="text-xs text-muted">{sources.join(" · ")}</p> : null}

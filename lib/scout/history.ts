@@ -160,6 +160,25 @@ export function beforeArg(value: string | null | undefined): number | string | n
 export const SCOUT_SESSION_PLAYBOOK_VERSION = 1;
 export const SCOUT_V2_PLAYBOOK_VERSION = 2;
 
+/**
+ * open is the default when p_status is omitted. null and "all" both mean every session.
+ * "closed" is only the closed ones. Never omit the argument when every session is wanted.
+ */
+export function listSessionsArgs(
+  clientId: string,
+  actAs: string | null,
+  status: "open" | "closed" | "all" | null,
+) {
+  const args: Record<string, unknown> = {
+    p_client_id: clientId,
+    p_act_as_session: actAs,
+  };
+  if (status === null) args.p_status = null;
+  else if (status === "all") args.p_status = "all";
+  else if (status === "closed") args.p_status = "closed";
+  return args;
+}
+
 export function openSessionArgs(clientId: string, actAs: string | null) {
   return {
     p_client_id: clientId,

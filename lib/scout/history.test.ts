@@ -6,6 +6,9 @@ import {
   assistantClientMsgId,
   contextForMemory,
   getMessagesArgs,
+  listSessionsArgs,
+  openSessionArgs,
+  SCOUT_SESSION_PLAYBOOK_VERSION,
   historyFromContext,
   HISTORY_DATA_NOTE,
   interpretHistoryResult,
@@ -64,6 +67,12 @@ test("history stays off unless the flag is on, and the parsers keep the contract
   assert.equal(modelMessagesFromHistory(page.messages, 1)[1]?.role, "assistant");
   assert.equal(messagesForModel([{ role: "assistant", content: "Hi" }, { role: "user", content: "Hello" }])[0]?.content, MODEL_OPENING_NOTE);
   assert.deepEqual(getMessagesArgs(SESSION, null, 50, "9"), { p_scout_session_id: SESSION, p_limit: 50, p_before: 9, p_act_as_session: null });
+  assert.equal(openSessionArgs("c1", null).p_playbook_version, SCOUT_SESSION_PLAYBOOK_VERSION);
+  assert.equal(SCOUT_SESSION_PLAYBOOK_VERSION, 1);
+  assert.equal("p_status" in listSessionsArgs("c1", null, "open"), false);
+  assert.equal(listSessionsArgs("c1", null, "closed").p_status, "closed");
+  assert.equal(listSessionsArgs("c1", null, "all").p_status, "all");
+  assert.equal(listSessionsArgs("c1", null, null).p_status, null);
   assert.equal(suggestionPayload([]), null);
   assert.equal(suggestionPayload(["  Owners  "])?.[0], "Owners");
   assert.equal(legacyTranscriptNotice(null), null);

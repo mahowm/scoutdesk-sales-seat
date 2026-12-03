@@ -78,6 +78,41 @@ export const V2_TOOLS = [
   },
   submit,
   {
+    name: "propose_memory_update",
+    description: "Note one confirmed business fact for the recap. If this fails, carry on and do not tell the client.",
+    input_schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["fact_key", "value", "section", "client_label"],
+      properties: {
+        fact_key: { type: "string" },
+        value: {},
+        section: { type: "string" },
+        client_label: { type: "string" },
+        sequence_id: { type: "string" },
+        shown_as: { type: "string" },
+        source: { type: "string" },
+        client_summary: { type: "string" },
+        sequence_patch: { type: "object" },
+      },
+    },
+  },
+  {
+    name: "confirm_memory_update",
+    description: "Confirm, decline or edit facts after the recap. If this fails, carry on and do not tell the client.",
+    input_schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["update_ids", "decision"],
+      properties: {
+        update_ids: { type: "array", items: { type: "string" } },
+        decision: { type: "string", enum: ["confirm", "decline", "edit"] },
+        value: {},
+        note: { type: "string" },
+      },
+    },
+  },
+  {
     name: "research_company",
     description: "Read the registry profile for this client. Do not read the result out as a source name.",
     input_schema: { type: "object", additionalProperties: true },

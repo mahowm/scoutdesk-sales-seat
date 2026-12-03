@@ -43,6 +43,7 @@ export type StaffQueueEntry = {
   keyName: string | null;
   keyPresent: boolean | null;
   keyNeeded: string | null;
+  keyNote: string | null;
 };
 
 function queueEntry(entry: Record<string, unknown>): StaffQueueEntry {
@@ -54,7 +55,17 @@ function queueEntry(entry: Record<string, unknown>): StaffQueueEntry {
     keyName: text(entry.key_name) || null,
     keyPresent: typeof entry.key_present === "boolean" ? entry.key_present : null,
     keyNeeded: text(entry.key_needed) || null,
+    keyNote: text(entry.key_note) || null,
   };
+}
+
+/** One line. A note wins. key_needed is only while the vault secret is missing. */
+export function staffKeyLine(entry: StaffQueueEntry): string | null {
+  if (entry.keyNote) return entry.keyNote;
+  if (entry.keyPresent === true) return null;
+  if (entry.keyNeeded) return entry.keyNeeded;
+  if (entry.keyPresent === false && entry.keyName) return `${entry.keyName} missing`;
+  return null;
 }
 
 /** Every queue row on a staff step. An older single field is one entry. */
@@ -75,6 +86,7 @@ export function staffQueueRequests(step: unknown): StaffQueueEntry[] {
     keyName: null,
     keyPresent: null,
     keyNeeded: badge.keyNeeded,
+    keyNote: null,
   }];
 }
 

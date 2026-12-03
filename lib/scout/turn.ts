@@ -31,6 +31,7 @@ import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
 import { alignHandoff, applySignalResolution, clientVisibleStep, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
+import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
 
 const CONFIRMATION = "Your sequence is with our team for a final check.";
@@ -416,6 +417,38 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           if (playbook === "v2" && tool.name === "update_draft") {
             hooks?.onPhase?.("building");
             return { ok: true };
+          }
+          if (playbook === "v2" && (tool.name === "propose_memory_update" || tool.name === "confirm_memory_update")) {
+            const row = asRecord(tool.input);
+            if (tool.name === "propose_memory_update") {
+              const built = proposeMemoryArgs({
+                clientId,
+                sessionId: ready.sessionId || null,
+                actAs,
+                factKey: row?.fact_key,
+                value: row?.value,
+                section: row?.section,
+                clientLabel: row?.client_label,
+                sequenceId: row?.sequence_id,
+                confidence: row?.confidence,
+                shownAs: row?.shown_as,
+                source: row?.source,
+                clientSummary: row?.client_summary,
+                sequencePatch: row?.sequence_patch,
+              });
+              if (!built.args) return { ok: false, note: MEMORY_CARRY_ON };
+              return proposeMemoryUpdate(supabase, built.args);
+            }
+            const built = confirmMemoryArgs({
+              updateIds: row?.update_ids,
+              decision: row?.decision,
+              value: row?.value,
+              note: row?.note,
+              actAs,
+              staffJwt: false,
+            });
+            if (!built.args) return { ok: false, note: built.error || MEMORY_CARRY_ON };
+            return confirmMemoryUpdate(supabase, built.args);
           }
           if (playbook === "v2" && tool.name === "research_company") {
             const row = asRecord(tool.input);
