@@ -1,4 +1,4 @@
-export const CONNECTOR_STATUSES = ["planned", "building", "live", "broken", "retired"] as const;
+export const CONNECTOR_STATUSES = ["connected", "not_connected", "building", "broken", "retired"] as const;
 
 export type ConnectorRow = {
   id: string;
@@ -45,7 +45,7 @@ export function parseConnectorRegistry(value: unknown): { rows: ConnectorRow[]; 
     return [{
       id,
       name,
-      status: text(entry.status) || "planned",
+      status: text(entry.connection_status) || text(entry.status) || "not_connected",
       owner: text(entry.owner),
       signals,
       region: text(entry.region),
@@ -85,10 +85,10 @@ export function parseSignalGaps(value: unknown): GapRow[] {
   }).sort((a, b) => b.timesSeen - a.timesSeen);
 }
 
-/** Live and retired need an explicit confirmation and a note. Nothing else flips them. */
+/** Connected and retired need an explicit confirmation and a note. Nothing else flips them. */
 export function connectorStatusIssue(input: { status: string; note: string; confirmed: boolean }): string | null {
-  if (input.status !== "live" && input.status !== "retired") return null;
-  if (!input.confirmed) return "Compass approves a change to live or retired. Confirm that choice.";
+  if (input.status !== "connected" && input.status !== "retired") return null;
+  if (!input.confirmed) return "Compass approves a change to connected or retired. Confirm that choice.";
   if (input.note.trim().length < 3) return "Add a note for Compass.";
   return null;
 }

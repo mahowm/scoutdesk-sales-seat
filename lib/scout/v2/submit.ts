@@ -1,4 +1,5 @@
 import type { HandoffSequence } from "@/lib/scout/handoff";
+import { clientSetupLine } from "@/lib/scout/v2/setup";
 import type { ResolvedSignals } from "@/lib/scout/v2/signals";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -38,10 +39,15 @@ export function signalIdsIn(sequence: HandoffSequence): string[] {
 export function clientVisibleStep(step: unknown): string {
   const row = asRecord(step);
   if (!row) return "";
+  const setup = clientSetupLine(step);
+  let label = "";
   if (row.type === "watchlist") {
     const settings = asRecord(row.client_settings);
     const summary = typeof settings?.summary === "string" ? settings.summary.trim() : "";
-    return summary || (typeof row.client_label === "string" ? row.client_label.trim() : "");
+    label = summary || (typeof row.client_label === "string" ? row.client_label.trim() : "");
+  } else {
+    label = typeof row.client_label === "string" ? row.client_label.trim() : "";
   }
-  return typeof row.client_label === "string" ? row.client_label.trim() : "";
+  if (!label) return setup || "";
+  return setup ? `${label} — ${setup}` : label;
 }

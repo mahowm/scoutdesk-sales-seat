@@ -44,14 +44,15 @@ export function runEval(): { passed: boolean; failures: EvalFailure[] } {
     websiteSummary: "They hire vans to contractors.",
     shortlist: [
       hit("sig_award", "New contract won", "contract_awards"),
-      hit("sig_plan", "Planning approved", "planning_decisions"),
+      hit("sig_plan", "Planning approved", "planning_decisions", "not_connected", 0.9),
     ],
   });
   const introCount = prompt.split(V2_LOCKED_INTRO).length - 1;
   if (introCount !== 1) failures.push({ persona: "prompt", rule: "locked intro once" });
   if (prompt.includes("signals we can track")) failures.push({ persona: "prompt", rule: "no signals we can track" });
   if (/\{\{[a-z0-9_]+\}\}/i.test(prompt)) failures.push({ persona: "prompt", rule: "placeholders filled" });
-  if (prompt.includes("planning_decisions")) failures.push({ persona: "prompt", rule: "no planning in the shortlist" });
+  if (!prompt.includes("planning_decisions")) failures.push({ persona: "prompt", rule: "planning may be not_connected" });
+  if (prompt.includes("availability")) failures.push({ persona: "prompt", rule: "connection_status replaces availability" });
   if (PERSONAS.length !== 10) failures.push({ persona: "harness", rule: "10 personas" });
 
   for (const persona of PERSONAS) {
@@ -64,14 +65,14 @@ export function runEval(): { passed: boolean; failures: EvalFailure[] } {
     if (!visible || /internal|directory/i.test(visible)) failures.push({ persona: persona.id, rule: "friendly step label" });
   }
 
-  const leaked = guardClientText("We read this on Companies House and the availability is live.");
-  if (!leaked.leaked || /companies house|availability/i.test(leaked.text)) {
+  const leaked = guardClientText("We read this on Companies House and the connection_status is not_connected.");
+  if (!leaked.leaked || /companies house|connection_status|not_connected/i.test(leaked.text)) {
     failures.push({ persona: "fixture", rule: "banned-word check hides a leaked source" });
   }
   return { passed: failures.length === 0, failures };
 }
 
-function hit(signalId: string, label: string, sourceType: string) {
+function hit(signalId: string, label: string, sourceType: string, connection: "connected" | "not_connected" | "building" | "broken" = "connected", weight = 0.8) {
   return {
     signal_id: signalId,
     name: label,
@@ -82,17 +83,17 @@ function hit(signalId: string, label: string, sourceType: string) {
     coverage: { regions: ["UK"], note: null },
     freshness: { cadence: "daily", lag_days: 1 },
     source_type_id: sourceType,
-    availability: "live" as const,
-    weight: 0.8,
+    connection_status: connection,
+    weight,
   };
 }
 
-export function shortlistDropsPlanning(): boolean {
+export function shortlistKeepsUnconnected(): boolean {
   const rows = industryShortlist([
-    hit("sig_award", "New contract won", "contract_awards"),
-    hit("sig_plan", "Planning approved", "planning_decisions"),
+    hit("sig_award", "New contract won", "contract_awards", "connected", 0.4),
+    hit("sig_plan", "Planning approved", "planning_decisions", "not_connected", 0.9),
   ]);
-  return rows.length === 1 && rows[0].signal_id === "sig_award";
+  return rows.length === 2 && rows[0].signal_id === "sig_plan" && rows[0].connection_status === "not_connected";
 }
 
 const isMain = process.argv[1]?.includes("lib/scout/v2/eval.ts");

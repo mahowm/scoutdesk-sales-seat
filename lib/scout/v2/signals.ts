@@ -13,11 +13,11 @@ export type SignalHit = {
   coverage: { regions: string[]; note: string | null };
   freshness: { cadence: string; lag_days: number | null };
   source_type_id: string;
-  availability: "live" | "building" | "planned" | "none";
+  connection_status: "connected" | "not_connected" | "building" | "broken";
   weight: number | null;
 };
 
-const PLANNING = /planning/i;
+const CONNECTION = new Set(["connected", "not_connected", "building", "broken"]);
 
 function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -27,17 +27,15 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-/** Planning rows stay out of every shortlist. At most 15, same shape as a search hit. */
+/** Top hits by relevance. Not-connected rows, including planning, stay in. At most 15. */
 export function industryShortlist(rows: unknown[], limit = 15): SignalHit[] {
   const hits: SignalHit[] = [];
   for (const item of rows) {
     const hit = normaliseHit(item);
-    if (!hit) continue;
-    if (PLANNING.test(hit.source_type_id) || PLANNING.test(hit.client_label) || PLANNING.test(hit.detects) || PLANNING.test(hit.name)) continue;
-    hits.push(hit);
-    if (hits.length >= limit) break;
+    if (hit) hits.push(hit);
   }
-  return hits;
+  hits.sort((left, right) => (right.weight ?? 0) - (left.weight ?? 0));
+  return hits.slice(0, limit);
 }
 
 export function normaliseHit(value: unknown): SignalHit | null {
@@ -48,8 +46,8 @@ export function normaliseHit(value: unknown): SignalHit | null {
   if (!signalId || !label) return null;
   const coverage = asRecord(row.coverage);
   const freshness = asRecord(row.freshness);
-  const availability = text(row.availability);
-  const allowed = availability === "live" || availability === "building" || availability === "planned" || availability === "none" ? availability : "none";
+  const connection = text(row.connection_status);
+  if (connection === "retired" || !CONNECTION.has(connection)) return null;
   return {
     signal_id: signalId,
     name: text(row.name),
@@ -66,7 +64,7 @@ export function normaliseHit(value: unknown): SignalHit | null {
       lag_days: typeof freshness?.lag_days === "number" ? freshness.lag_days : null,
     },
     source_type_id: text(row.source_type_id),
-    availability: allowed,
+    connection_status: connection as SignalHit["connection_status"],
     weight: typeof row.weight === "number" ? row.weight : null,
   };
 }

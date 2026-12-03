@@ -17,6 +17,7 @@ import {
 } from "@dnd-kit/core";
 import { Button } from "@/components/ui";
 import { LANES, STEP_TYPES, laneLabel, newStepKey, placeStep, stepTypeLabel, type SequenceStep, type StepTypeId } from "@/lib/sequences/model";
+import { clientSetupLine } from "@/lib/scout/v2/setup";
 import { cx } from "@/components/ui";
 
 export function StepEditor({
@@ -175,6 +176,7 @@ function StepRow({
         {step.type === "watchlist" && typeof step.client_settings.summary === "string" && step.client_settings.summary.trim() ? (
           <p className="text-sm">{step.client_settings.summary}</p>
         ) : null}
+        {clientSetupLine(step) ? <p className="mt-1 text-sm text-muted">{clientSetupLine(step)}</p> : null}
         <input
           className="input mt-1"
           value={step.client_label}

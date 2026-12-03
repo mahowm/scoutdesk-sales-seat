@@ -1,7 +1,7 @@
 # Scout v2: consultant architecture
 
 For: Compass (decisions), Senior Developer (engine and DB), Sales Seat (portal UI and Scout runtime), ScoutDesk Connectors (adapters).
-Status: design approved, updated 3 Dec 2026 09:24 UK after Compass approved the start modes, target lists in Phase 1, the connector registry, the prompt and the rollout. The approved runtime prompt is `lib/scout/v2/system-prompt.md` (verbatim). This file is the architecture the portal was built against.
+Status: design approved, updated 3 Dec 2026 09:55 UK. Offer any real public signal, and only build a connection once an order needs it. The approved runtime prompt is `lib/scout/v2/system-prompt.md` (verbatim, 09:55 text).
 
 Nothing in this branch is deployed to the live client app. `SCOUT_PLAYBOOK` stays unset on live.
 
@@ -34,21 +34,25 @@ Vocabulary (`core.seq_vocabulary`) must be on staging before a watchlist step ca
 ## 6.8 search_signals
 
 Input: `query` (3–200 chars), optional `role`, `lane`, `region`, `limit` 1–10 (default 8).
-Output: `results[]` of `signal_id`, `name`, `client_label`, `detects`, `roles`, `lane`, `coverage`, `freshness`, `source_type_id`, `availability`, `weight`, plus `total_matches` and `note`.
-No vendor name or directory code is returned to the model. `availability` is for the model and the team only.
-`{{industry_shortlist}}` is at most 15 hits of the same shape. Planning signals are excluded from every shortlist. They may still come back from search with availability `building`.
+Output: `results[]` of `signal_id`, `name`, `client_label`, `detects`, `roles`, `lane`, `coverage`, `freshness`, `source_type_id`, `connection_status` (`connected` | `not_connected` | `building` | `broken`), `weight`, plus `total_matches` and `note`. Retired sources are omitted. There is no `availability` field.
+No vendor name or directory code is returned to the model. `connection_status` is for the model and the team only. It does not gate what Scout offers.
+`{{industry_shortlist}}` is at most 15 hits of the same shape, ranked by relevance. `not_connected` rows, including planning, may appear.
 The portal resolves each `internal.signal_ids` value through `core.kb_resolve_signal_ids` before `sales.scout_create_sequence`. If that RPC is missing, no directory code is invented.
 
 ## 6.9 Connector registry
 
 `/admin/connectors` tabs, no new route:
 
-1. Registry (default): `sales.admin_connector_registry`. Status, owner, signals, region, cadence, cost, last run, health, 28-day leads. Filters for status and owner. A detail editor. A strip of status counts and uncovered directory sources.
+1. Registry (default): all directory sources from `sales.admin_connector_registry`, with a `connection_status` chip. Filters: connection status, owner, region. A strip counts sources by connection status. A detail editor.
 2. Requests: the existing `admin_connector_queue` screen.
 3. Gaps: `sales.admin_signal_gaps` and `sales.admin_update_signal_gap`.
 4. Health: link to `/admin/connections`.
 
-`sales.admin_set_connector_status` is offered to staff. A change to `live` or `retired` requires an explicit confirmation and a note, and the screen says Compass approves those two. The UI does not auto-flip them.
+`sales.admin_set_connector_status` is offered to staff. A change to `connected` or `retired` requires an explicit confirmation and a note, and the screen says Compass approves those two. The UI does not auto-flip them.
+
+## 6.10 Build on order
+
+When a step's source is `not_connected`, `building` or `broken`, the approval screen (staff only) badges it with `connection_status`, the linked queue request, and any key Compass must obtain. The client sees the friendly step name with "Setting up, usually about a week" (or the queue row's estimate). The line does not name the source or the status. It disappears when the step is `connected`. Sequence cards show the same line when the start is waiting. Approval still switches the sequence live. Recommended partial run: connected steps run; waiting steps do not, and switch on when the source becomes `connected`. If the start itself is waiting, the client-facing status is "Setting up".
 
 ## 8. Review reasons
 
@@ -66,7 +70,7 @@ The picker blocks the action until one is chosen. If the RPC does not yet accept
 | `{{client_profile}}` | client-safe context fields, or "none yet" |
 | `{{website_summary}}` | website brief, or empty |
 | `{{industry_guide}}` | "none yet" until `core.kb_industry_playbooks` is readable |
-| `{{industry_shortlist}}` | top 10–15 non-planning hits, or "none yet" |
+| `{{industry_shortlist}}` | top 10–15 by relevance, including `not_connected` and planning, or "none yet" |
 | `{{client_memory}}` | context memory, or "none yet" |
 | `{{current_draft}}` | the session draft, or "none yet" |
 | `{{call_help_line}}` | `callRequestGuidance` |

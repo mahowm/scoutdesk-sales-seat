@@ -7,7 +7,8 @@ import { resolvePlaybook, scoutPlaybook, V2_LOCKED_INTRO, V2_SAVED_LINE } from "
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { connectorStatusIssue, parseConnectorRegistry, parseSignalGaps } from "@/lib/scout/v2/registry";
 import { reviewDecisionIssue } from "@/lib/scout/v2/review";
-import { runEval, shortlistDropsPlanning } from "@/lib/scout/v2/eval";
+import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
+import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge } from "@/lib/scout/v2/setup";
 import { industryShortlist, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
 import { applySignalResolution, clientVisibleStep, submitCountIssue } from "@/lib/scout/v2/submit";
 import { laneLabel, stepTypeLabel } from "@/lib/sequences/model";
@@ -28,10 +29,10 @@ test("a new v2 chat uses the locked intro once and an in-flight v1 chat stays on
   assert.equal(labels.includes("Hiring"), true);
 });
 
-test("the v2 prompt fills every placeholder and leaves planning out of the shortlist", () => {
+test("the v2 prompt fills every placeholder and keeps a not-connected planning row", () => {
   const rows = [
-    { signal_id: "sig_1", name: "Award", client_label: "New contract won", detects: "An award notice", roles: ["trigger"], lane: "buying_moments", coverage: { regions: ["UK"], note: null }, freshness: { cadence: "daily", lag_days: 1 }, source_type_id: "contract_awards", availability: "live", weight: 0.8 },
-    { signal_id: "sig_plan", name: "Planning", client_label: "Planning approved", detects: "A planning decision", roles: ["trigger"], lane: "buying_moments", coverage: { regions: ["England"], note: null }, freshness: { cadence: "weekly", lag_days: 7 }, source_type_id: "planning_decisions", availability: "building", weight: 0.4 },
+    { signal_id: "sig_1", name: "Award", client_label: "New contract won", detects: "An award notice", roles: ["trigger"], lane: "buying_moments", coverage: { regions: ["UK"], note: null }, freshness: { cadence: "daily", lag_days: 1 }, source_type_id: "contract_awards", connection_status: "connected", weight: 0.4 },
+    { signal_id: "sig_plan", name: "Planning", client_label: "Planning approved", detects: "A planning decision", roles: ["trigger"], lane: "buying_moments", coverage: { regions: ["England"], note: null }, freshness: { cadence: "weekly", lag_days: 7 }, source_type_id: "planning_decisions", connection_status: "not_connected", weight: 0.9 },
   ];
   const prompt = buildV2SystemPrompt({
     context: { client: { name: "Ada", website: "https://ada.example", area: "Leeds" } },
@@ -46,10 +47,11 @@ test("the v2 prompt fills every placeholder and leaves planning out of the short
   assert.equal(prompt.includes("{{filter_library}}"), false);
   assert.match(prompt, /Ada/);
   assert.match(prompt, /New contract won/);
-  assert.equal(prompt.includes("planning_decisions"), false);
-  assert.equal(prompt.includes("Planning approved"), false);
-  assert.equal(industryShortlist(rows).length, 1);
-  assert.equal(shortlistDropsPlanning(), true);
+  assert.match(prompt, /planning_decisions/);
+  assert.match(prompt, /not_connected/);
+  assert.equal(prompt.includes("availability"), false);
+  assert.equal(industryShortlist(rows)[0].signal_id, "sig_plan");
+  assert.equal(shortlistKeepsUnconnected(), true);
   assert.equal(industryShortlist(Array.from({ length: 20 }, (_, index) => ({
     signal_id: `sig_${index}`,
     name: `Signal ${index}`,
@@ -60,12 +62,12 @@ test("the v2 prompt fills every placeholder and leaves planning out of the short
     coverage: { regions: [], note: null },
     freshness: { cadence: "daily", lag_days: null },
     source_type_id: "company_filings",
-    availability: "live",
+    connection_status: "not_connected",
     weight: null,
   }))).length, 15);
 });
 
-test("search_signals refuses a fifth call and does not show availability to the client", async () => {
+test("search_signals refuses a fifth call and does not show connection status to the client", async () => {
   assert.equal(searchCapReached(4), true);
   const calls: string[] = [];
   const outcome = await searchSignals({
@@ -102,7 +104,7 @@ test("search_signals refuses a fifth call and does not show availability to the 
               coverage: { regions: ["UK"], note: null },
               freshness: { cadence: "daily", lag_days: 1 },
               source_type_id: "contract_awards",
-              availability: "live",
+              connection_status: "not_connected",
               weight: 0.8,
             }],
             total_matches: 1,
@@ -114,11 +116,12 @@ test("search_signals refuses a fifth call and does not show availability to the 
     callsSoFar: 0,
     query: "contractor just won a big job",
   });
-  const results = found.forModel.results as Array<{ availability: string; signal_id: string }>;
+  const results = found.forModel.results as Array<{ connection_status: string; signal_id: string }>;
   assert.equal(results[0].signal_id, "sig_award");
-  assert.equal(results[0].availability, "live");
-  const shown = guardClientText(`Availability is ${results[0].availability}.`);
-  assert.equal(/availability/i.test(shown.text), false);
+  assert.equal(results[0].connection_status, "not_connected");
+  assert.equal("availability" in (found.forModel.results as Array<Record<string, unknown>>)[0], false);
+  const shown = guardClientText(`The connection_status is ${results[0].connection_status}.`);
+  assert.equal(/connection_status|not_connected/i.test(shown.text), false);
 });
 
 test("one sequence is saved, a watchlist stays friendly, and an event-led draft needs no start mode", () => {
@@ -157,16 +160,36 @@ test("request-changes and reject need one of the eight review reasons", () => {
 
 test("registry and gaps parse, and live or retired needs a confirmed note", () => {
   const registry = parseConnectorRegistry({
-    connectors: [{ id: "ch", name: "Companies House", status: "live", owner: "Connectors", signals: ["Filings"], region: "UK", cadence: "daily", cost: "free", health: "green" }],
+    connectors: [{ id: "ch", name: "Companies House", connection_status: "connected", owner: "Connectors", signals: ["Filings"], region: "UK", cadence: "daily", cost: "free", health: "green" }],
     uncovered: [{ name: "Operator licences" }],
   });
   assert.equal(registry.rows[0].name, "Companies House");
-  assert.equal(registry.counts.live, 1);
+  assert.equal(registry.counts.connected, 1);
   assert.deepEqual(registry.uncovered, ["Operator licences"]);
   assert.equal(parseSignalGaps({ gaps: [{ id: "g1", need_text: "Operator licences", times_seen: 4, status: "open" }] })[0].timesSeen, 4);
-  assert.match(connectorStatusIssue({ status: "live", note: "", confirmed: false }) || "", /Compass/);
-  assert.equal(connectorStatusIssue({ status: "live", note: "Compass agreed", confirmed: true }), null);
+  assert.match(connectorStatusIssue({ status: "connected", note: "", confirmed: false }) || "", /Compass/);
+  assert.equal(connectorStatusIssue({ status: "connected", note: "Compass agreed", confirmed: true }), null);
   assert.equal(connectorStatusIssue({ status: "building", note: "", confirmed: false }), null);
+  assert.match(connectorStatusIssue({ status: "retired", note: "", confirmed: true }) || "", /note/i);
+});
+
+test("a waiting step tells the client it is setting up, and staff see the key", () => {
+  const waiting = {
+    key: "s_cqc",
+    client_label: "Inspection rating dropped",
+    connection_status: "not_connected",
+    queue_request: "dir:cqc_api",
+    key_needed: "Free CQC API key needed",
+    internal: { signal_ids: ["sig_cqc"] },
+  };
+  assert.equal(clientVisibleStep(waiting), `Inspection rating dropped — ${SETTING_UP_LINE}`);
+  assert.equal(/cqc|not_connected|key/i.test(clientVisibleStep(waiting)), false);
+  const badge = staffBuildBadge(waiting);
+  assert.equal(badge?.status, "not_connected");
+  assert.equal(badge?.queue, "dir:cqc_api");
+  assert.equal(badge?.keyNeeded, "Free CQC API key needed");
+  assert.equal(clientSetupLine({ ...waiting, connection_status: "connected" }), null);
+  assert.equal(clientVisibleStep({ ...waiting, connection_status: "connected" }), "Inspection rating dropped");
 });
 
 test("a leaked source name is rewritten before the client sees it", () => {

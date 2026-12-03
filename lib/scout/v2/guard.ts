@@ -1,6 +1,6 @@
 import { stripForClient } from "@/lib/scout/redact";
 
-const BANNED = /\b(signals?|triggers?|sources?|vendors?|feeds?|databases?|directory codes?|availability|enrichment|intent data)\b/i;
+const BANNED = /\b(signals?|triggers?|sources?|vendors?|feeds?|databases?|directory codes?|availability|connection_status|not_connected|not connected|enrichment|intent data)\b/i;
 
 /** Rewrite a sentence that leaks a banned word or a vendor name. Log the hit. Do not show the raw line. */
 export function guardClientText(text: string): { text: string; leaked: boolean } {

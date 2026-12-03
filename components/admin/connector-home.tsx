@@ -43,6 +43,7 @@ function RegistryTab() {
   const [uncovered, setUncovered] = useState<string[]>([]);
   const [status, setStatus] = useState("");
   const [owner, setOwner] = useState("");
+  const [region, setRegion] = useState("");
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<ConnectorRow | null>(null);
@@ -50,8 +51,8 @@ function RegistryTab() {
   useEffect(() => {
     let cancelled = false;
     void supabase.schema("sales").rpc("admin_connector_registry", {
-      p_status: status || null,
-      p_owner: owner || null,
+      p_status: null,
+      p_owner: null,
       p_search: null,
     }).then(({ data, error: rpcError }) => {
       if (cancelled) return;
@@ -71,23 +72,36 @@ function RegistryTab() {
     return () => {
       cancelled = true;
     };
-  }, [supabase, status, owner]);
+  }, [supabase]);
+
+  const visible = rows.filter((item) => {
+    if (status && item.status !== status) return false;
+    if (owner.trim() && !item.owner.toLowerCase().includes(owner.trim().toLowerCase())) return false;
+    if (region.trim() && !item.region.toLowerCase().includes(region.trim().toLowerCase())) return false;
+    return true;
+  });
 
   return (
     <div className="grid gap-4">
-      <p className="text-sm text-muted">Compass approves any change to live or retired. The list can be empty until connectors are seeded.</p>
+      <p className="text-sm text-muted">Every directory source is listed with its connection status. Compass approves a change to connected or retired. The list can be empty until the registry is seeded.</p>
       <div className="flex flex-wrap gap-2 text-sm">
         {Object.entries(counts).map(([name, count]) => <span key={name} className="rounded-full bg-moss px-2 py-1">{name}: {count}</span>)}
       </div>
       {uncovered.length > 0 ? <p className="text-sm">No connector yet: {uncovered.join(", ")}</p> : null}
       <div className="flex flex-wrap gap-2">
-        <Field label="Status"><input className="input" value={status} onChange={(event) => setStatus(event.target.value)} /></Field>
+        <Field label="Connection status">
+          <select className="select" value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Connection status">
+            <option value="">All</option>
+            {["connected", "not_connected", "building", "broken", "retired"].map((item) => <option key={item} value={item}>{item.replaceAll("_", " ")}</option>)}
+          </select>
+        </Field>
         <Field label="Owner"><input className="input" value={owner} onChange={(event) => setOwner(event.target.value)} /></Field>
+        <Field label="Region"><input className="input" value={region} onChange={(event) => setRegion(event.target.value)} /></Field>
       </div>
       {missing ? <Notice>The registry is not on this database yet.</Notice> : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       <ul className="grid gap-2">
-        {rows.map((row) => (
+        {visible.map((row) => (
           <li key={row.id}>
             <button type="button" className="card block w-full p-3 text-left" onClick={() => setSelected(row)}>
               <span className="font-semibold">{row.name}</span>
@@ -121,7 +135,7 @@ function StatusEditor({ row, onClose }: { row: ConnectorRow; onClose: () => void
       p_status: status,
       p_note: note.trim() || null,
     });
-    setMessage(error ? (isMissingSequenceRpc(error.code, error.message) ? "Status changes are not on this database yet." : error.message) : "Saved. Compass still approves live and retired.");
+    setMessage(error ? (isMissingSequenceRpc(error.code, error.message) ? "Status changes are not on this database yet." : error.message) : "Saved. Compass still approves connected and retired.");
   }
 
   return (
@@ -130,16 +144,16 @@ function StatusEditor({ row, onClose }: { row: ConnectorRow; onClose: () => void
       <p className="text-sm text-muted">{row.notes || "No notes yet."} Last run {row.lastRun || "unknown"}. Health {row.health}.</p>
       <Field label="Status">
         <select className="select" value={status} onChange={(event) => { setStatus(event.target.value); setConfirmed(false); }}>
-          {["planned", "building", "live", "broken", "retired"].map((item) => <option key={item} value={item}>{item}</option>)}
+          {["connected", "not_connected", "building", "broken", "retired"].map((item) => <option key={item} value={item}>{item.replaceAll("_", " ")}</option>)}
         </select>
       </Field>
       <Field label="Note">
         <textarea className="textarea" value={note} onChange={(event) => setNote(event.target.value)} />
       </Field>
-      {status === "live" || status === "retired" ? (
+      {status === "connected" || status === "retired" ? (
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} />
-          Compass has approved this change to {status}.
+          Compass has approved this change to {status.replaceAll("_", " ")}.
         </label>
       ) : null}
       {message ? <p className="text-sm">{message}</p> : null}
