@@ -104,6 +104,8 @@ export type SequenceCard = {
   latest_status: string | null;
   scout_session_id: string | null;
   start_mode: string | null;
+  start_connection_status: string | null;
+  setup_estimate: string | null;
 };
 
 export type SequenceComment = {
@@ -242,6 +244,8 @@ export function parseCard(value: unknown): SequenceCard | null {
     latest_status: latest.status,
     scout_session_id: text(row.scout_session_id) || null,
     start_mode: text(row.start_mode) || text(record(row.settings)?.start_mode) || null,
+    start_connection_status: text(row.start_connection_status) || null,
+    setup_estimate: text(row.setup_estimate) || null,
   };
 }
 
