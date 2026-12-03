@@ -22,6 +22,18 @@ import {
   USER_MESSAGE_MAX,
   v2IntroClientMsgId,
 } from "@/lib/scout/history";
+import {
+  clearPending,
+  hiddenFetchIsPending,
+  isFailedReply,
+  nextRecovery,
+  readPending,
+  SCOUT_TRY_AGAIN,
+  turnAwaitingReply,
+  writePending,
+  type JobView,
+  type PendingScoutTurn,
+} from "@/lib/scout/recover";
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, staticIntro } from "@/lib/scout/suggestions";
 import { HOMEWORK_LINE, homeworkVisible, scoutJobReply, transcriptEdition, V2_LOCKED_INTRO } from "@/lib/scout/v2/playbook";
@@ -30,6 +42,18 @@ type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: 
 
 function historyError(error: { code?: string | null; message?: string | null; hint?: string | null } | null, data: unknown) {
   return interpretHistoryResult({ error, data });
+}
+
+function ScoutThinking() {
+  return (
+    <div className="mr-8 inline-flex w-fit rounded-xl bg-card px-3 py-3" role="status" aria-live="polite" aria-label="Scout is thinking">
+      <span className="scout-thinking" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
+    </div>
+  );
 }
 
 function MicButtonIcon({ listening }: { listening: boolean }) {
@@ -119,7 +143,8 @@ export function ScoutChat({
   const [building, setBuilding] = useState(false);
   const [homework, setHomework] = useState(false);
   const [edition, setEdition] = useState<"v1" | "v2" | null>(null);
-  const [manualOffer, setManualOffer] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const [tryAgain, setTryAgain] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
   const [callEnabled, setCallEnabled] = useState(false);
   const [callOpen, setCallOpen] = useState(false);
@@ -143,6 +168,13 @@ export function ScoutChat({
   const scroller = useRef<HTMLDivElement | null>(null);
   const composer = useRef<HTMLTextAreaElement | null>(null);
   const speech = useRef<SpeechRec | null>(null);
+  const leftPage = useRef(false);
+  const inFlight = useRef(false);
+  const recoverLock = useRef(false);
+  const messagesRef = useRef(messages);
+  const bootingRef = useRef(true);
+  messagesRef.current = messages;
+  bootingRef.current = booting;
 
   useEffect(() => {
     const host = window as Window & { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec };
@@ -197,99 +229,137 @@ export function ScoutChat({
     const split = splitSuggestions(stripForClient(body.reply || ""));
     const prior = history.map((item) => ({ ...item, suggestions: undefined }));
     remember([...prior, { role: "assistant", content: split.reply, suggestions: body.suggestions?.length ? body.suggestions : split.suggestions }]);
-    if (body.manual) setManualOffer(true);
+    setWaiting(false);
+    setTryAgain(false);
     const labels = (body.sequences ?? []).flatMap((item) => item.steps.filter((step) => step.trim()));
     if (labels.length) setSteps(labels);
     if (body.handoff) onSaved();
   }
 
-  async function ask(history: ChatMessage[]) {
+  function turnSessionId(): string {
+    if (historyMode.current && historySession.current) return historySession.current;
+    return userId && clientId ? scoutSessionId(userId, clientId) : "";
+  }
+
+  function rememberTurn(turn: PendingScoutTurn) {
+    writePending(sessionStorage, turnSessionId(), turn);
+  }
+
+  function forgetTurn() {
+    clearPending(sessionStorage, turnSessionId());
+  }
+
+  function pageLeft(error?: unknown): boolean {
+    const name = error instanceof DOMException ? error.name : error instanceof Error ? error.name : "";
+    return hiddenFetchIsPending({ hidden: document.hidden, leftPage: leftPage.current, errorName: name });
+  }
+
+  async function pollJob(jobId: string, history: ChatMessage[], token: string): Promise<"reply" | "paused" | "failed"> {
+    const sessionHeader: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (pageLeft()) return "paused";
+      let jobResponse: Response;
+      try {
+        jobResponse = await fetch(`/api/scout/jobs/${jobId}`, { headers: sessionHeader });
+      } catch (error) {
+        if (pageLeft(error)) return "paused";
+        return "failed";
+      }
+      if (jobResponse.status === 401 || jobResponse.status === 404) return "failed";
+      const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[] };
+      const reply = scoutJobReply(job.reply);
+      setHomework(homeworkVisible(job));
+      if (job.playbook === "v1" || job.playbook === "v2") {
+        setEdition(job.playbook);
+        const id = turnSessionId();
+        if (id) sessionStorage.setItem(`sd-scout-playbook:${id}`, job.playbook);
+      }
+      if (job.phase === "homework" && job.status === "running" && !reply) {
+        setBuilding(false);
+        continue;
+      }
+      if (job.phase === "building" && job.status === "running") {
+        setBuilding(true);
+        continue;
+      }
+      if (reply && job.status === "running") {
+        setHomework(false);
+        setBuilding(false);
+        const split = splitSuggestions(stripForClient(reply));
+        setMessages([...history, { role: "assistant", content: split.reply }]);
+      }
+      if (job.status === "done" || job.status === "error") {
+        setBuilding(false);
+        setHomework(false);
+        if (job.error && !reply) return "failed";
+        applyReply(history, { reply, suggestions: job.suggestions, handoff: job.handoff, sequences: job.sequences });
+        forgetTurn();
+        return "reply";
+      }
+    }
+    return "failed";
+  }
+
+  async function ask(history: ChatMessage[]): Promise<"reply" | "paused" | "failed"> {
     setBusy(true);
     setBuilding(false);
     setHomework(false);
+    setWaiting(true);
+    inFlight.current = true;
+    let paused = false;
     try {
       const { data } = await supabase.auth.getSession();
       const token = data.session?.access_token;
-      const response = await fetch("/api/scout", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          messages: historyMode.current ? [] : history,
-          clientId,
-          actAsSession,
-          sessionId: historyMode.current ? historySession.current || "" : scoutSessionId(userId, clientId),
-          playbook: edition,
-        }),
-      });
+      let response: Response;
+      try {
+        response = await fetch("/api/scout", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            messages: historyMode.current ? [] : history,
+            clientId,
+            actAsSession,
+            sessionId: turnSessionId(),
+            playbook: edition,
+          }),
+        });
+      } catch (error) {
+        if (pageLeft(error)) {
+          paused = true;
+          return "paused";
+        }
+        return "failed";
+      }
       if (response.status === 401 || response.status === 429 || response.status === 503 || !response.ok) {
-        const body = await response.json().catch(() => ({})) as { error?: string; manual?: boolean };
-        remember([...history, { role: "assistant", content: stripForClient(body.error || "Scout could not reply just now.") }]);
-        if (body.manual || response.status === 503 || response.status === 429) setManualOffer(true);
-        return;
+        if (pageLeft()) {
+          paused = true;
+          return "paused";
+        }
+        const body = await response.json().catch(() => ({})) as { error?: string };
+        if (body.error && !isFailedReply(body.error)) setBanner(stripForClient(body.error));
+        return "failed";
       }
       const started = await response.json() as { jobId?: string };
-      if (!started.jobId) {
-        remember([...history, { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." }]);
-        setManualOffer(true);
-        return;
+      if (!started.jobId) return "failed";
+      const existing = readPending(sessionStorage, turnSessionId());
+      if (existing) rememberTurn({ ...existing, jobId: started.jobId });
+      const polled = await pollJob(started.jobId, history, token || "");
+      if (polled === "paused") paused = true;
+      return polled;
+    } catch (error) {
+      if (pageLeft(error)) {
+        paused = true;
+        return "paused";
       }
-      const sessionHeader: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-      for (let attempt = 0; attempt < 120; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        const jobResponse = await fetch(`/api/scout/jobs/${started.jobId}`, { headers: sessionHeader });
-        if (jobResponse.status === 401 || jobResponse.status === 404) {
-          setBuilding(false);
-          remember([...history, { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." }]);
-          setManualOffer(true);
-          return;
-        }
-        const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[] };
-        const reply = scoutJobReply(job.reply);
-        setHomework(homeworkVisible(job));
-        if (job.playbook === "v1" || job.playbook === "v2") {
-          setEdition(job.playbook);
-          const id = historyMode.current ? historySession.current : scoutSessionId(userId, clientId);
-          if (id) sessionStorage.setItem(`sd-scout-playbook:${id}`, job.playbook);
-        }
-        if (job.phase === "homework" && job.status === "running" && !reply) {
-          setBuilding(false);
-          continue;
-        }
-        if (job.phase === "building" && job.status === "running") {
-          setBuilding(true);
-          continue;
-        }
-        if (reply && job.status === "running") {
-          setHomework(false);
-          setBuilding(false);
-          const split = splitSuggestions(stripForClient(reply));
-          setMessages([...history, { role: "assistant", content: split.reply }]);
-        }
-        if (job.status === "done" || job.status === "error") {
-          setBuilding(false);
-          setHomework(false);
-          if (job.error && !reply) {
-            remember([...history, { role: "assistant", content: stripForClient(job.error) }]);
-            if (job.manual) setManualOffer(true);
-            return;
-          }
-          applyReply(history, { reply, suggestions: job.suggestions, manual: job.manual, handoff: job.handoff, sequences: job.sequences });
-          return;
-        }
-      }
-      setBuilding(false);
-      remember([...history, { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." }]);
-      setManualOffer(true);
-    } catch {
-      setBuilding(false);
-      remember([...history, { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." }]);
-      setManualOffer(true);
+      return "failed";
     } finally {
+      inFlight.current = false;
       setBusy(false);
-      setHomework(false);
+      if (!paused) setHomework(false);
     }
   }
 
@@ -359,6 +429,32 @@ export function ScoutChat({
     setBooting(false);
   }
 
+  useEffect(() => {
+    const onReturn = () => {
+      if (document.visibilityState === "hidden") {
+        leftPage.current = true;
+        return;
+      }
+      void recover();
+    };
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("pageshow", onReturn);
+    window.addEventListener("focus", onReturn);
+    return () => {
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("pageshow", onReturn);
+      window.removeEventListener("focus", onReturn);
+    };
+    // recover reads the latest transcript through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (booting) return;
+    void recover();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [booting]);
+
   async function loadEarlier() {
     const id = historySession.current;
     if (!historyMode.current || !id || !nextBefore || loadingEarlier) return;
@@ -394,7 +490,8 @@ export function ScoutChat({
     setEdition(null);
     setMessages([]);
     setSteps([]);
-    setManualOffer(false);
+    setTryAgain(false);
+    setWaiting(false);
     setBanner(null);
     await resumeChat();
   }
@@ -464,36 +561,150 @@ export function ScoutChat({
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
   }, [messages, busy]);
 
-  async function sendText(text: string) {
+  async function sendText(text: string, clientMsgId?: string) {
     const cleaned = text.trim();
-    if (!cleaned || busy || booting) return;
+    if (!cleaned || busy || booting || inFlight.current) return;
+    inFlight.current = true;
+    let handedOff = false;
+    try {
+    const turnId = clientMsgId || crypto.randomUUID();
+    const prior = readPending(sessionStorage, turnSessionId());
+    const sameTurn = prior?.clientMsgId === turnId;
+    rememberTurn({
+      clientMsgId: turnId,
+      content: cleaned.slice(0, historyMode.current ? USER_MESSAGE_MAX : 4000),
+      retried: sameTurn ? prior?.retried : false,
+      ...(sameTurn && prior?.jobId ? { jobId: prior.jobId } : {}),
+    });
+    setTryAgain(false);
+    setWaiting(true);
+    let next = messagesRef.current.filter((item) => !(item.role === "assistant" && isFailedReply(item.content)));
+    const alreadyThere = turnAwaitingReply(next) && [...next].reverse().find((item) => item.role === "user")?.content === cleaned;
     if (historyMode.current) {
       const id = historySession.current;
       if (!id) return;
       const content = cleaned.slice(0, USER_MESSAGE_MAX);
-      const appended = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.append, appendMessageArgs({
-        sessionId: id,
-        role: "user",
-        content,
-        clientMsgId: crypto.randomUUID(),
-        actAs: actAsSession,
-      }));
-      const result = historyError(appended.error, appended.data);
-      if (!result.ok) {
-        setBanner(result.message);
-        if (result.closed) setConfirmNew(true);
-        return;
+      if (!alreadyThere) {
+        const appended = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.append, appendMessageArgs({
+          sessionId: id,
+          role: "user",
+          content,
+          clientMsgId: turnId,
+          actAs: actAsSession,
+        }));
+        const result = historyError(appended.error, appended.data);
+        if (!result.ok && result.code !== "23505") {
+          setBanner(result.message);
+          if (result.closed) setConfirmNew(true);
+          setWaiting(false);
+          setTryAgain(true);
+          return;
+        }
+        next = [...next.map((item) => ({ ...item, suggestions: undefined })), { role: "user" as const, content }];
       }
-      const next = [...messages.map((item) => ({ ...item, suggestions: undefined })), { role: "user" as const, content }];
-      setDraft("");
-      remember(next);
-      void ask(next);
-      return;
+    } else if (!alreadyThere) {
+      next = [...next.map((item) => ({ ...item, suggestions: undefined })), { role: "user" as const, content: cleaned.slice(0, 4000) }];
     }
-    const next = [...messages.map((item) => ({ ...item, suggestions: undefined })), { role: "user" as const, content: cleaned.slice(0, 4000) }];
     setDraft("");
     remember(next);
-    void ask(next);
+    handedOff = true;
+    const outcome = await ask(next);
+    if (outcome === "paused") {
+      setWaiting(true);
+      return;
+    }
+    if (outcome === "failed") {
+      setWaiting(false);
+      setTryAgain(true);
+    }
+    } finally {
+      if (!handedOff) inFlight.current = false;
+    }
+  }
+
+  async function jobView(jobId: string): Promise<JobView> {
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+    const response = await fetch(`/api/scout/jobs/${jobId}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (response.status === 404) return "missing";
+    if (!response.ok) return "failed";
+    const job = await response.json() as { status?: string };
+    if (job.status === "running") return "running";
+    if (job.status === "done") return "done";
+    return "failed";
+  }
+
+  async function recover() {
+    if (bootingRef.current || inFlight.current || recoverLock.current) return;
+    if (!turnAwaitingReply(messagesRef.current)) {
+      forgetTurn();
+      setWaiting(false);
+      setTryAgain(false);
+      return;
+    }
+    recoverLock.current = true;
+    setWaiting(true);
+    setTryAgain(false);
+    try {
+      let transcript = messagesRef.current.filter((item) => !(item.role === "assistant" && isFailedReply(item.content)));
+      if (historyMode.current && historySession.current) {
+        const loaded = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.get, getMessagesArgs(historySession.current, actAsSession, 50, null));
+        const pageResult = historyError(loaded.error, loaded.data);
+        if (pageResult.ok) {
+          transcript = panelMessages(parseMessagePage(pageResult.data));
+          messagesRef.current = transcript;
+          setMessages(transcript);
+          if (!turnAwaitingReply(transcript)) {
+            forgetTurn();
+            setWaiting(false);
+            return;
+          }
+        }
+      }
+      const pending = readPending(sessionStorage, turnSessionId());
+      const job = pending?.jobId ? await jobView(pending.jobId) : null;
+      const step = nextRecovery({ awaiting: true, job, retried: pending?.retried === true });
+      if ((step === "poll" || step === "done") && pending?.jobId && job !== "missing" && job !== "failed") {
+        const { data } = await supabase.auth.getSession();
+        const outcome = await pollJob(pending.jobId, transcript, data.session?.access_token || "");
+        if (outcome === "paused") {
+          setWaiting(true);
+          return;
+        }
+        if (outcome === "failed" && !pending?.retried) {
+          // A finished failure still gets one fresh send.
+        } else {
+          if (outcome === "failed") {
+            setWaiting(false);
+            setTryAgain(true);
+          }
+          return;
+        }
+      }
+      if (step === "try-again") {
+        setWaiting(false);
+        setTryAgain(true);
+        return;
+      }
+      const content = pending?.content || [...transcript].reverse().find((item) => item.role === "user")?.content || "";
+      if (!content) {
+        setWaiting(false);
+        setTryAgain(true);
+        return;
+      }
+      const clientMsgId = pending?.clientMsgId || crypto.randomUUID();
+      rememberTurn({ clientMsgId, content, retried: true, ...(pending?.jobId ? { jobId: pending.jobId } : {}) });
+      await sendText(content, clientMsgId);
+    } catch (error) {
+      if (pageLeft(error)) {
+        setWaiting(true);
+        return;
+      }
+      setWaiting(false);
+      setTryAgain(true);
+    } finally {
+      recoverLock.current = false;
+    }
   }
 
   function send(event: React.FormEvent) {
@@ -604,7 +815,7 @@ export function ScoutChat({
             {loadingEarlier ? "Loading earlier…" : "Load earlier"}
           </button>
         ) : null}
-        {messages.map((item, index) => {
+        {messages.filter((item) => !(item.role === "assistant" && isFailedReply(item.content))).map((item, index) => {
           const lastScout = item.role === "assistant" && !messages.slice(index + 1).some((later) => later.role === "assistant");
           return (
             <div key={`${item.role}-${index}`}>
@@ -637,9 +848,21 @@ export function ScoutChat({
         ) : null}
         {homework && !building ? <p className="text-sm text-muted">{HOMEWORK_LINE}</p> : null}
         {building ? <ScoutBuild /> : null}
-        {busy && !building && !homework && !booting ? <p className="text-sm text-muted">Scout is thinking…</p> : null}
-        {manualOffer ? (
-          <Button type="button" variant="secondary" onClick={onManual}>Prefer to fill in a form?</Button>
+        {waiting && !tryAgain && !building && !homework ? <ScoutThinking /> : null}
+        {tryAgain ? (
+          <div className="grid justify-items-start gap-2">
+            <p className="text-sm text-muted">{SCOUT_TRY_AGAIN}</p>
+            <Button
+              type="button"
+              onClick={() => {
+                const pending = readPending(sessionStorage, turnSessionId());
+                const content = pending?.content || [...messages].reverse().find((item) => item.role === "user")?.content || "";
+                if (content) void sendText(content, pending?.clientMsgId);
+              }}
+            >
+              Try again
+            </Button>
+          </div>
         ) : null}
       </div>
       <form onSubmit={send} className="grid shrink-0 gap-2 border-t border-line p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
@@ -650,7 +873,7 @@ export function ScoutChat({
             className="textarea min-h-16 md:min-h-20"
             value={draft}
             maxLength={historyFlag ? USER_MESSAGE_MAX : 4000}
-            disabled={busy || booting}
+            disabled={busy || booting || waiting}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
@@ -676,7 +899,7 @@ export function ScoutChat({
                 <MicButtonIcon listening={listening} />
               </Button>
             ) : null}
-            <Button type="submit" className="min-w-16 shrink-0" disabled={booting || busy || !draft.trim()}>Send</Button>
+            <Button type="submit" className="min-w-16 shrink-0" disabled={booting || busy || waiting || !draft.trim()}>Send</Button>
           </div>
         </div>
       </form>
