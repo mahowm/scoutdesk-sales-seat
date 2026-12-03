@@ -27,6 +27,7 @@ import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestinatio
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
+import { SeatIdentity } from "@/components/seat-identity";
 import { Button, cx, LoadingScreen, QuietScreen } from "@/components/ui";
 import { BRAND_NAME } from "@/lib/brand";
 
@@ -398,17 +399,12 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     <DeskContext.Provider value={value}>
       <div className="md:grid md:grid-cols-[15rem_1fr] md:min-h-screen">
         <aside className="bg-rail text-paper md:min-h-screen">
-          <div className="flex items-end justify-between gap-3 px-4 py-4 md:block">
+          <div className="flex items-center justify-between gap-3 px-4 py-3 md:block md:py-4">
             <div>
               <BrandLogo tone="dark" href="/today" />
-              {identity.person ? <p className="mt-3 text-sm text-paper">{identity.person}</p> : null}
-              {identity.role ? <p className="text-xs text-paper/70">{identity.role}</p> : null}
-              {identity.company ? (
-                <p className="mt-3 text-xs text-paper/80">
-                  <span className="block text-[0.65rem] uppercase tracking-wide text-paper/50">Company</span>
-                  {identity.company}
-                </p>
-              ) : null}
+              <div className="mt-3 hidden md:block">
+                <SeatIdentity person={identity.person} role={identity.role} company={identity.company} />
+              </div>
             </div>
             <div className="flex gap-2">
               <button
@@ -424,6 +420,11 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
               </button>
             </div>
           </div>
+          {menuOpen ? (
+            <div className="px-4 pb-2 md:hidden">
+              <SeatIdentity person={identity.person} role={identity.role} company={identity.company} />
+            </div>
+          ) : null}
           <nav className={cx("gap-1 px-2 pb-3 md:block md:px-2", menuOpen ? "grid" : "hidden")}>
             {nav.map((item) => {
               const active = pathname === item.href || pathname.startsWith(`${item.href}/`);

@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { ProfileForm, profileToInput } from "@/components/profile-form";
 import { useDesk } from "@/components/desk-provider";
 import { formatWhen } from "@/lib/format";
-import { clientRoleLabel } from "@/lib/sales/routing";
+import { sidebarIdentity } from "@/lib/sales/routing";
+import { SeatIdentity } from "@/components/seat-identity";
 
 export default function ProfilePage() {
   const { profile, sales, readOnly, reloadProfile } = useDesk();
@@ -27,6 +28,11 @@ export default function ProfilePage() {
   }, []);
 
   if (!profile) return null;
+  const person = sidebarIdentity({
+    displayName: profile.profile?.display_name,
+    role: null,
+    companyName: null,
+  }).person;
   const websites = websiteOn
     ? (profile.memberships ?? []).filter((item) => item.can_edit_website).map((item) => ({
       clientId: item.client_id,
@@ -47,15 +53,26 @@ export default function ProfilePage() {
         </p>
       </header>
       {(profile.memberships ?? []).length > 0 ? (
-        <ul className="text-sm text-muted">
-          {profile.memberships.map((membership) => (
-            <li key={membership.client_id}>
-              {membership.client_name} · {clientRoleLabel(membership.role)}
-              {membership.branch_name ? ` · ${membership.branch_name}` : ""}
-            </li>
-          ))}
-        </ul>
-      ) : null}
+        <div>
+          <SeatIdentity person={person} tone="light" />
+          <ul className="mt-3 grid gap-3">
+            {profile.memberships.map((membership) => {
+              const identity = sidebarIdentity({
+                displayName: profile.profile?.display_name,
+                role: membership.role,
+                companyName: membership.client_name,
+              });
+              return (
+                <li key={membership.client_id}>
+                  <SeatIdentity role={identity.role} company={identity.company} extra={membership.branch_name} tone="light" />
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : (
+        <SeatIdentity person={person} tone="light" />
+      )}
       {readOnly ? <p className="text-sm text-warn">This act-as session is read only, so the profile cannot be saved.</p> : null}
       {saved ? <p className="text-sm text-pine">Profile saved.</p> : null}
       <ProfileForm
