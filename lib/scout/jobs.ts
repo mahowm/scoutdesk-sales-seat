@@ -3,7 +3,8 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { saveMemoryFrom, websiteMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
 import { stripForClient } from "@/lib/scout/redact";
 import { splitSuggestions } from "@/lib/scout/suggestions";
-import { assistantClientMsgId, recordAssistantTurn, scoutHistoryEnabled } from "@/lib/scout/history";
+import { assistantClientMsgId, getMessagesArgs, parseMessagePage, recordAssistantTurn, SCOUT_HISTORY_RPC, scoutHistoryEnabled } from "@/lib/scout/history";
+import { isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover";
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
 import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
 import { publicEnv } from "@/lib/supabase/env";
@@ -156,15 +157,23 @@ export async function executeScoutJob(input: {
   const sequences = result.body.sequences ?? [];
   const saved = sequences.length > 0;
   const split = splitSuggestions(stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || "")));
-  if (scoutHistoryEnabled(env) && opened.sessionId) {
-    await recordAssistantTurn({
-      supabase,
-      sessionId: opened.sessionId,
-      actAs: opened.actAs,
-      clientMsgId: assistantClientMsgId(input.jobId),
-      content: split.reply,
-      suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
-    });
+  if (scoutHistoryEnabled(env) && opened.sessionId && !isFailedReply(split.reply)) {
+    const loaded = await supabase.schema("sales").rpc(
+      SCOUT_HISTORY_RPC.get,
+      getMessagesArgs(opened.sessionId, opened.actAs, 40, null),
+    );
+    const stored = loaded.error ? null : parseMessagePage(loaded.data).messages;
+    const mayStore = stored ? shouldPersistAssistantReply(stored, split.reply) : true;
+    if (mayStore) {
+      await recordAssistantTurn({
+        supabase,
+        sessionId: opened.sessionId,
+        actAs: opened.actAs,
+        clientMsgId: assistantClientMsgId(input.jobId),
+        content: split.reply,
+        suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
+      });
+    }
   }
   await writer.terminal({
     status: saved || result.status === 200 ? "done" : "error",

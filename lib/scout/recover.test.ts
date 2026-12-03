@@ -7,7 +7,9 @@ import {
   nextRecovery,
   readPending,
   SCOUT_TRY_AGAIN,
+  shouldPersistAssistantReply,
   turnAwaitingReply,
+  visibleTranscript,
   writePending,
 } from "./recover";
 
@@ -26,6 +28,24 @@ test("a user turn with no reply is still waiting, and a failure line does not co
     { role: "assistant", content: "I'll leave London out." },
   ]), false);
   assert.equal(SCOUT_TRY_AGAIN.includes("resume"), false);
+});
+
+test("history that already has a reply wins, and the failure line is not stored again", () => {
+  const answered = [
+    { role: "user", content: "Hi" },
+    { role: "assistant", content: "Hello!" },
+  ];
+  const raced = [
+    ...answered,
+    { role: "assistant", content: "Scout could not reply just now. You can fill in the form instead." },
+  ];
+  assert.equal(turnAwaitingReply(answered), false);
+  assert.equal(turnAwaitingReply(raced), false);
+  assert.deepEqual(visibleTranscript(raced).map((item) => item.content), ["Hi", "Hello!"]);
+  assert.equal(shouldPersistAssistantReply(answered, "Scout could not reply just now. You can fill in the form instead."), false);
+  assert.equal(shouldPersistAssistantReply(answered, "Hello again"), false);
+  assert.equal(shouldPersistAssistantReply([{ role: "user", content: "Hi" }], "Hello!"), true);
+  assert.equal(shouldPersistAssistantReply([{ role: "user", content: "Hi" }], "Scout could not reply just now. You can fill in the form instead."), false);
 });
 
 test("hiding the page keeps the turn pending, and a visible failure does not", () => {

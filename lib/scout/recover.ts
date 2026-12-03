@@ -25,10 +25,24 @@ export function isFailedReply(content: string): boolean {
   return FAILURE_COPY.test(content);
 }
 
+/** Drop a stored failure line. It is UI state, not Scout's answer. */
+export function visibleTranscript<T extends TurnMessage>(messages: T[]): T[] {
+  return messages.filter((item) => item.content.trim() && !(item.role === "assistant" && isFailedReply(item.content)));
+}
+
 /** The latest real turn is the user's, so a reply is still owed. */
 export function turnAwaitingReply(messages: TurnMessage[]): boolean {
-  const real = messages.filter((item) => item.content.trim() && !(item.role === "assistant" && isFailedReply(item.content)));
+  const real = visibleTranscript(messages);
   return real[real.length - 1]?.role === "user";
+}
+
+/**
+ * A background turn may finish after another job already stored the reply.
+ * Never store the failure sentence, and never store a second answer.
+ */
+export function shouldPersistAssistantReply(messages: TurnMessage[], content: string): boolean {
+  if (!content.trim() || isFailedReply(content)) return false;
+  return turnAwaitingReply(messages);
 }
 
 /** A fetch that died because the page was hidden is still in progress. */

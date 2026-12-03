@@ -171,6 +171,7 @@ export function ScoutChat({
   const leftPage = useRef(false);
   const inFlight = useRef(false);
   const recoverLock = useRef(false);
+  const flightGen = useRef(0);
   const messagesRef = useRef(messages);
   const bootingRef = useRef(true);
   messagesRef.current = messages;
@@ -254,18 +255,44 @@ export function ScoutChat({
     return hiddenFetchIsPending({ hidden: document.hidden, leftPage: leftPage.current, errorName: name });
   }
 
-  async function pollJob(jobId: string, history: ChatMessage[], token: string): Promise<"reply" | "paused" | "failed"> {
+  async function reconcileHistory(): Promise<boolean> {
+    if (!historyMode.current || !historySession.current) return false;
+    const loaded = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.get, getMessagesArgs(historySession.current, actAsSession, 50, null));
+    const pageResult = historyError(loaded.error, loaded.data);
+    if (!pageResult.ok) return false;
+    const transcript = panelMessages(parseMessagePage(pageResult.data));
+    if (turnAwaitingReply(transcript)) return false;
+    flightGen.current += 1;
+    inFlight.current = false;
+    messagesRef.current = transcript;
+    setMessages(transcript);
+    setHasMore(parseMessagePage(pageResult.data).hasMore);
+    setWaiting(false);
+    setTryAgain(false);
+    setBusy(false);
+    setHomework(false);
+    setBuilding(false);
+    forgetTurn();
+    return true;
+  }
+
+  async function pollJob(jobId: string, history: ChatMessage[], token: string, ticket: number): Promise<"reply" | "paused" | "failed" | "superseded"> {
+    const stale = () => flightGen.current !== ticket;
     const sessionHeader: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     for (let attempt = 0; attempt < 120; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (stale()) return "superseded";
+      if (await reconcileHistory()) return "superseded";
       if (pageLeft()) return "paused";
       let jobResponse: Response;
       try {
         jobResponse = await fetch(`/api/scout/jobs/${jobId}`, { headers: sessionHeader });
       } catch (error) {
+        if (stale()) return "superseded";
         if (pageLeft(error)) return "paused";
         return "failed";
       }
+      if (stale()) return "superseded";
       if (jobResponse.status === 401 || jobResponse.status === 404) return "failed";
       const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[] };
       const reply = scoutJobReply(job.reply);
@@ -290,18 +317,21 @@ export function ScoutChat({
         setMessages([...history, { role: "assistant", content: split.reply }]);
       }
       if (job.status === "done" || job.status === "error") {
+        if (stale() || await reconcileHistory()) return "superseded";
         setBuilding(false);
         setHomework(false);
-        if (job.error && !reply) return "failed";
+        if (!reply || isFailedReply(reply)) return "failed";
         applyReply(history, { reply, suggestions: job.suggestions, handoff: job.handoff, sequences: job.sequences });
         forgetTurn();
         return "reply";
       }
     }
+    if (await reconcileHistory()) return "superseded";
     return "failed";
   }
 
-  async function ask(history: ChatMessage[]): Promise<"reply" | "paused" | "failed"> {
+  async function ask(history: ChatMessage[]): Promise<"reply" | "paused" | "failed" | "superseded"> {
+    const ticket = flightGen.current;
     setBusy(true);
     setBuilding(false);
     setHomework(false);
@@ -345,9 +375,10 @@ export function ScoutChat({
       }
       const started = await response.json() as { jobId?: string };
       if (!started.jobId) return "failed";
+      if (flightGen.current !== ticket) return "superseded";
       const existing = readPending(sessionStorage, turnSessionId());
       if (existing) rememberTurn({ ...existing, jobId: started.jobId });
-      const polled = await pollJob(started.jobId, history, token || "");
+      const polled = await pollJob(started.jobId, history, token || "", ticket);
       if (polled === "paused") paused = true;
       return polled;
     } catch (error) {
@@ -357,7 +388,7 @@ export function ScoutChat({
       }
       return "failed";
     } finally {
-      inFlight.current = false;
+      if (flightGen.current === ticket) inFlight.current = false;
       setBusy(false);
       if (!paused) setHomework(false);
     }
@@ -440,10 +471,12 @@ export function ScoutChat({
     document.addEventListener("visibilitychange", onReturn);
     window.addEventListener("pageshow", onReturn);
     window.addEventListener("focus", onReturn);
+    window.addEventListener("online", onReturn);
     return () => {
       document.removeEventListener("visibilitychange", onReturn);
       window.removeEventListener("pageshow", onReturn);
       window.removeEventListener("focus", onReturn);
+      window.removeEventListener("online", onReturn);
     };
     // recover reads the latest transcript through refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -454,6 +487,14 @@ export function ScoutChat({
     void recover();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [booting]);
+
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setInterval(() => { void reconcileHistory(); }, 4000);
+    return () => window.clearInterval(timer);
+    // The latest history check is the function declared for this render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting]);
 
   async function loadEarlier() {
     const id = historySession.current;
@@ -609,6 +650,7 @@ export function ScoutChat({
     remember(next);
     handedOff = true;
     const outcome = await ask(next);
+    if (outcome === "superseded") return;
     if (outcome === "paused") {
       setWaiting(true);
       return;
@@ -635,57 +677,47 @@ export function ScoutChat({
   }
 
   async function recover() {
-    if (bootingRef.current || inFlight.current || recoverLock.current) return;
-    if (!turnAwaitingReply(messagesRef.current)) {
-      forgetTurn();
-      setWaiting(false);
-      setTryAgain(false);
-      return;
-    }
+    if (bootingRef.current || recoverLock.current) return;
+    if (document.visibilityState === "hidden") return;
     recoverLock.current = true;
-    setWaiting(true);
-    setTryAgain(false);
+    leftPage.current = false;
     try {
-      let transcript = messagesRef.current.filter((item) => !(item.role === "assistant" && isFailedReply(item.content)));
-      if (historyMode.current && historySession.current) {
-        const loaded = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.get, getMessagesArgs(historySession.current, actAsSession, 50, null));
-        const pageResult = historyError(loaded.error, loaded.data);
-        if (pageResult.ok) {
-          transcript = panelMessages(parseMessagePage(pageResult.data));
-          messagesRef.current = transcript;
-          setMessages(transcript);
-          if (!turnAwaitingReply(transcript)) {
-            forgetTurn();
-            setWaiting(false);
-            return;
-          }
-        }
+      if (await reconcileHistory()) return;
+      if (inFlight.current) return;
+      if (!turnAwaitingReply(messagesRef.current)) {
+        forgetTurn();
+        setWaiting(false);
+        setTryAgain(false);
+        return;
       }
+      setWaiting(true);
+      setTryAgain(false);
+      const transcript = messagesRef.current.filter((item) => !(item.role === "assistant" && isFailedReply(item.content)));
       const pending = readPending(sessionStorage, turnSessionId());
       const job = pending?.jobId ? await jobView(pending.jobId) : null;
+      if (await reconcileHistory()) return;
       const step = nextRecovery({ awaiting: true, job, retried: pending?.retried === true });
       if ((step === "poll" || step === "done") && pending?.jobId && job !== "missing" && job !== "failed") {
         const { data } = await supabase.auth.getSession();
-        const outcome = await pollJob(pending.jobId, transcript, data.session?.access_token || "");
+        const outcome = await pollJob(pending.jobId, transcript, data.session?.access_token || "", flightGen.current);
+        if (outcome === "superseded") return;
         if (outcome === "paused") {
           setWaiting(true);
           return;
         }
-        if (outcome === "failed" && !pending?.retried) {
-          // A finished failure still gets one fresh send.
-        } else {
-          if (outcome === "failed") {
-            setWaiting(false);
-            setTryAgain(true);
-          }
+        if (outcome === "failed" && pending.retried) {
+          setWaiting(false);
+          setTryAgain(true);
           return;
         }
+        if (outcome === "reply") return;
       }
       if (step === "try-again") {
         setWaiting(false);
         setTryAgain(true);
         return;
       }
+      if (await reconcileHistory()) return;
       const content = pending?.content || [...transcript].reverse().find((item) => item.role === "user")?.content || "";
       if (!content) {
         setWaiting(false);
