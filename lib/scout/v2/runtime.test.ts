@@ -13,7 +13,7 @@ import { reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
 import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge, staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { capRefusalNote, industryShortlist, resolveSignalIds, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
-import { alignHandoff, applySignalResolution, clientVisibleStep, handoffSaveIssue, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
+import { alignHandoff, applySignalResolution, clientVisibleStep, dedupeStepSources, handoffSaveIssue, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
 import { laneLabel, stepTypeLabel } from "@/lib/sequences/model";
 
@@ -239,6 +239,26 @@ test("a typical v2 handoff coerces source notes and copies source refs before sa
   assert.deepEqual(step.internal.directory_codes, ["src_cqc"]);
   assert.equal(handoffSaveIssue(saved), null);
   assert.equal(handoffSaveIssue({ internal_settings: { source_notes: "still a string" } }), "internal_settings.source_notes must be a JSON object or array.");
+});
+
+test("a step lists each directory source once, in the original order", () => {
+  const sequence = dedupeStepSources({
+    steps: [{
+      type: "signal",
+      client_label: "New care location",
+      internal: { directory_codes: ["src_cqc", "src_ch", "src_cqc", "  src_ch  "], source_refs: ["src_cqc", "src_cqc"] },
+    }],
+  });
+  const internal = (sequence.steps as Array<{ internal: { directory_codes: string[]; source_refs: string[] } }>)[0].internal;
+  assert.deepEqual(internal.directory_codes, ["src_cqc", "src_ch"]);
+  assert.deepEqual(internal.source_refs, ["src_cqc"]);
+  const resolved = applySignalResolution({
+    steps: [{ type: "signal", client_label: "Hiring", internal: { signal_ids: ["sig_a", "sig_b"] } }],
+  }, {
+    available: true,
+    byId: { sig_a: { source_refs: ["src_jobs", "src_ch"] }, sig_b: { source_refs: ["src_ch", "src_jobs"] } },
+  });
+  assert.deepEqual((resolved.steps as Array<{ internal: { directory_codes: string[] } }>)[0].internal.directory_codes, ["src_jobs", "src_ch"]);
 });
 
 test("request-changes and reject need one of the eight review reasons", () => {

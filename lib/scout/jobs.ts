@@ -235,6 +235,18 @@ export function backgroundFunctionUrl(
   return origin ? `${origin}${BACKGROUND_PATH}` : null;
 }
 
+/** A bodyless or broken POST is not a job. Log once and let the caller stop. */
+export async function readBackgroundPayload(req: { json: () => Promise<unknown> }): Promise<{ jobId?: string; accessToken?: string; body?: unknown } | null> {
+  try {
+    const body = await req.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+    return body as { jobId?: string; accessToken?: string; body?: unknown };
+  } catch {
+    console.info("scout-turn-background: empty body");
+    return null;
+  }
+}
+
 export function newScoutJob(userId: string, now = Date.now()): ScoutJob {
   return { userId, status: "running", phase: "thinking", reply: "", updatedAt: now };
 }

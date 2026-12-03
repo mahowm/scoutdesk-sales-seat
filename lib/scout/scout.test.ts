@@ -6,7 +6,7 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
-import { backgroundFunctionUrl, backgroundHostAllowed, createJobWriter, executeScoutJob, newScoutJob, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
+import { backgroundFunctionUrl, backgroundHostAllowed, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
@@ -374,6 +374,21 @@ test("a branch turn accepts only this site's hosts, and production still uses UR
   assert.equal(backgroundFunctionUrl(branch, { origin: "https://app.scoutdesk.co.uk", host: "evil.netlify.app" }), null);
   assert.equal(backgroundFunctionUrl({ CONTEXT: "production", URL: "https://app.scoutdesk.co.uk" }, { origin: "https://evil.netlify.app", host: "evil.netlify.app" }), `https://app.scoutdesk.co.uk${path}`);
   assert.equal(backgroundFunctionUrl(branch), null);
+});
+
+test("a bodyless background post does not throw", async () => {
+  const lines: string[] = [];
+  const original = console.info;
+  console.info = (line?: unknown) => { lines.push(String(line)); };
+  try {
+    const empty = await readBackgroundPayload({ json: async () => { throw new SyntaxError("Unexpected end of JSON input"); } });
+    assert.equal(empty, null);
+    assert.deepEqual(lines, ["scout-turn-background: empty body"]);
+    const parsed = await readBackgroundPayload({ json: async () => ({ jobId: "job-1", accessToken: "token" }) });
+    assert.equal(parsed?.jobId, "job-1");
+  } finally {
+    console.info = original;
+  }
 });
 
 test("thinking blocks keep their signature and drop extra fields", () => {

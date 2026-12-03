@@ -67,7 +67,40 @@ export function alignHandoff(sequence: HandoffSequence): { sequence: HandoffSequ
   if (start !== "audience_led" && watchlists.length > 0) {
     return { sequence, error: "A watchlist step is only for an audience-led sequence." };
   }
-  return { sequence: { ...sequence, settings, internal_settings: coerceInternalSettings(sequence.internal_settings), steps }, error: null };
+  return {
+    sequence: dedupeStepSources({ ...sequence, settings, internal_settings: coerceInternalSettings(sequence.internal_settings), steps }),
+    error: null,
+  };
+}
+
+/** First occurrence wins. The database rejects a source listed twice on one step. */
+export function uniqueSourceList(values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of values) {
+    if (typeof item !== "string") continue;
+    const code = item.trim();
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    out.push(code);
+  }
+  return out;
+}
+
+export function dedupeStepSources(sequence: HandoffSequence): HandoffSequence {
+  if (!Array.isArray(sequence.steps)) return sequence;
+  const steps = sequence.steps.map((step) => {
+    const row = asRecord(step);
+    if (!row) return step;
+    const internal = asRecord(row.internal);
+    if (!internal) return step;
+    const next = { ...internal };
+    if ("directory_codes" in next) next.directory_codes = uniqueSourceList(next.directory_codes);
+    if ("source_refs" in next) next.source_refs = uniqueSourceList(next.source_refs);
+    return { ...row, internal: next };
+  });
+  return { ...sequence, steps };
 }
 
 /** The database rejects a bare string. A note becomes { note }. An array or object is left as it is. */
@@ -94,17 +127,17 @@ export function handoffSaveIssue(sequence: HandoffSequence): string | null {
 
 /** Copy directory codes onto the save payload only. The model result never includes them. */
 export function applySignalResolution(sequence: HandoffSequence, resolved: ResolvedSignals): HandoffSequence {
-  if (!resolved.available || !Array.isArray(sequence.steps)) return sequence;
+  if (!resolved.available || !Array.isArray(sequence.steps)) return dedupeStepSources(sequence);
   const steps = sequence.steps.map((step) => {
     const row = asRecord(step);
     if (!row) return step;
     const internal = asRecord(row.internal);
     const ids = Array.isArray(internal?.signal_ids) ? internal.signal_ids.filter((id): id is string => typeof id === "string") : [];
     if (!internal || ids.length === 0) return step;
-    const directoryCodes = ids.flatMap((id) => resolved.byId[id]?.source_refs ?? []);
+    const directoryCodes = uniqueSourceList(ids.flatMap((id) => resolved.byId[id]?.source_refs ?? []));
     return { ...row, internal: { ...internal, directory_codes: directoryCodes } };
   });
-  return { ...sequence, steps };
+  return dedupeStepSources({ ...sequence, steps });
 }
 
 export function signalIdsIn(sequence: HandoffSequence): string[] {

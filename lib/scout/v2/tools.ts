@@ -34,7 +34,7 @@ const internalSettingsSchema = {
 
 const submit = {
   ...SUBMIT_SEQUENCES_TOOL,
-  description: `Save the one sequence the client has just confirmed. Step type is one of: ${V2_STEP_TYPES.join(", ")}. watchlist is the audience-led start and belongs in buying_moments, with internal.audience. settings.start_mode is event_led or audience_led. settings.watchlist_action is wait_for_signal or enrich_now, and only for audience_led. internal_settings.source_notes is an object { note } or an array of strings, never a bare string. Call this once. Do not say anything is saved until this tool returns ok.`,
+  description: `Save the one sequence the client has just confirmed. Step type is one of: ${V2_STEP_TYPES.join(", ")}. watchlist is the audience-led start and belongs in buying_moments, with internal.audience. settings.start_mode is event_led or audience_led. settings.watchlist_action is wait_for_signal or enrich_now, and only for audience_led. internal_settings.source_notes is an object { note } or an array of strings, never a bare string. List each source ref or directory code once per step. Call this once. Do not say anything is saved until this tool returns ok.`,
   input_schema: {
     ...SUBMIT_SEQUENCES_TOOL.input_schema,
     properties: {
@@ -47,6 +47,11 @@ const submit = {
           properties: {
             ...SUBMIT_SEQUENCES_TOOL.input_schema.properties.sequences.items.properties,
             internal_settings: internalSettingsSchema,
+            steps: {
+              type: "array",
+              description: "Each source ref or directory code is listed once per step.",
+              items: { type: "object" },
+            },
           },
         },
       },
