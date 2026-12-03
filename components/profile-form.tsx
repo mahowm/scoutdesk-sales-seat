@@ -2,10 +2,10 @@
 
 import { useState } from "react";
 import { linkedInInputIssue, phoneIssue, profileRequiredIssues } from "@/lib/compliance";
-import { websiteInputIssue } from "@/lib/sales/profile-website";
+import { WEBSITE_READ_ONLY, websiteInputIssue, websitesToSave } from "@/lib/sales/profile-website";
 import type { ProfileInput, UserProfile } from "@/lib/sales/types";
 
-export type CompanyWebsite = { clientId: string; clientName: string; website: string };
+export type CompanyWebsite = { clientId: string; clientName: string; website: string; canEdit: boolean };
 import { Button, Field, Notice } from "@/components/ui";
 import { stillNeededLabels } from "@/lib/sales/getting-started";
 import { emailSignatureExample, profileExtraLabel } from "@/lib/sales/sign-off";
@@ -110,7 +110,8 @@ export function ProfileForm({
     if (languageList.length > 10 || languageList.some((item) => item.length > 40)) {
       nextErrors.languages = "Up to 10 languages, 40 characters each.";
     }
-    for (const site of sites) {
+    const writable = websitesToSave(sites);
+    for (const site of writable) {
       const issue = websiteInputIssue(site.website);
       if (issue) nextErrors[`website:${site.clientId}`] = issue;
     }
@@ -118,7 +119,7 @@ export function ProfileForm({
     if (Object.keys(nextErrors).length) return;
     await onSubmit(
       { ...form, languages: languageList },
-      sites.length ? sites.map((site) => ({ clientId: site.clientId, website: site.website })) : undefined,
+      writable.length ? writable : undefined,
     );
   }
 
@@ -162,12 +163,22 @@ export function ProfileForm({
         </Field>
       ))}
       {sites.map((site) => (
-        <Field key={site.clientId} label={sites.length > 1 ? `Company website · ${site.clientName}` : "Company website"} hint="Optional. https:// is added if you leave it off. Clear the field to remove it." error={errors[`website:${site.clientId}`]}>
+        <Field
+          key={site.clientId}
+          label={sites.length > 1 ? `Company website · ${site.clientName}` : "Company website"}
+          hint={site.canEdit ? "Optional. https:// is added if you leave it off. Clear the field to remove it." : WEBSITE_READ_ONLY}
+          error={errors[`website:${site.clientId}`]}
+        >
           <input
             className="input"
             inputMode="url"
             value={site.website}
-            onChange={(event) => setSites((current) => current.map((item) => item.clientId === site.clientId ? { ...item, website: event.target.value } : item))}
+            disabled={!site.canEdit}
+            readOnly={!site.canEdit}
+            onChange={(event) => {
+              if (!site.canEdit) return;
+              setSites((current) => current.map((item) => item.clientId === site.clientId ? { ...item, website: event.target.value } : item));
+            }}
           />
         </Field>
       ))}

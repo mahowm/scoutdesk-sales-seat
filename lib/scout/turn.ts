@@ -286,7 +286,8 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     }
   }
   const preRead = chooseWebsiteBrief({ stored, site, given: Boolean(given), fetched });
-  if (given && profileWebsiteEnabled(ready.env)) {
+  const mayStoreWebsite = ready.memberships.some((item) => item.client_id === clientId && item.can_edit_website === true);
+  if (given && mayStoreWebsite && profileWebsiteEnabled(ready.env)) {
     try {
       await supabase.schema("sales").rpc("upsert_my_profile", {
         p_website: normaliseWebsite(given),
