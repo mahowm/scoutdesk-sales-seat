@@ -8,7 +8,7 @@ import type { ProfileInput, UserProfile } from "@/lib/sales/types";
 export type CompanyWebsite = { clientId: string; clientName: string; website: string };
 import { Button, Field, Notice } from "@/components/ui";
 import { stillNeededLabels } from "@/lib/sales/getting-started";
-import { emailSignOffExample } from "@/lib/sales/sign-off";
+import { emailSignatureExample, profileExtraLabel } from "@/lib/sales/sign-off";
 
 const REQUIRED: { key: keyof ProfileInput; label: string; hint?: string }[] = [
   { key: "display_name", label: "Your name" },
@@ -26,7 +26,7 @@ const OPTIONAL: { key: keyof ProfileInput; label: string; hint?: string; area?: 
   { key: "about", label: "About", area: true },
   { key: "products_focus", label: "Products focus", area: true },
   { key: "tone_preferences", label: "Tone", area: true, hint: "How you want drafts to sound." },
-  { key: "sign_off", label: "Email sign-off", area: true, hint: "This is how drafts end. Plain text. Links belong in the LinkedIn field." },
+  { key: "sign_off", label: "Email signature", area: true, hint: "This is the signature drafts end with. Plain text. Links belong in the LinkedIn field." },
 ];
 
 export function emptyProfile(): ProfileInput {
@@ -101,7 +101,7 @@ export function ProfileForm({
     const phone = phoneIssue(form.phone);
     if (phone) nextErrors.phone = phone;
     if (form.sign_off && /https?:\/\/|www\./i.test(form.sign_off)) {
-      nextErrors.sign_off = "Keep links out of the sign-off. Put LinkedIn in its own field.";
+      nextErrors.sign_off = "Keep links out of the signature. Put LinkedIn in its own field.";
     }
     const languageList = languages
       .split(",")
@@ -129,7 +129,7 @@ export function ProfileForm({
         <Notice tone="warn">Still needed: {stillNeededLabels(missing).join(", ")}.</Notice>
       ) : null}
       {recommended && recommended.length > 0 ? (
-        <Notice>Worth adding when you can: {recommended.map((item) => item.replaceAll("_", " ")).join(", ")}.</Notice>
+        <Notice>Worth adding when you can: {recommended.map((item) => profileExtraLabel(item)).join(", ")}.</Notice>
       ) : null}
       {serverError ? <Notice tone="danger">{serverError}</Notice> : null}
       {Object.keys(errors).length > 0 ? <Notice tone="warn">Please fill in the required fields below.</Notice> : null}
@@ -149,7 +149,7 @@ export function ProfileForm({
             <textarea
               className="textarea"
               value={form[field.key] as string}
-              placeholder={field.key === "sign_off" ? emailSignOffExample({ name: form.display_name, title: form.job_title, company: companyName }) : undefined}
+              placeholder={field.key === "sign_off" ? emailSignatureExample({ name: form.display_name, title: form.job_title, company: companyName }) : undefined}
               onChange={(event) => set(field.key, event.target.value)}
             />
           ) : (
