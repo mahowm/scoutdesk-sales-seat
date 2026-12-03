@@ -167,7 +167,7 @@ test("with history on the model reads the stored chat, not the request, and the 
   assert.equal(appended[0].args.p_role, "assistant");
   assert.equal(appended[0].args.p_client_msg_id, JOB);
   assert.equal(appended[0].args.p_content, "Who signs it off?");
-  assert.equal(appended[0].args.p_suggestions, null);
+  assert.deepEqual(appended[0].args.p_suggestions, ["Not sure", "Skip", "Something else…", "I'll add more"]);
 
   const again = await recordAssistantTurn({
     supabase: supabase as never,

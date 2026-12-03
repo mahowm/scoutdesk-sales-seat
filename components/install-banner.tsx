@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { Button } from "@/components/ui";
-import { INSTALL_DISMISS_KEY, installSurface, isIosSafari, type InstallSurface } from "@/lib/pwa/banner";
+import { dismissedInstall, INSTALL_DISMISS_KEY, installDismissCookie, installSurface, isIosSafari, type InstallSurface } from "@/lib/pwa/banner";
 import { createClient } from "@/lib/supabase/client";
 import { BRAND_NAME } from "@/lib/brand";
 
@@ -23,6 +23,7 @@ export function InstallBanner() {
   const [iosSafari, setIosSafari] = useState(false);
   const [promptEvent, setPromptEvent] = useState<InstallPromptEvent | null>(null);
   const [ready, setReady] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
 
   useEffect(() => {
     const media = window.matchMedia("(display-mode: standalone)");
@@ -36,11 +37,18 @@ export function InstallBanner() {
       maxTouchPoints: window.navigator.maxTouchPoints,
     }));
     try {
-      setDismissed(window.localStorage.getItem(INSTALL_DISMISS_KEY) === "1");
+      setDismissed(dismissedInstall({
+        stored: window.localStorage.getItem(INSTALL_DISMISS_KEY),
+        cookie: document.cookie,
+      }));
     } catch {
-      setDismissed(false);
+      setDismissed(dismissedInstall({ stored: null, cookie: document.cookie }));
     }
     setReady(true);
+    const syncPanel = () => setPanelOpen(document.documentElement.dataset.scoutPanel === "open");
+    syncPanel();
+    const panelObserver = new MutationObserver(syncPanel);
+    panelObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-scout-panel"] });
     const narrow = window.matchMedia("(max-width: 767px)");
     const applyNarrow = () => setCompactTop(narrow.matches);
     applyNarrow();
@@ -76,6 +84,7 @@ export function InstallBanner() {
       window.removeEventListener("beforeinstallprompt", onPrompt);
       window.removeEventListener("appinstalled", onInstalled);
       unsubscribe();
+      panelObserver.disconnect();
     };
   }, []);
 
@@ -87,6 +96,7 @@ export function InstallBanner() {
     installed,
     hasPrompt: Boolean(promptEvent),
     iosSafari,
+    panelOpen,
   }) : "hidden";
 
   useEffect(() => {
@@ -117,7 +127,7 @@ export function InstallBanner() {
       root.style.removeProperty("padding-top");
       root.style.removeProperty("--install-offset");
     };
-  }, [surface, compactTop]);
+  }, [surface, compactTop, panelOpen]);
 
   if (surface === "hidden") return null;
 
@@ -126,8 +136,9 @@ export function InstallBanner() {
     try {
       window.localStorage.setItem(INSTALL_DISMISS_KEY, "1");
     } catch {
-      // The banner stays hidden for this visit even if storage is blocked.
+      // The cookie still keeps Not now for later visits.
     }
+    document.cookie = installDismissCookie();
   }
 
   async function install() {

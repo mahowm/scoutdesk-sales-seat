@@ -4,7 +4,7 @@ import { createContext, runInContext } from "node:vm";
 import test from "node:test";
 import { BRAND_NAME } from "@/lib/brand";
 import { authRedirect } from "@/lib/auth/guard";
-import { INSTALL_DISMISS_KEY, hidesInstallBanner, installSurface, isIosSafari, isSignInPath } from "@/lib/pwa/banner";
+import { dismissedInstall, INSTALL_DISMISS_KEY, hidesInstallBanner, installDismissCookie, installSurface, isIosSafari, isSignInPath } from "@/lib/pwa/banner";
 
 const policySource = readFileSync(new URL("../../public/pwa-policy.js", import.meta.url), "utf8");
 const workerSource = readFileSync(new URL("../../public/sw.js", import.meta.url), "utf8");
@@ -47,6 +47,12 @@ test("the install banner waits for a signed-in browser that can install", () => 
   assert.equal(installSurface({ ...base, hasPrompt: true, pathname: "/mfa?next=/admin" }), "hidden");
   assert.equal(installSurface({ ...base, iosSafari: true, pathname: "/auth/callback" }), "hidden");
   assert.equal(installSurface({ ...base, hasPrompt: true, dismissed: true }), "hidden");
+  assert.equal(installSurface({ ...base, hasPrompt: true, panelOpen: true }), "hidden");
+  assert.equal(installSurface({ ...base, iosSafari: true, panelOpen: true }), "hidden");
+  assert.equal(dismissedInstall({ stored: "1", cookie: "" }), true);
+  assert.equal(dismissedInstall({ stored: null, cookie: `${INSTALL_DISMISS_KEY}=1` }), true);
+  assert.equal(dismissedInstall({ stored: null, cookie: "other=1" }), false);
+  assert.match(installDismissCookie(), new RegExp(`^${INSTALL_DISMISS_KEY}=1; Path=/; Max-Age=\\d+; SameSite=Lax$`));
   assert.equal(installSurface({ ...base, hasPrompt: true, standalone: true }), "hidden");
   assert.equal(installSurface({ ...base, hasPrompt: true, installed: true }), "hidden");
   assert.equal(isSignInPath("/login"), true);

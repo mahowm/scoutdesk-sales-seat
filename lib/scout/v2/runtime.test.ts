@@ -3,7 +3,7 @@ import test from "node:test";
 import { triggerReference } from "@/lib/scout/prompt";
 import { SCOUT_INTRO } from "@/lib/scout/suggestions";
 import { guardClientText } from "@/lib/scout/v2/guard";
-import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_LOCKED_INTRO, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
+import { homeworkVisible, resolvePlaybook, scoutPlaybook, transcriptEdition, V2_LOCKED_INTRO, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { countedSearch, homeworkIsFresh, homeworkMemoryFrom } from "@/lib/scout/v2/homework";
 import { memoryStore } from "@/lib/scout/idempotency";
@@ -188,7 +188,19 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.equal(laneLabel("buying_moments", "audience_led"), "Who we watch, and when");
   assert.equal(laneLabel("buying_moments", "event_led"), "Buying moments");
   assert.equal(laneLabel("buying_moments", null), "Buying moments");
-  assert.equal(V2_SAVED_LINE, "I've sent it to the ScoutDesk team. They check every sequence before anything runs.");
+  assert.equal(V2_SAVED_LINE, "I've sent it to the Scout Desk team. They check every sequence before anything runs.");
+  assert.equal(homeworkVisible({ phase: "homework", status: "running" }), true);
+  assert.equal(homeworkVisible({ phase: "homework", status: "running", reply: "Who do you sell to?" }), false);
+  assert.equal(homeworkVisible({ phase: "homework", status: "done", reply: "Who do you sell to?" }), false);
+  assert.equal(homeworkVisible({ phase: "thinking", status: "running" }), false);
+  const prompt = buildV2SystemPrompt({ context: { client: { name: "North" } }, websiteSummary: "Vans." });
+  assert.match(prompt, /direct answer to the question|answer to that question/);
+  assert.match(prompt, /I'll add more/);
+  assert.match(prompt, /client's own words/);
+  assert.match(prompt, /UK B2B firms/);
+  assert.equal(prompt.includes("Tell me more"), false);
+  assert.equal(prompt.includes("ScoutDesk"), false);
+  assert.equal(prompt.split(V2_LOCKED_INTRO).length - 1, 1);
   const audience = alignHandoff({
     settings: { start_mode: "audience_led", watchlist_action: "wait_for_signal" },
     steps: [{ type: "watchlist", lane: "good_fit", client_label: "Care providers", client_settings: { summary: "Yorkshire care providers" }, internal: { audience: { description: "Ltd care providers" } } }],

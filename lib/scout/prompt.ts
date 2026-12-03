@@ -1,5 +1,6 @@
 import { callRequestGuidance } from "@/lib/scout/call-request";
 import playbook from "@/lib/scout/playbook-v1.2.json";
+import { SCOUT_INTRO } from "@/lib/scout/suggestions";
 
 type Stage = {
   kind?: string;
@@ -63,7 +64,7 @@ export function buildSystemPrompt(input: { preRead: string; memory: string; call
       "they check it, press Submit, and the Scout Desk team approves it before anything runs.",
       "saying \"build it\" saves it and sends it to our team for review.",
     );
-  return [
+  const filledPrompt = [
     filled,
     "QUESTION BANK STAGES",
     stages,
@@ -84,6 +85,14 @@ When a question has a few likely answers, end the message with a suggestions blo
 \`\`\`suggestions
 ["first option","second option","third option"]
 \`\`\`
-Give three to five short options. Do not add Something else or Tell me more; the screen adds those.`,
+Give three to five short options that answer the question you just asked. Do not offer a reason or a different topic. If you have no real answers, omit the suggestions block. The screen adds Not sure and Skip for an open question, and it adds Something else… and I'll add more. Do not add those yourself.`,
   ].join("\n\n");
+  return `${filledPrompt}
+
+OPENING
+The screen already introduced you: "${SCOUT_INTRO}"
+Do not introduce yourself again. Do not give a second time estimate. Do not say setup specialist. Start with what you learned from the website, or the first question.`.replaceAll(
+    "Hi [first name], I'm Scout, your Scout Desk setup specialist. I'll build your lead sequence for you in about 20 minutes, and I've already read your website.",
+    "I've already read your website.",
+  );
 }

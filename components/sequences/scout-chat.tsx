@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ScoutBuild } from "@/components/sequences/scout-build";
 import { ScoutMarkdown } from "@/components/sequences/scout-markdown";
@@ -22,8 +23,8 @@ import {
   v2IntroClientMsgId,
 } from "@/lib/scout/history";
 import { stripForClient } from "@/lib/scout/redact";
-import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions } from "@/lib/scout/suggestions";
-import { HOMEWORK_LINE, transcriptEdition, V2_LOCKED_INTRO } from "@/lib/scout/v2/playbook";
+import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, staticIntro } from "@/lib/scout/suggestions";
+import { HOMEWORK_LINE, homeworkVisible, transcriptEdition, V2_LOCKED_INTRO } from "@/lib/scout/v2/playbook";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[]; id?: string };
 
@@ -135,6 +136,7 @@ export function ScoutChat({
   const [confirmNew, setConfirmNew] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [booting, setBooting] = useState(true);
+  const [mounted, setMounted] = useState(false);
   const started = useRef(false);
   const historyMode = useRef(false);
   const historySession = useRef<string | null>(null);
@@ -204,6 +206,7 @@ export function ScoutChat({
   async function ask(history: ChatMessage[]) {
     setBusy(true);
     setBuilding(false);
+    setHomework(false);
     try {
       const { data } = await supabase.auth.getSession();
       const token = data.session?.access_token;
@@ -244,13 +247,13 @@ export function ScoutChat({
           return;
         }
         const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[] };
+        setHomework(homeworkVisible(job));
         if (job.playbook === "v1" || job.playbook === "v2") {
           setEdition(job.playbook);
           const id = historyMode.current ? historySession.current : scoutSessionId(userId, clientId);
           if (id) sessionStorage.setItem(`sd-scout-playbook:${id}`, job.playbook);
         }
-        if (job.phase === "homework" && job.status === "running") {
-          setHomework(true);
+        if (job.phase === "homework" && job.status === "running" && !(job.reply || "").trim()) {
           setBuilding(false);
           continue;
         }
@@ -283,6 +286,7 @@ export function ScoutChat({
       setManualOffer(true);
     } finally {
       setBusy(false);
+      setHomework(false);
     }
   }
 
@@ -391,6 +395,18 @@ export function ScoutChat({
     setBanner(null);
     await resumeChat();
   }
+
+  useEffect(() => {
+    setMounted(true);
+    const root = document.documentElement;
+    const previousOverflow = document.body.style.overflow;
+    root.dataset.scoutPanel = "open";
+    document.body.style.overflow = "hidden";
+    return () => {
+      delete root.dataset.scoutPanel;
+      document.body.style.overflow = previousOverflow;
+    };
+  }, []);
 
   useEffect(() => {
     const id = historySession.current || (userId && clientId ? scoutSessionId(userId, clientId) : "");
@@ -530,9 +546,16 @@ export function ScoutChat({
     setCallNote(typeof body.message === "string" && body.message.trim() ? body.message : "That request was not sent.");
   }
 
-  return (
-    <aside className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-line bg-paper shadow-xl" aria-label="Scout">
-      <div className="flex flex-wrap items-start justify-between gap-3 p-4">
+  const hasAssistant = messages.some((item) => item.role === "assistant");
+  const hasLockedIntro = messages.some((item) => item.role === "assistant" && item.content.includes(V2_LOCKED_INTRO));
+  const intro = staticIntro({ booting, edition, hasAssistant, hasLockedIntro });
+
+  const panel = (
+    <aside
+      className="fixed inset-0 z-[60] flex h-[100dvh] w-full max-w-none flex-col bg-paper md:inset-y-0 md:left-auto md:right-0 md:h-auto md:max-w-md md:border-l md:border-line md:shadow-xl"
+      aria-label="Scout"
+    >
+      <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-line p-4">
         <div className="min-w-0">
           <h2 className="font-serif text-2xl">Talk to Scout</h2>
           <p className="text-sm text-muted">Scout drafts the sequence with you. A person checks it before it goes live.</p>
@@ -568,11 +591,10 @@ export function ScoutChat({
           </div>
         </div>
       ) : null}
-      <div ref={scroller} className="flex flex-1 flex-col gap-3 overflow-y-auto px-4" aria-live="polite">
-        {edition === "v1" ? <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p> : null}
-        {edition === "v2" && !messages.some((item) => item.role === "assistant" && item.content.includes(V2_LOCKED_INTRO)) ? (
-          <p className="rounded-xl bg-card p-3 text-sm">{V2_LOCKED_INTRO}</p>
-        ) : null}
+      <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3" aria-live="polite">
+        {intro === "loading" ? <p className="text-sm text-muted">Loading your chat…</p> : null}
+        {intro === "v1" ? <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p> : null}
+        {intro === "v2" ? <p className="rounded-xl bg-card p-3 text-sm">{V2_LOCKED_INTRO}</p> : null}
         {banner ? <p className="text-sm text-muted">{banner}</p> : null}
         {hasMore ? (
           <button type="button" className="text-sm text-muted underline" onClick={() => void loadEarlier()} disabled={loadingEarlier}>
@@ -617,12 +639,12 @@ export function ScoutChat({
           <Button type="button" variant="secondary" onClick={onManual}>Prefer to fill in a form?</Button>
         ) : null}
       </div>
-      <form onSubmit={send} className="grid gap-2 p-4">
+      <form onSubmit={send} className="grid shrink-0 gap-2 border-t border-line p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <label className="grid gap-1 text-sm">
           Message
           <textarea
             ref={composer}
-            className="textarea min-h-20"
+            className="textarea min-h-16 md:min-h-20"
             value={draft}
             maxLength={historyFlag ? USER_MESSAGE_MAX : 4000}
             disabled={busy || booting}
@@ -651,10 +673,13 @@ export function ScoutChat({
                 <MicButtonIcon listening={listening} />
               </Button>
             ) : null}
-            <Button type="submit" disabled={booting || busy || !draft.trim()}>{booting ? "Loading…" : busy ? "Sending…" : "Send"}</Button>
+            <Button type="submit" className="min-w-16 shrink-0" disabled={booting || busy || !draft.trim()}>Send</Button>
           </div>
         </div>
       </form>
     </aside>
   );
+
+  if (!mounted) return null;
+  return createPortal(panel, document.body);
 }
