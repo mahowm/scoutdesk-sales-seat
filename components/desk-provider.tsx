@@ -15,7 +15,7 @@ import { exitActAs } from "@/components/admin/act-as-now";
 import { createSalesClient, type SalesClient } from "@/lib/sales/rpc";
 import { londonDate } from "@/lib/format";
 import { dueTaskCount } from "@/lib/sales/task-due";
-import { PROFILE_BANNER, deskBanner, holdProfilePrompt, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
+import { PROFILE_BANNER, deskBanner, placeholderPrompt, profileGate } from "@/lib/sales/profile-gate";
 import { notificationCounts } from "@/lib/sequences/api";
 import { unreadCount } from "@/lib/sequences/model";
 import { NotificationMenu } from "@/components/sequences/notification-menu";
@@ -23,7 +23,7 @@ import { readAccessHint } from "@/lib/auth/access-status";
 import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
 import { routeForNextStep } from "@/lib/signup/flow";
 import { SecurityBanner } from "@/components/auth/security-banner";
-import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, postAuthDestination, sidebarIdentity, staffMayOpen } from "@/lib/sales/routing";
+import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, sidebarIdentity, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
@@ -149,13 +149,6 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
         setProfile(next);
         setStaffWithoutClient(false);
         setError(null);
-        const destination = postAuthDestination({
-          profileError: null,
-          onboardingRequired: next.onboarding_required,
-          onboardingSkipped: onboardingSkipped(),
-          actAsActive: Boolean(actAsSession),
-        });
-        if (destination === "/onboarding") router.replace("/onboarding");
       } catch (err) {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : "Could not open the seat.";
@@ -265,19 +258,6 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   }, [sales, profile, actAsSession]);
 
   useEffect(() => {
-    if (!profile) return;
-    const gate = profileGate({
-      onboardingRequired: profile.onboarding_required,
-      skipped: onboardingSkipped(),
-      unfilled,
-    });
-    if (gate === "prompt" && pathname !== "/onboarding") {
-      holdProfilePrompt();
-      router.replace("/onboarding");
-    }
-  }, [profile, unfilled, pathname, router]);
-
-  useEffect(() => {
     if (!sales || !profile) return;
     let cancelled = false;
     const refresh = () => {
@@ -357,10 +337,6 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     ) : (
       <QuietScreen />
     );
-  }
-
-  if (profile?.onboarding_required && !onboardingSkipped() && !staffWithoutClient) {
-    return <QuietScreen />;
   }
 
   const actingName = profile?.profile?.display_name || profile?.email || "this user";
