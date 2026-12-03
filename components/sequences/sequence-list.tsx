@@ -20,6 +20,7 @@ import {
   pendingLabel,
   pendingLinkLine,
   refVersion,
+  startModeLabel,
   canEditFlag,
 } from "@/lib/sequences/model";
 
@@ -120,6 +121,7 @@ export function SequenceList() {
                   <span className="rounded-full bg-moss px-2 py-1 text-xs text-pine">{card.status_label}</span>
                 </div>
                 {card.client_label && card.name && card.client_label !== card.name ? <p className="text-sm text-muted">{card.name}</p> : null}
+                {startModeLabel(card.start_mode) ? <p className="mt-1 text-xs text-muted">{startModeLabel(card.start_mode)}</p> : null}
                 {card.audience_summary ? <p className="mt-2 text-sm">{card.audience_summary}</p> : null}
                 <p className="mt-3 text-sm text-muted">
                   {card.step_count} {card.step_count === 1 ? "step" : "steps"}

@@ -559,18 +559,6 @@
       "starting_weight": 0.6
     },
     {
-      "name": "Asset finance ending (proposed)",
-      "client_label": "Finance up for renewal",
-      "dossier_receipt": "Companies House charge filing",
-      "what_it_signals": "A vehicle or equipment finance charge registered years ago is nearing its end, so a renewal decision is coming.",
-      "why_now_example": "Finance on kit like yours often comes up for renewal around now. Worth comparing before it rolls over.",
-      "confidence": "Medium",
-      "internal_sources": "Companies House Public Data API charges (in use); DVSA MOT history for fleet age",
-      "readiness": "Within 48h",
-      "readiness_note": "New rule; confirm charges are ingested",
-      "starting_weight": 0.6
-    },
-    {
       "name": "Property bought or leased (proposed)",
       "client_label": "Moved into new premises",
       "dossier_receipt": "HM Land Registry title record",
@@ -619,5 +607,5 @@
       "starting_weight": 0.8
     }
   ],
-  "notes": "Scout playbook v1.2 (stored as version 1). Exported 30 Nov 2026 from the Page 'Scout interviewing playbook and trigger library v1'. system_prompt = Scout's prompt (handoff and memory rules included); question_bank = 9 interview stages (kind 'stage') plus next-question rules (kind 'next_question_rule'); trigger_library = 22 triggers. internal_sources, readiness and confidence are staff-only and must never reach a client. Starting weights: High 0.8, Medium 0.6, Low 0.4 (ranges take the lower band); BDM feedback re-weights per client after 20 worked leads. No industry question bank yet: {industry_question_bank} is empty in v1.2."
+  "notes": "Scout playbook v1.2 (stored as version 1). Exported 30 Nov 2026 from the Page 'Scout interviewing playbook and trigger library v1'. system_prompt = Scout's prompt (handoff and memory rules included); question_bank = 9 interview stages (kind 'stage') plus next-question rules (kind 'next_question_rule'); trigger_library = 21 triggers. internal_sources, readiness and confidence are staff-only and must never reach a client. Starting weights: High 0.8, Medium 0.6, Low 0.4 (ranges take the lower band); BDM feedback re-weights per client after 20 worked leads. No industry question bank yet: {industry_question_bank} is empty in v1.2."
 }

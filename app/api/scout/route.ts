@@ -3,6 +3,7 @@ import { createClient as createSupabase } from "@supabase/supabase-js";
 import { scoutHttpError } from "@/lib/scout/http";
 import { jobKey, netlifyBlobStore, startBackgroundJob, type ScoutJob } from "@/lib/scout/jobs";
 import { openScoutTurn } from "@/lib/scout/turn";
+import { scoutPlaybook } from "@/lib/scout/v2/playbook";
 import { publicEnv } from "@/lib/supabase/env";
 import { createClient as createCookieClient } from "@/lib/supabase/server";
 
@@ -18,6 +19,10 @@ function json(status: number, body: unknown) {
  * save is not cut off at 60 seconds. The caller's access token is forwarded;
  * a service role is never used.
  */
+export async function GET() {
+  return json(200, { playbook: scoutPlaybook() });
+}
+
 export async function POST(request: Request) {
   const env = publicEnv();
   if (!env) return json(503, scoutHttpError("missing_key").body);

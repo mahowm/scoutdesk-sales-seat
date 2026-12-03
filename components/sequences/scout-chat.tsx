@@ -22,6 +22,7 @@ import {
 } from "@/lib/scout/history";
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions } from "@/lib/scout/suggestions";
+import { HOMEWORK_LINE } from "@/lib/scout/v2/playbook";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[]; id?: string };
 
@@ -114,6 +115,8 @@ export function ScoutChat({
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [building, setBuilding] = useState(false);
+  const [homework, setHomework] = useState(false);
+  const [edition, setEdition] = useState<"v1" | "v2" | null>(null);
   const [manualOffer, setManualOffer] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
   const [callEnabled, setCallEnabled] = useState(false);
@@ -214,6 +217,7 @@ export function ScoutChat({
           clientId,
           actAsSession,
           sessionId: historyMode.current ? historySession.current || "" : scoutSessionId(userId, clientId),
+          playbook: edition,
         }),
       });
       if (response.status === 401 || response.status === 429 || response.status === 503 || !response.ok) {
@@ -238,7 +242,17 @@ export function ScoutChat({
           setManualOffer(true);
           return;
         }
-        const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] };
+        const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[] };
+        if (job.playbook === "v1" || job.playbook === "v2") {
+          setEdition(job.playbook);
+          const id = historyMode.current ? historySession.current : scoutSessionId(userId, clientId);
+          if (id) sessionStorage.setItem(`sd-scout-playbook:${id}`, job.playbook);
+        }
+        if (job.phase === "homework" && job.status === "running") {
+          setHomework(true);
+          setBuilding(false);
+          continue;
+        }
         if (job.phase === "building" && job.status === "running") {
           setBuilding(true);
           continue;
@@ -353,12 +367,40 @@ export function ScoutChat({
       setBusy(false);
       return;
     }
+    const previous = historySession.current;
+    if (previous) sessionStorage.removeItem(`sd-scout-playbook:${previous}`);
+    setEdition(null);
     setMessages([]);
     setSteps([]);
     setManualOffer(false);
     setBanner(null);
     await resumeChat();
   }
+
+  useEffect(() => {
+    const id = historySession.current || (userId && clientId ? scoutSessionId(userId, clientId) : "");
+    const sticky = id ? sessionStorage.getItem(`sd-scout-playbook:${id}`) : null;
+    if (sticky === "v1" || sticky === "v2") {
+      setEdition(sticky);
+      return;
+    }
+    if (messages.some((item) => item.role === "assistant")) {
+      setEdition("v1");
+      return;
+    }
+    let cancelled = false;
+    void fetch("/api/scout")
+      .then((response) => response.json())
+      .then((body: { playbook?: string }) => {
+        if (!cancelled) setEdition(body.playbook === "v2" ? "v2" : "v1");
+      })
+      .catch(() => {
+        if (!cancelled) setEdition("v1");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, clientId, messages]);
 
   useEffect(() => {
     if (historyFlag === null || started.current) return;
@@ -502,7 +544,7 @@ export function ScoutChat({
         </div>
       ) : null}
       <div ref={scroller} className="flex flex-1 flex-col gap-3 overflow-y-auto px-4" aria-live="polite">
-        <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p>
+        {edition === "v1" ? <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p> : null}
         {banner ? <p className="text-sm text-muted">{banner}</p> : null}
         {hasMore ? (
           <button type="button" className="text-sm text-muted underline" onClick={() => void loadEarlier()} disabled={loadingEarlier}>
@@ -540,8 +582,9 @@ export function ScoutChat({
             {steps.map((step) => <li key={step}>{step}</li>)}
           </ul>
         ) : null}
+        {homework && !building ? <p className="text-sm text-muted">{HOMEWORK_LINE}</p> : null}
         {building ? <ScoutBuild /> : null}
-        {busy && !building && !booting ? <p className="text-sm text-muted">Scout is thinking…</p> : null}
+        {busy && !building && !homework && !booting ? <p className="text-sm text-muted">Scout is thinking…</p> : null}
         {manualOffer ? (
           <Button type="button" variant="secondary" onClick={onManual}>Prefer to fill in a form?</Button>
         ) : null}

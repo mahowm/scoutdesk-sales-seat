@@ -15,6 +15,7 @@ import {
   staffResumeSequence,
   staffSaveDraft,
 } from "@/lib/sequences/api";
+import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
 import {
   APPROVAL_GOES_LIVE,
   definitionForSave,
@@ -185,8 +186,11 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           <Field label="Setup tasks" hint="Optional. One task on each line.">
             <textarea className="textarea" value={tasks} onChange={(event) => setTasks(event.target.value)} />
           </Field>
-          <Field label="Reject reason">
-            <input className="input" value={reason} onChange={(event) => setReason(event.target.value)} />
+          <Field label="Reason" hint="Required when you ask for changes or reject. These are not the lead-reject reasons.">
+            <select className="select" value={reason} onChange={(event) => setReason(event.target.value)} aria-label="Review reason">
+              <option value="">Choose a reason</option>
+              {REVIEW_REASONS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
           </Field>
           <div className="flex flex-wrap gap-2">
             <Button type="button" disabled={busy} onClick={() => void decide(() => adminApproveSequence(supabase, {
@@ -198,10 +202,10 @@ export function SequenceReview({ versionId }: { versionId: string }) {
             >
               Approve and go live
             </Button>
-            <Button type="button" variant="secondary" disabled={busy || note.trim().length < 3} onClick={() => void decide(() => adminRequestChanges(supabase, { versionId, note: note.trim(), stepKey: stepKey || null }), "Sent back for changes.")}>
+            <Button type="button" variant="secondary" disabled={busy || reviewDecisionIssue({ action: "changes", reason, note }) !== null} onClick={() => void decide(() => adminRequestChanges(supabase, { versionId, note: note.trim(), stepKey: stepKey || null, reason }), "Sent back for changes.")}>
               Ask for changes
             </Button>
-            <Button type="button" variant="danger" disabled={busy || reason.trim().length < 3 || note.trim().length < 3} onClick={() => void decide(() => adminRejectSequence(supabase, { versionId, reason: reason.trim(), note: note.trim() }), "Rejected.")}>
+            <Button type="button" variant="danger" disabled={busy || reviewDecisionIssue({ action: "reject", reason, note }) !== null} onClick={() => void decide(() => adminRejectSequence(supabase, { versionId, reason, note: note.trim() }), "Rejected.")}>
               Reject
             </Button>
           </div>

@@ -1,7 +1,7 @@
 "use client";
 
-import { ConnectorQueue } from "@/components/admin/connector-queue";
+import { ConnectorHome } from "@/components/admin/connector-home";
 
 export default function AdminConnectorsPage() {
-  return <ConnectorQueue />;
+  return <ConnectorHome />;
 }
