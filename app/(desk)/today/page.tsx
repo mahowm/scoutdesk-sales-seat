@@ -1,13 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LinkedInQueue } from "@/components/linkedin-queue";
 import { useDesk } from "@/components/desk-provider";
 import { Button, Notice } from "@/components/ui";
 import { londonDate } from "@/lib/format";
 import { PROFILE_BANNER } from "@/lib/sales/profile-gate";
-import { gettingStartedCards, profileStartDone, stillNeededLabels } from "@/lib/sales/getting-started";
+import { openGettingStartedCards, profileStartDone, stillNeededLabels } from "@/lib/sales/getting-started";
 import { clearLegacyTasks, readLegacyTasks, type LegacyTask } from "@/lib/seat/legacy-tasks";
 import { dateInputToTimestamp, notifyTasksChanged, taskBucket } from "@/lib/sales/task-due";
 import { listSequences } from "@/lib/sequences/api";
@@ -22,31 +22,49 @@ export default function TodayPage() {
   const [leads, setLeads] = useState<LeadSummary[]>([]);
   const [leadsLoaded, setLeadsLoaded] = useState(false);
   const [toldScout, setToldScout] = useState(false);
+  const [scoutChecked, setScoutChecked] = useState(false);
   const [remindProfile, setRemindProfile] = useState(false);
   const [legacy, setLegacy] = useState<LegacyTask[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
   const today = londonDate();
+  const loadGeneration = useRef(0);
 
   function reload() {
     if (!profile) return;
+    const generation = loadGeneration.current + 1;
+    loadGeneration.current = generation;
+    const current = () => generation === loadGeneration.current;
     setLegacy(readLegacyTasks(profile.user_id));
-    void sales.listTasks().then((rows) => setTasks(rows ?? [])).catch((err: unknown) => {
-      setError(err instanceof Error ? err.message : "Could not load tasks.");
+    void sales.listTasks().then((rows) => {
+      if (current()) setTasks(rows ?? []);
+    }).catch((err: unknown) => {
+      if (current()) setError(err instanceof Error ? err.message : "Could not load tasks.");
     });
     void sales.listLeads().then((rows) => {
+      if (!current()) return;
       setLeads(rows ?? []);
       setLeadsLoaded(true);
     }).catch(() => {
+      if (!current()) return;
       setLeads([]);
       setLeadsLoaded(true);
     });
     void listSequences(supabase, actAsSession)
-      .then((result) => setToldScout(parseCards(result).length > 0))
-      .catch(() => setToldScout(false));
+      .then((result) => {
+        if (current()) setToldScout(parseCards(result).length > 0);
+      })
+      .catch(() => {
+        if (current()) setToldScout(false);
+      })
+      .finally(() => {
+        if (current()) setScoutChecked(true);
+      });
   }
 
   useEffect(() => {
+    setLeadsLoaded(false);
+    setScoutChecked(false);
     reload();
   }, [profile, sales, supabase, actAsSession]);
 
@@ -60,6 +78,12 @@ export default function TodayPage() {
   }, [profile]);
 
   if (!profile) return null;
+  const startReady = leadsLoaded && scoutChecked;
+  const startCards = openGettingStartedCards({
+    profileDone: profileStartDone({ onboardingRequired: profile.onboarding_required, missingRequired: profile.missing_required }),
+    toldScout,
+    hasLeads: leads.length > 0,
+  });
   const overdue = tasks.filter((task) => taskBucket(task, today) === "overdue");
   const due = tasks.filter((task) => taskBucket(task, today) === "today");
   const snoozed = tasks.filter((task) => taskBucket(task, today) === "snoozed");
@@ -154,28 +178,22 @@ export default function TodayPage() {
           </Button>
         </div>
       ) : null}
-      {!leadsLoaded ? <div className="h-28 rounded-xl bg-line/80" aria-busy="true" /> : null}
-      {leadsLoaded && leads.length === 0 ? (
+      {!startReady ? <div className="h-28 rounded-xl bg-line/80" aria-busy="true" /> : null}
+      {startReady && startCards.length > 0 ? (
         <section className="grid gap-3">
           <h2 className="font-serif text-2xl">Get started</h2>
-          {gettingStartedCards({
-            profileDone: profileStartDone({ onboardingRequired: profile.onboarding_required, missingRequired: profile.missing_required }),
-            toldScout,
-          }).map((card) => (
+          {startCards.map((card) => (
             <article key={card.id} className="card flex flex-wrap items-center justify-between gap-3 p-4">
               <div className="min-w-0">
                 <h3 className="font-semibold">{card.title}</h3>
                 <p className="mt-1 text-sm text-muted">{card.detail}</p>
               </div>
-              <div className="flex items-center gap-3">
-                {card.done ? <span className="rounded-full bg-moss px-2 py-1 text-xs text-pine">Done</span> : null}
-                <Link href={card.href} className="btn btn-primary">{card.action}</Link>
-              </div>
+              <Link href={card.href} className="btn btn-primary">{card.action}</Link>
             </article>
           ))}
         </section>
       ) : null}
-      {leadsLoaded && leads.length > 0 ? (
+      {startReady && leads.length > 0 ? (
       <section className="grid gap-3">
         <h2 className="font-serif text-2xl">Overdue</h2>
         <TaskList tasks={overdue} readOnly={readOnly} empty="Nothing overdue." onSnooze={snooze} onDone={done} />
@@ -190,7 +208,7 @@ export default function TodayPage() {
         <LinkedInQueue embedded />
       </section>
       ) : null}
-      {leadsLoaded && leads.length > 0 ? (
+      {startReady && leads.length > 0 ? (
       <section className="grid gap-3">
         <h2 className="font-serif text-2xl">Follow-ups due</h2>
         {followUps.length === 0 && followLeads.length === 0 ? <p className="text-sm text-muted">No follow-ups due.</p> : null}
