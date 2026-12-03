@@ -17,6 +17,7 @@ import {
   historyFromContext,
   assistantClientMsgId,
   isScoutSessionId,
+  messagesForModel,
   modelMessagesFromHistory,
   recordAssistantTurn,
   scoutHistoryEnabled,
@@ -347,7 +348,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       shortlist,
     })
     : `${buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest })}${historyOn ? `\n\n${HISTORY_DATA_NOTE}` : ""}`;
-  const modelMessages = messages.length > 0 ? messages : [{ role: "user" as const, content: playbook === "v2" ? "The client has just opened Talk to Scout. Send your first message now." : OPENING }];
+  const modelMessages = messagesForModel(messages.length > 0 ? messages : [{ role: "user" as const, content: playbook === "v2" ? "The client has just opened Talk to Scout. Send your first message now." : OPENING }]);
   const attachSession = historyOn ? ready.sessionId : null;
   const rememberReply = async (rows: Array<{ ref: string; label: string; steps: string[] }>) => {
     if (!attachSession || !ready.jobId) return;
@@ -478,6 +479,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               playbook === "v2" ? (sequence) => (Array.isArray(sequence.steps) ? sequence.steps.map(clientVisibleStep).filter(Boolean) : []) : undefined,
             );
             savedBox.current = { ...saved, duplicate: false };
+            if (saved.saved.length > 0) toolFailed = false;
             if (ready.sessionId && ready.saveMemory && saved.saved.length > 0) {
               const rows: SavedSequence[] = saved.saved.map((item) => ({ ...item, submitted: saved.submitted }));
               await ready.saveMemory.remember(ready.userId, ready.sessionId, hash, rows);
@@ -526,7 +528,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         }),
       };
     }
-    if (toolFailed) {
+    if (toolFailed && !(savedBox.current && savedBox.current.saved.length > 0)) {
       reply = `${reply}\n\nScout could not save that sequence. You can fill in the form instead.`.trim();
       return { status: 200, body: withSuggestions(reply, { handoff: false, manual: true }) };
     }

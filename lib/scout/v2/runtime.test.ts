@@ -11,7 +11,7 @@ import { runScoutTurn } from "@/lib/scout/turn";
 import { connectorRegistryArgs, connectorStatusArgs, connectorStatusIssue, parseConnectorRegistry, parseSignalGaps, signalGapArgs } from "@/lib/scout/v2/registry";
 import { reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
-import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge } from "@/lib/scout/v2/setup";
+import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { capRefusalNote, industryShortlist, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
 import { alignHandoff, applySignalResolution, clientVisibleStep, submitCountIssue } from "@/lib/scout/v2/submit";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
@@ -153,14 +153,14 @@ test("search_signals refuses a fifth call and does not show connection status to
   assert.equal(seen[0]?.args.p_client_id, "client-1");
   assert.equal(seen[0]?.args.p_session_id, "session-1");
   assert.equal(seen[0]?.args.p_act_as_session, "act-1");
-  const results = found.forModel.results as Array<{ connection_status: string; signal_id: string }>;
+  const results = found.forModel.results as Array<{ signal_id: string }>;
   assert.equal(results[0].signal_id, "sig_award");
-  assert.equal(results[0].connection_status, "not_connected");
   const rawHit = (found.forModel.results as Array<Record<string, unknown>>)[0];
+  assert.equal("connection_status" in rawHit, false);
   assert.equal("availability" in rawHit, false);
   assert.equal("directory_codes" in rawHit, false);
   assert.equal("connectors" in rawHit, false);
-  const shown = guardClientText(`The connection_status is ${results[0].connection_status}.`);
+  const shown = guardClientText("The connection_status is not_connected.");
   assert.equal(/connection_status|not_connected/i.test(shown.text), false);
 });
 
@@ -177,12 +177,12 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.equal(clientVisibleStep(watchlist).includes("internal"), false);
   const saved = applySignalResolution({ steps: [watchlist] }, {
     available: true,
-    byId: { sig_1: { directory_codes: ["dir:cqc"], connector: "care" } },
+    byId: { sig_1: { source_refs: ["src_cqc"] } },
   });
   const steps = saved.steps as Array<{ internal: { directory_codes: string[] } }>;
-  assert.deepEqual(steps[0].internal.directory_codes, ["dir:cqc"]);
+  assert.deepEqual(steps[0].internal.directory_codes, ["src_cqc"]);
   const unresolved = applySignalResolution({ steps: [watchlist] }, { available: false, byId: {} });
-  assert.equal(JSON.stringify(unresolved).includes("dir:cqc"), false);
+  assert.equal(JSON.stringify(unresolved).includes("src_cqc"), false);
   assert.equal(stepTypeLabel("watchlist"), "Watchlist");
   assert.equal(stepTypeLabel("not_a_type"), "not a type");
   assert.equal(laneLabel("buying_moments", "audience_led"), "Who we watch, and when");
@@ -264,6 +264,7 @@ test("a waiting step tells the client it is setting up, and staff see the key", 
   const waiting = {
     key: "s_cqc",
     client_label: "Inspection rating dropped",
+    setting_up: true,
     connection_status: "not_connected",
     queue_request: "dir:cqc_api",
     key_needed: "Free CQC API key needed",
@@ -275,20 +276,24 @@ test("a waiting step tells the client it is setting up, and staff see the key", 
   assert.equal(badge?.status, "not_connected");
   assert.equal(badge?.queue, "dir:cqc_api");
   assert.equal(badge?.keyNeeded, "Free CQC API key needed");
-  assert.equal(clientSetupLine({ ...waiting, connection_status: "connected" }), null);
-  assert.equal(clientVisibleStep({ ...waiting, connection_status: "connected" }), "Inspection rating dropped");
+  assert.equal(clientSetupLine({ ...waiting, setting_up: false }), null);
+  assert.equal(clientVisibleStep({ ...waiting, setting_up: false }), "Inspection rating dropped");
   const fromMigration = {
-    connection_status: "not_connected",
-    queue_id: "q1",
-    queue_request: "dir:cqc_api",
-    key_needed: "Free CQC API key needed",
+    setting_up: true,
     setup_estimate: "usually about a week",
   };
   assert.equal(clientSetupLine(fromMigration), "Setting up, usually about a week");
-  assert.equal(staffBuildBadge(fromMigration)?.queue, "dir:cqc_api");
-  assert.equal(staffBuildBadge(fromMigration)?.keyNeeded, "Free CQC API key needed");
+  assert.equal(clientSetupLine({ setting_up: false, setup_estimate: "usually about a week" }), null);
+  const queues = staffQueueRequests({
+    queue_requests: [
+      { queue_id: "q1", queue_request: "dir:cqc_api", queue_status: "building", connection_status: "not_connected", key_needed: "API key (CQC)", key_present: false, key_name: "cqc" },
+      { queue_id: "q2", queue_request: "dir:collapse", queue_status: "queued", connection_status: "not_connected" },
+    ],
+  });
+  assert.equal(queues.length, 2);
+  assert.equal(queues[0]?.keyNeeded, "API key (CQC)");
+  assert.equal(queues[1]?.queueRequest, "dir:collapse");
   assert.equal(staffBuildBadge({ connection_status: "building", queue_id: "q9" })?.queue, "q9");
-  assert.equal(clientSetupLine({ connection_status: "not_connected", setup_estimate: "usually about a week" }), SETTING_UP_LINE);
 });
 
 test("a leaked source name is rewritten before the client sees it", () => {

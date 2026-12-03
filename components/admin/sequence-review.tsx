@@ -16,7 +16,7 @@ import {
   staffSaveDraft,
 } from "@/lib/sequences/api";
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
-import { staffBuildBadge } from "@/lib/scout/v2/setup";
+import { staffQueueRequests } from "@/lib/scout/v2/setup";
 import {
   APPROVAL_GOES_LIVE,
   definitionForSave,
@@ -245,17 +245,20 @@ function StepColumn({
             const row = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
             return row?.key === step.key;
           });
-          const badge = staffBuildBadge(rawStep);
+          const queues = staffQueueRequests(rawStep);
           return (
             <li key={step.key}>
               <p className="text-sm font-semibold">{step.client_label}</p>
-              {badge ? (
-                <p className="text-xs text-warn">
-                  Needs a build · {badge.status.replaceAll("_", " ")}
-                  {badge.queue ? ` · queue ${badge.queue}` : ""}
+              {queues.map((badge, index) => (
+                <p key={`${badge.queueId || badge.queueRequest || "queue"}-${index}`} className="text-xs text-warn">
+                  Needs a build
+                  {badge.connectionStatus ? ` · ${badge.connectionStatus.replaceAll("_", " ")}` : ""}
+                  {badge.queueRequest ? ` · queue ${badge.queueRequest}` : badge.queueId ? ` · queue ${badge.queueId}` : ""}
+                  {badge.queueStatus ? ` · ${badge.queueStatus.replaceAll("_", " ")}` : ""}
                   {badge.keyNeeded ? ` · ${badge.keyNeeded}` : ""}
+                  {badge.keyName && badge.keyPresent === false ? ` · ${badge.keyName} missing` : ""}
                 </p>
-              ) : null}
+              ))}
               {sources.length > 0 ? <p className="text-xs text-muted">{sources.join(" · ")}</p> : null}
             </li>
           );

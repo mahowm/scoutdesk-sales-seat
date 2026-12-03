@@ -123,8 +123,16 @@ export function contextForMemory(context: unknown): unknown {
   return copy;
 }
 
+/** Anthropic requires the first turn to be a user. A stored opening is kept after that line. */
+export const MODEL_OPENING_NOTE = "The locked opening has already been shown to the client. Do not repeat it. Continue from the next step.";
+
+export function messagesForModel(messages: ScoutMessage[]): ScoutMessage[] {
+  if (messages.length === 0 || messages[0]?.role === "user") return messages;
+  return [{ role: "user", content: MODEL_OPENING_NOTE }, ...messages];
+}
+
 export function modelMessagesFromHistory(messages: StoredScoutMessage[], cap = HISTORY_MODEL_CAP): ScoutMessage[] {
-  return messages.slice(-cap).map((item) => ({ role: item.role, content: item.content }));
+  return messagesForModel(messages.slice(-cap).map((item) => ({ role: item.role, content: item.content })));
 }
 
 /** Chips only on the latest assistant row. Older pages stay plain. */
@@ -145,10 +153,19 @@ export function beforeArg(value: string | null | undefined): number | string | n
   return value;
 }
 
-export function openSessionArgs(clientId: string, actAs: string | null, playbook?: "v1" | "v2" | null) {
-  const args: Record<string, unknown> = { p_client_id: clientId, p_act_as_session: actAs };
-  if (playbook === "v1" || playbook === "v2") args.p_playbook = playbook;
-  return args;
+/**
+ * core.playbooks currently has version 1 only. A v2 chat still sends 1.
+ * Pass 2 once a v2 playbook row exists; anything else raises 22023.
+ */
+export const SCOUT_SESSION_PLAYBOOK_VERSION = 1;
+export const SCOUT_V2_PLAYBOOK_VERSION = 2;
+
+export function openSessionArgs(clientId: string, actAs: string | null) {
+  return {
+    p_client_id: clientId,
+    p_act_as_session: actAs,
+    p_playbook_version: SCOUT_SESSION_PLAYBOOK_VERSION,
+  };
 }
 
 /** Stable id for the locked v2 opening, so a retry does not store it twice. */

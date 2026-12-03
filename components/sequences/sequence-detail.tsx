@@ -47,6 +47,7 @@ import {
   stepsEditable,
   settingLabel,
   settingValueLabel,
+  clientSequenceSettings,
   suggestedLink,
   type DiffLine,
   type SequenceCard,
@@ -106,7 +107,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
         if (latest) {
           setSteps(latest.steps);
           setSavedSteps(latest.steps);
-          setSettings(latest.settings);
+          setSettings(clientSequenceSettings(latest.settings));
           setVersionId(latest.version_id);
           setExpectedVersion(latest.version);
           setVersionStatus(latest.status || null);

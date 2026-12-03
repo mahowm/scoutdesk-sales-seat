@@ -58,7 +58,10 @@ export async function POST(request: Request) {
   try {
     const store = netlifyBlobStore();
     await store.set(jobKey(userId, jobId), job);
-    const started = await startBackgroundJob({ jobId, accessToken, body });
+    const started = await startBackgroundJob({ jobId, accessToken, body }, process.env, fetch, {
+      origin: new URL(request.url).origin,
+      host: request.headers.get("host"),
+    });
     if (!started) {
       await store.set(jobKey(userId, jobId), { ...job, status: "error", phase: "done", error: "Scout could not reply just now. You can fill in the form instead.", manual: true });
       return json(503, scoutHttpError("missing_key").body);

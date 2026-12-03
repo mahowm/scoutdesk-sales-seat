@@ -299,26 +299,27 @@ export async function completeScout(input: {
   const fetchImpl = input.fetchImpl ?? fetch;
   const messages = input.messages.length > 0 ? input.messages : [{ role: "user" as const, content: "The client opened Talk to Scout." }];
   if (input.provider === "anthropic") {
-    const first = await readAnthropicMessage(await postAnthropic({ ...input, messages, fetchImpl }));
-    if (first.tools.length === 0 || !input.onTool) return first.text;
-    const results = [];
-    let saved = false;
-    for (const tool of first.tools) {
-      const result = await input.onTool(tool);
-      if (tool.name === "submit_sequences" && result && typeof result === "object" && (result as { ok?: boolean }).ok === true) saved = true;
-      results.push({
-        type: "tool_result",
-        tool_use_id: tool.id,
-        content: JSON.stringify(result),
-      });
+    let conversation: unknown[] = messages;
+    let lastText = "";
+    for (let round = 0; round < 3; round += 1) {
+      const turn = await readAnthropicMessage(await postAnthropic({ ...input, messages: conversation, fetchImpl }));
+      lastText = turn.text || lastText;
+      if (turn.tools.length === 0 || !input.onTool) return lastText;
+      const results = [];
+      let saved = false;
+      for (const tool of turn.tools) {
+        const result = await input.onTool(tool);
+        if (tool.name === "submit_sequences" && result && typeof result === "object" && (result as { ok?: boolean }).ok === true) saved = true;
+        results.push({
+          type: "tool_result",
+          tool_use_id: tool.id,
+          content: JSON.stringify(result),
+        });
+      }
+      if (saved) return lastText;
+      conversation = [...conversation, { role: "assistant", content: turn.blocks }, { role: "user", content: results }];
     }
-    if (saved) return "";
-    const follow = await readAnthropicMessage(await postAnthropic({
-      ...input,
-      fetchImpl,
-      messages: [...messages, { role: "assistant", content: first.blocks }, { role: "user", content: results }],
-    }));
-    return follow.text || first.text;
+    return lastText;
   }
   const response = await fetchImpl("https://api.openai.com/v1/chat/completions", {
     method: "POST",

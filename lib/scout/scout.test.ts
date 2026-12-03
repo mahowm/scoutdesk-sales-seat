@@ -422,19 +422,19 @@ test("a saved sequence does not call the model again", async () => {
   assert.equal(backgroundFunctionUrl({
     CONTEXT: "production",
     URL: "https://app.scoutdesk.co.uk",
-    DEPLOY_PRIME_URL: "https://branch.example.netlify.app",
-  }), "https://app.scoutdesk.co.uk/.netlify/functions/scout-turn-background");
+  }, { origin: "https://branch.example.netlify.app", host: "branch.example.netlify.app" }), "https://app.scoutdesk.co.uk/.netlify/functions/scout-turn-background");
   assert.equal(backgroundFunctionUrl({
     CONTEXT: "branch-deploy",
     URL: "https://app.scoutdesk.co.uk",
-    DEPLOY_PRIME_URL: "https://branch.example.netlify.app/",
-    DEPLOY_URL: "https://deploy.example.netlify.app",
-  }), "https://branch.example.netlify.app/.netlify/functions/scout-turn-background");
+  }, { origin: "https://branch.example.netlify.app", host: "branch.example.netlify.app" }), "https://branch.example.netlify.app/.netlify/functions/scout-turn-background");
   assert.equal(backgroundFunctionUrl({
     CONTEXT: "deploy-preview",
     URL: "https://app.scoutdesk.co.uk",
-    DEPLOY_URL: "https://deploy.example.netlify.app",
-  }), "https://deploy.example.netlify.app/.netlify/functions/scout-turn-background");
+  }, { origin: "https://deploy-preview-1--site.netlify.app", host: "other.example" }), null);
+  assert.equal(backgroundFunctionUrl({
+    CONTEXT: "branch-deploy",
+    URL: "https://app.scoutdesk.co.uk",
+  }, { origin: "https://evil.example", host: "evil.example" }), null);
   assert.equal(backgroundFunctionUrl({
     CONTEXT: "branch-deploy",
     URL: "https://app.scoutdesk.co.uk",

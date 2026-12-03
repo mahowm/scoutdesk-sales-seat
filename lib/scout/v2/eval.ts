@@ -93,7 +93,7 @@ export function shortlistKeepsUnconnected(): boolean {
     hit("sig_award", "New contract won", "contract_awards", "connected", 0.4),
     hit("sig_plan", "Planning approved", "planning_decisions", "not_connected", 0.9),
   ]);
-  return rows.length === 2 && rows[0].signal_id === "sig_plan" && rows[0].connection_status === "not_connected";
+  return rows.length === 2 && rows[0].signal_id === "sig_plan" && !("connection_status" in rows[0]);
 }
 
 const isMain = process.argv[1]?.includes("lib/scout/v2/eval.ts");

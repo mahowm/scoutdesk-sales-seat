@@ -13,11 +13,8 @@ export type SignalHit = {
   coverage: { regions: string[]; note: string | null };
   freshness: { cadence: string; lag_days: number | null };
   source_type_id: string;
-  connection_status: "connected" | "not_connected" | "building" | "broken";
   weight: number | null;
 };
-
-const CONNECTION = new Set(["connected", "not_connected", "building", "broken"]);
 
 function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -46,8 +43,6 @@ export function normaliseHit(value: unknown): SignalHit | null {
   if (!signalId || !label) return null;
   const coverage = asRecord(row.coverage);
   const freshness = asRecord(row.freshness);
-  const connection = text(row.connection_status);
-  if (connection === "retired" || !CONNECTION.has(connection)) return null;
   return {
     signal_id: signalId,
     name: text(row.name),
@@ -64,7 +59,6 @@ export function normaliseHit(value: unknown): SignalHit | null {
       lag_days: typeof freshness?.lag_days === "number" ? freshness.lag_days : null,
     },
     source_type_id: text(row.source_type_id),
-    connection_status: connection as SignalHit["connection_status"],
     weight: typeof row.weight === "number" ? row.weight : null,
   };
 }
@@ -114,10 +108,16 @@ export function capRefusalNote(data: unknown, kind: "search" | "research"): stri
   if (!row) return null;
   const refused = text(row.refused);
   const note = text(row.note) || text(row.message);
-  const limit = refused === "session_cap" || /session[_ ]cap|cap reached|limit reached|too many/i.test(`${refused} ${note}`);
-  if (!limit && !refused) return null;
-  if (!limit && refused && !/cap|limit/i.test(refused)) return null;
-  return kind === "search" ? SEARCH_CAP_NOTE : RESEARCH_CAP_NOTE;
+  const empty = !Array.isArray(row.results) || row.results.length === 0;
+  const limit = refused === "session_cap"
+    || refused === "client_hourly_cap"
+    || /session[_ ]cap|client_hourly_cap|limit reached|cap reached/i.test(`${refused} ${note}`);
+  if (!limit && !(empty && /limit reached|cap reached/i.test(note))) return null;
+  if (kind === "search") {
+    return /limit reached|cap reached/i.test(note) ? note : SEARCH_CAP_NOTE;
+  }
+  if (refused === "client_hourly_cap") return "Research cap reached for this client this hour. Do not call research_company again yet.";
+  return RESEARCH_CAP_NOTE;
 }
 
 function rpcNote(kind: ReturnType<typeof scoutRpcKind>, missing: string, cap: string): string {
@@ -201,9 +201,9 @@ export async function searchSignals(input: SalesCall & {
   }
 }
 
-export type ResolvedSignals = { available: boolean; byId: Record<string, { directory_codes: string[]; connector: string | null }> };
+export type ResolvedSignals = { available: boolean; byId: Record<string, { source_refs: string[] }> };
 
-/** Directory codes stay on the server. A missing resolver does not invent any. */
+/** Opaque source refs. The save copies them onto internal.directory_codes. A missing resolver invents none. */
 export async function resolveSignalIds(input: SalesCall, ids: string[]): Promise<ResolvedSignals> {
   const unique = [...new Set(ids.map((id) => id.trim()).filter(Boolean))].slice(0, 50);
   if (unique.length === 0) return { available: true, byId: {} };
@@ -220,8 +220,8 @@ export async function resolveSignalIds(input: SalesCall, ids: string[]): Promise
       const row = asRecord(item);
       const id = text(row?.signal_id);
       if (!id) continue;
-      const codes = Array.isArray(row?.directory_codes) ? row.directory_codes.filter((code): code is string => typeof code === "string") : [];
-      byId[id] = { directory_codes: codes, connector: null };
+      const refs = Array.isArray(row?.source_refs) ? row.source_refs.filter((code): code is string => typeof code === "string" && code.trim().length > 0) : [];
+      byId[id] = { source_refs: refs };
     }
     return { available: true, byId };
   } catch {

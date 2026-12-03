@@ -192,24 +192,58 @@ export function netlifyBlobStore(): ScoutStore {
   };
 }
 
+const BACKGROUND_PATH = "/.netlify/functions/scout-turn-background";
+
+/** This site's hosts only. A branch alias is *.netlify.app. */
+export function backgroundHostAllowed(host: string): boolean {
+  const name = host.trim().toLowerCase().replace(/:\d+$/, "");
+  return name === "scoutdesk.co.uk" || name.endsWith(".scoutdesk.co.uk") || name.endsWith(".netlify.app");
+}
+
+function originFrom(value: string | null | undefined, host: string | null | undefined): string | null {
+  if (!value || !host) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const headerHost = host.split(",")[0]?.trim().toLowerCase() ?? "";
+  if (!headerHost || url.host.toLowerCase() !== headerHost) return null;
+  if (!backgroundHostAllowed(url.hostname)) return null;
+  return url.origin;
+}
+
 /**
- * Production uses URL. Every other context uses this deploy's own address.
- * URL on a branch or alias deploy is the production site, so a staging token
- * must not be sent there.
+ * Production uses URL. Every other context uses this request's own origin.
+ * A branch function does not receive DEPLOY_PRIME_URL, and URL there is the
+ * production site, so it is never used outside production.
  */
-export function backgroundFunctionUrl(env: Record<string, string | undefined> = process.env): string | null {
+export function backgroundFunctionUrl(
+  env: Record<string, string | undefined> = process.env,
+  request?: { origin?: string | null; host?: string | null },
+): string | null {
   const production = (env.CONTEXT || "").trim() === "production";
-  const base = production ? env.URL : env.DEPLOY_PRIME_URL || env.DEPLOY_URL;
-  if (!base) return null;
-  return `${base.replace(/\/$/, "")}/.netlify/functions/scout-turn-background`;
+  if (production) {
+    const base = env.URL?.replace(/\/$/, "");
+    return base ? `${base}${BACKGROUND_PATH}` : null;
+  }
+  const origin = originFrom(request?.origin, request?.host);
+  return origin ? `${origin}${BACKGROUND_PATH}` : null;
 }
 
 export function newScoutJob(userId: string, now = Date.now()): ScoutJob {
   return { userId, status: "running", phase: "thinking", reply: "", updatedAt: now };
 }
 
-export async function startBackgroundJob(payload: unknown, env: Record<string, string | undefined> = process.env, fetchImpl: typeof fetch = fetch): Promise<boolean> {
-  const url = backgroundFunctionUrl(env);
+export async function startBackgroundJob(
+  payload: unknown,
+  env: Record<string, string | undefined> = process.env,
+  fetchImpl: typeof fetch = fetch,
+  request?: { origin?: string | null; host?: string | null },
+): Promise<boolean> {
+  const url = backgroundFunctionUrl(env, request);
   if (!url) return false;
   const response = await fetchImpl(url, {
     method: "POST",

@@ -58,7 +58,8 @@ export type SequenceStep = {
   type: string;
   client_label: string;
   client_settings: Record<string, unknown>;
-  /** Present when this step is still being connected. The status itself is not stored. */
+  /** True when the database is still connecting this step. The status itself is not stored. */
+  setting_up?: boolean;
   setup_estimate?: string | null;
 };
 
@@ -109,6 +110,7 @@ export type SequenceCard = {
   latest_status: string | null;
   scout_session_id: string | null;
   start_mode: string | null;
+  setting_up: boolean;
   setup_estimate: string | null;
 };
 
@@ -258,6 +260,7 @@ export function parseCard(value: unknown): SequenceCard | null {
     latest_status: latest.status,
     scout_session_id: text(row.scout_session_id) || null,
     start_mode: text(row.start_mode) || text(record(row.settings)?.start_mode) || null,
+    setting_up: row.setting_up === true,
     setup_estimate: text(row.setup_estimate) || null,
   };
 }
@@ -296,6 +299,7 @@ export function parseSteps(value: unknown): SequenceStep[] {
       type: text(row.type) || "qualify",
       client_label: text(row.client_label) || "Untitled step",
       client_settings: clean,
+      ...(row.setting_up === true ? { setting_up: true } : {}),
       ...(estimate ? { setup_estimate: estimate } : {}),
     });
   }
@@ -319,6 +323,28 @@ export function parseVersion(value: unknown): SequenceVersion | null {
     steps: parseSteps(row.steps),
     settings: clean,
   };
+}
+
+function withoutSignalIds(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => withoutSignalIds(item));
+  const row = record(value);
+  if (!row) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(row)) {
+    if (key === "signal_id" || key === "signal_ids") continue;
+    out[key] = withoutSignalIds(item);
+  }
+  return out;
+}
+
+/** Client settings. signal_chain keeps its shape and drops signal ids. */
+export function clientSequenceSettings(settings: Record<string, unknown>): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [field, fieldValue] of Object.entries(settings)) {
+    if (HIDDEN_FIELD.test(field) || field === "connection_status" || field === "directory_codes") continue;
+    clean[field] = field === "signal_chain" ? withoutSignalIds(fieldValue) : fieldValue;
+  }
+  return clean;
 }
 
 export function definitionForSave(steps: SequenceStep[], settings: Record<string, unknown>): Record<string, unknown> {

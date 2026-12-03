@@ -22,15 +22,60 @@ function estimateOf(step: unknown): string {
   return text(row?.setup_estimate) || text(internal?.setup_estimate);
 }
 
-/** Client line from the estimate. The status itself is not shown. */
+function settingUp(step: unknown): boolean {
+  const row = asRecord(step);
+  return row?.setting_up === true;
+}
+
+/** Client line when the database says this step is still being set up. */
 export function clientSetupLine(step: unknown): string | null {
+  if (!settingUp(step)) return null;
   const estimate = estimateOf(step);
-  if (estimate) {
-    if (/source|vendor|connect|queue|key|directory|status/i.test(estimate)) return SETTING_UP_LINE;
-    return /^setting up\b/i.test(estimate) ? estimate : `Setting up, ${estimate}`;
-  }
-  if (!WAITING.has(statusOf(step))) return null;
-  return SETTING_UP_LINE;
+  if (!estimate || /source|vendor|connect|queue|key|directory|status/i.test(estimate)) return SETTING_UP_LINE;
+  return /^setting up\b/i.test(estimate) ? estimate : `Setting up, ${estimate}`;
+}
+
+export type StaffQueueEntry = {
+  queueId: string | null;
+  queueRequest: string | null;
+  queueStatus: string | null;
+  connectionStatus: string | null;
+  keyName: string | null;
+  keyPresent: boolean | null;
+  keyNeeded: string | null;
+};
+
+function queueEntry(entry: Record<string, unknown>): StaffQueueEntry {
+  return {
+    queueId: text(entry.queue_id) || null,
+    queueRequest: text(entry.queue_request) || null,
+    queueStatus: text(entry.queue_status) || null,
+    connectionStatus: text(entry.connection_status) || null,
+    keyName: text(entry.key_name) || null,
+    keyPresent: typeof entry.key_present === "boolean" ? entry.key_present : null,
+    keyNeeded: text(entry.key_needed) || null,
+  };
+}
+
+/** Every queue row on a staff step. An older single field is one entry. */
+export function staffQueueRequests(step: unknown): StaffQueueEntry[] {
+  const row = asRecord(step);
+  const listed = Array.isArray(row?.queue_requests) ? row.queue_requests.flatMap((item) => {
+    const entry = asRecord(item);
+    return entry ? [queueEntry(entry)] : [];
+  }) : [];
+  if (listed.length > 0) return listed;
+  const badge = staffBuildBadge(step);
+  if (!badge) return [];
+  return [{
+    queueId: text(row?.queue_id) || null,
+    queueRequest: text(row?.queue_request) || badge.queue,
+    queueStatus: null,
+    connectionStatus: badge.status,
+    keyName: null,
+    keyPresent: null,
+    keyNeeded: badge.keyNeeded,
+  }];
 }
 
 export type StaffBuildBadge = {

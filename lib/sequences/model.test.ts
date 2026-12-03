@@ -4,6 +4,7 @@ import {
   SAVE_CONFLICT,
   WRONG_STATE,
   approvalBadge,
+  clientSequenceSettings,
   clientMayWrite,
   definitionForSave,
   diffLines,
@@ -232,8 +233,10 @@ test("a client card and step keep the setup estimate, and a save does not send s
     ref: "SEQ-1",
     status: "live",
     connection_status: "not_connected",
+    setting_up: true,
     setup_estimate: "usually about a week",
   });
+  assert.equal(card?.setting_up, true);
   assert.equal(card?.setup_estimate, "usually about a week");
   assert.equal(JSON.stringify(card).includes("connection_status"), false);
   assert.equal(JSON.stringify(card).includes("directory_codes"), false);
@@ -244,12 +247,14 @@ test("a client card and step keep the setup estimate, and a save does not send s
     client_label: "Inspection rating dropped",
     connection_status: "not_connected",
     directory_codes: ["dir:cqc"],
+    setting_up: true,
     setup_estimate: "usually about a week",
     queue_id: "q1",
     queue_request: "dir:cqc",
     key_needed: "A key",
     client_settings: { region: "Yorkshire", connection_status: "not_connected", directory_codes: ["dir:cqc"] },
   }]);
+  assert.equal(steps[0].setting_up, true);
   assert.equal(steps[0].setup_estimate, "usually about a week");
   assert.equal(JSON.stringify(steps[0]).includes("connection_status"), false);
   assert.equal(JSON.stringify(steps[0]).includes("directory_codes"), false);
@@ -264,4 +269,10 @@ test("a client card and step keep the setup estimate, and a save does not send s
   assert.equal(settingValueLabel("start_mode", "audience_led"), "Audience-led");
   assert.equal(settingValueLabel("watchlist_action", "wait_for_signal"), "Wait for a buying moment");
   assert.equal(settingValueLabel("watchlist_action", "enrich_now"), "Introduce them now");
+  const shown = clientSequenceSettings({
+    signal_chain: [{ client_label: "Hiring", signal_id: "sig_hire" }],
+    tone: "plain",
+  });
+  assert.equal(JSON.stringify(shown).includes("sig_hire"), false);
+  assert.equal(JSON.stringify(shown).includes("Hiring"), true);
 });

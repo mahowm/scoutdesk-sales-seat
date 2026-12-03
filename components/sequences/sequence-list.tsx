@@ -122,8 +122,8 @@ export function SequenceList() {
                 </div>
                 {card.client_label && card.name && card.client_label !== card.name ? <p className="text-sm text-muted">{card.name}</p> : null}
                 {startModeLabel(card.start_mode) ? <p className="mt-1 text-xs text-muted">{startModeLabel(card.start_mode)}</p> : null}
-                {clientSetupLine({ setup_estimate: card.setup_estimate }) ? (
-                  <p className="mt-1 text-sm text-muted">{clientSetupLine({ setup_estimate: card.setup_estimate })}</p>
+                {clientSetupLine({ setting_up: card.setting_up, setup_estimate: card.setup_estimate }) ? (
+                  <p className="mt-1 text-sm text-muted">{clientSetupLine({ setting_up: card.setting_up, setup_estimate: card.setup_estimate })}</p>
                 ) : null}
                 {card.audience_summary ? <p className="mt-2 text-sm">{card.audience_summary}</p> : null}
                 <p className="mt-3 text-sm text-muted">

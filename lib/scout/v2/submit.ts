@@ -79,7 +79,7 @@ export function applySignalResolution(sequence: HandoffSequence, resolved: Resol
     const internal = asRecord(row.internal);
     const ids = Array.isArray(internal?.signal_ids) ? internal.signal_ids.filter((id): id is string => typeof id === "string") : [];
     if (!internal || ids.length === 0) return step;
-    const directoryCodes = ids.flatMap((id) => resolved.byId[id]?.directory_codes ?? []);
+    const directoryCodes = ids.flatMap((id) => resolved.byId[id]?.source_refs ?? []);
     return { ...row, internal: { ...internal, directory_codes: directoryCodes } };
   });
   return { ...sequence, steps };

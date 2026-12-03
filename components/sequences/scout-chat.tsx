@@ -24,7 +24,6 @@ import {
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions } from "@/lib/scout/suggestions";
 import { HOMEWORK_LINE, transcriptEdition, V2_LOCKED_INTRO } from "@/lib/scout/v2/playbook";
-import { isMissingSequenceRpc } from "@/lib/sequences/model";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[]; id?: string };
 
@@ -292,10 +291,7 @@ export function ScoutChat({
     setBusy(true);
     const flagBody = await fetch("/api/scout").then((response) => response.json()).catch(() => ({})) as { playbook?: string };
     const flag = flagBody.playbook === "v2" ? "v2" : "v1";
-    let opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession, flag === "v2" ? "v2" : null));
-    if (flag === "v2" && opened.error && isMissingSequenceRpc(opened.error.code, opened.error.message)) {
-      opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession));
-    }
+    const opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession));
     const openResult = historyError(opened.error, opened.data);
     if (!openResult.ok) {
       setBanner(openResult.message);
