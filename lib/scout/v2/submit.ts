@@ -11,6 +11,65 @@ export function submitCountIssue(count: number): string | null {
   return null;
 }
 
+const START_MODES = new Set(["event_led", "audience_led"]);
+const WATCHLIST_ACTIONS = new Set(["wait_for_signal", "enrich_now"]);
+export const V2_STEP_TYPES = [
+  "signal",
+  "watchlist",
+  "company_check",
+  "research",
+  "find_contacts",
+  "qualify",
+  "assign_bdm",
+  "email_draft",
+  "linkedin_draft",
+  "call_brief",
+  "wait",
+  "branch",
+  "stop",
+] as const;
+
+/**
+ * Shape scout_create_sequence accepts: start_mode, watchlist_action, and a
+ * watchlist step in buying_moments. A bad value is rejected here so the
+ * model sees the reason instead of a raw 22023.
+ */
+export function alignHandoff(sequence: HandoffSequence): { sequence: HandoffSequence; error: string | null } {
+  const settings = { ...(asRecord(sequence.settings) ?? {}) };
+  const start = settings.start_mode;
+  if (start != null && start !== "" && !START_MODES.has(String(start))) {
+    return { sequence, error: "start_mode must be event_led or audience_led." };
+  }
+  const action = settings.watchlist_action;
+  if (action != null && action !== "" && !WATCHLIST_ACTIONS.has(String(action))) {
+    return { sequence, error: "watchlist_action must be wait_for_signal or enrich_now." };
+  }
+  if (start !== "audience_led" && action) {
+    return { sequence, error: "watchlist_action is only for an audience-led sequence." };
+  }
+  const steps = Array.isArray(sequence.steps) ? sequence.steps.map((step) => {
+    const row = asRecord(step);
+    if (!row || row.type !== "watchlist") return step;
+    return { ...row, lane: "buying_moments" };
+  }) : sequence.steps;
+  if (Array.isArray(steps)) {
+    for (const step of steps) {
+      const type = asRecord(step)?.type;
+      if (typeof type === "string" && type && !V2_STEP_TYPES.includes(type as (typeof V2_STEP_TYPES)[number])) {
+        return { sequence, error: `Step type ${type} is not used.` };
+      }
+    }
+  }
+  const watchlists = Array.isArray(steps) ? steps.filter((step) => asRecord(step)?.type === "watchlist") : [];
+  if (start === "audience_led" && watchlists.length !== 1) {
+    return { sequence, error: "An audience-led sequence needs one watchlist step." };
+  }
+  if (start !== "audience_led" && watchlists.length > 0) {
+    return { sequence, error: "A watchlist step is only for an audience-led sequence." };
+  }
+  return { sequence: { ...sequence, settings, steps }, error: null };
+}
+
 /** Copy directory codes onto the save payload only. The model result never includes them. */
 export function applySignalResolution(sequence: HandoffSequence, resolved: ResolvedSignals): HandoffSequence {
   if (!resolved.available || !Array.isArray(sequence.steps)) return sequence;

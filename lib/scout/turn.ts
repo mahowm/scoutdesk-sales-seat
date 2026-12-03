@@ -27,8 +27,8 @@ import { chooseWebsiteBrief, mentionedWebsite, publicLookup, readClientWebsite }
 import { guardClientText } from "@/lib/scout/v2/guard";
 import { resolvePlaybook, scoutPlaybook, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
-import { resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
-import { applySignalResolution, clientVisibleStep, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
+import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
+import { alignHandoff, applySignalResolution, clientVisibleStep, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
 
 const CONFIRMATION = "Your sequence is with our team for a final check.";
@@ -287,21 +287,33 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   }
 
   const memory = JSON.stringify(stripHidden(contextForMemory(context)) ?? {}).slice(0, 8000);
+  const salesCall = {
+    supabase,
+    clientId,
+    sessionId: ready.sessionId || null,
+    actAs,
+    industryKey: typeof asRecord(asRecord(context)?.client)?.industry_key === "string"
+      ? String(asRecord(asRecord(context)?.client)?.industry_key)
+      : null,
+  };
   let shortlist: unknown[] = [];
+  let websiteSummary = preRead.startsWith("No website") ? "" : preRead;
   if (playbook === "v2") {
-    try {
-      const listed = await supabase.schema("core").rpc("kb_industry_shortlist", { p_client_id: clientId });
-      const payload = listed.error ? null : listed.data;
-      const row = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as { results?: unknown } : null;
-      shortlist = Array.isArray(payload) ? payload : Array.isArray(row?.results) ? row.results : [];
-    } catch {
-      shortlist = [];
-    }
+    shortlist = await loadIndustryShortlist(salesCall);
+    const research = await researchCompany({ ...salesCall, purpose: "homework", domain: site || null });
+    const facts = Array.isArray(research.forModel.facts) ? research.forModel.facts : [];
+    const lines = facts.flatMap((item) => {
+      const fact = asRecord(item);
+      const value = fact?.value;
+      const shown = typeof value === "string" ? value : Array.isArray(value) ? value.filter((part) => typeof part === "string").join(", ") : "";
+      return shown ? [shown] : [];
+    });
+    if (lines.length > 0) websiteSummary = [websiteSummary, ...lines].filter(Boolean).join("\n");
   }
   const system = playbook === "v2"
     ? buildV2SystemPrompt({
       context,
-      websiteSummary: preRead.startsWith("No website") ? "" : preRead,
+      websiteSummary,
       memory,
       draft: ready.draft,
       callRequest: ready.callRequest,
@@ -358,7 +370,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           if (playbook === "v2" && tool.name === "search_signals") {
             const row = asRecord(tool.input);
             const outcome = await searchSignals({
-              supabase,
+              ...salesCall,
               callsSoFar: searches,
               query: row?.query,
               role: row?.role,
@@ -373,6 +385,17 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             hooks?.onPhase?.("building");
             return { ok: true };
           }
+          if (playbook === "v2" && tool.name === "research_company") {
+            const row = asRecord(tool.input);
+            const research = await researchCompany({
+              ...salesCall,
+              purpose: typeof row?.purpose === "string" ? row.purpose : "chat",
+              companyNumber: typeof row?.company_number === "string" ? row.company_number : null,
+              name: typeof row?.name === "string" ? row.name : null,
+              domain: typeof row?.domain === "string" ? row.domain : null,
+            });
+            return research.forModel;
+          }
           if (playbook === "v2" && tool.name !== "submit_sequences") {
             return { ok: false, note: "That action is not available on this database yet." };
           }
@@ -384,8 +407,13 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               toolFailed = true;
               return { ok: false, error: issue };
             }
-            const resolved = await resolveSignalIds(supabase, signalIdsIn(sequences[0]));
-            sequences[0] = applySignalResolution(sequences[0], resolved);
+            const aligned = alignHandoff(sequences[0]);
+            if (aligned.error) {
+              toolFailed = true;
+              return { ok: false, error: aligned.error };
+            }
+            const resolved = await resolveSignalIds(salesCall, signalIdsIn(aligned.sequence));
+            sequences[0] = applySignalResolution(aligned.sequence, resolved);
           }
           if (sequences.length === 0) {
             toolFailed = true;

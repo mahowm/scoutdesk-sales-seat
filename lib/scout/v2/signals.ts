@@ -78,9 +78,43 @@ export type SearchOutcome = {
   calledRpc: boolean;
 };
 
-/** The model sees the §6.8 shape. A fifth call is refused and does not hit the database. */
-export async function searchSignals(input: {
+export type SalesCall = {
   supabase: SupabaseClient;
+  clientId?: string | null;
+  sessionId?: string | null;
+  actAs?: string | null;
+  industryKey?: string | null;
+};
+
+function salesArgs(input: SalesCall): Record<string, unknown> {
+  return {
+    p_client_id: input.clientId || null,
+    p_act_as_session: input.actAs || null,
+  };
+}
+
+/** A client JWT calls the sales wrapper. core.* is not executable for authenticated. */
+export function scoutRpcKind(error: { code?: string | null; message?: string | null } | null): "ok" | "missing" | "denied" | "cap" | "bad" | "failed" {
+  if (!error) return "ok";
+  const code = error.code || "";
+  const message = error.message || "";
+  if (isMissingSequenceRpc(code, message)) return "missing";
+  if (code === "P0002" || code === "42501") return "denied";
+  if (/cap|too many|limit|rate/i.test(message)) return "cap";
+  if (code === "22023") return "bad";
+  return "failed";
+}
+
+function rpcNote(kind: ReturnType<typeof scoutRpcKind>, missing: string, cap: string): string {
+  if (kind === "missing") return missing;
+  if (kind === "denied") return "This sign-in cannot use that lookup.";
+  if (kind === "cap") return cap;
+  if (kind === "bad") return "The lookup was not accepted.";
+  return "The lookup did not complete.";
+}
+
+/** The model sees the §6.8 shape. A fifth call is refused and does not hit the database. */
+export async function searchSignals(input: SalesCall & {
   callsSoFar: number;
   query: unknown;
   role?: unknown;
@@ -102,19 +136,32 @@ export async function searchSignals(input: {
   if (query.length < 3 || query.length > 200) {
     return { calledRpc: false, forModel: { results: [], total_matches: 0, note: "Query must be 3 to 200 characters." } };
   }
-  const args: Record<string, unknown> = { p_query: query };
-  if (typeof input.role === "string" && input.role) args.p_role = input.role;
-  if (typeof input.lane === "string" && input.lane) args.p_lane = input.lane;
-  if (typeof input.region === "string" && input.region) args.p_region = input.region;
+  if (!input.clientId && !input.sessionId) {
+    return { calledRpc: false, forModel: { results: [], total_matches: 0, note: "Signal search needs a client or a session." } };
+  }
   const limit = typeof input.limit === "number" ? Math.min(10, Math.max(1, input.limit)) : 8;
-  args.p_limit = limit;
+  const args: Record<string, unknown> = {
+    ...salesArgs(input),
+    p_query: query,
+    p_role: typeof input.role === "string" && input.role ? input.role : null,
+    p_lane: typeof input.lane === "string" && input.lane ? input.lane : null,
+    p_region: typeof input.region === "string" && input.region ? input.region : null,
+    p_limit: limit,
+    p_industry_key: input.industryKey || null,
+    p_session_id: input.sessionId || null,
+  };
   try {
-    const { data, error } = await input.supabase.schema("core").rpc("kb_search_signals", args);
+    const { data, error } = await input.supabase.schema("sales").rpc("scout_search_signals", args);
     if (error) {
-      if (isMissingSequenceRpc(error.code, error.message)) {
-        return { calledRpc: false, forModel: { results: [], total_matches: 0, note: "Signal search is not available yet." } };
-      }
-      return { calledRpc: true, forModel: { results: [], total_matches: 0, note: "Signal search did not complete." } };
+      const kind = scoutRpcKind(error);
+      return {
+        calledRpc: kind !== "missing",
+        forModel: {
+          results: [],
+          total_matches: 0,
+          note: rpcNote(kind, "Signal search is not available yet.", "Search cap reached. Do not call search_signals again in this conversation."),
+        },
+      };
     }
     const row = asRecord(data);
     const raw = Array.isArray(data) ? data : Array.isArray(row?.results) ? row.results : [];
@@ -138,11 +185,15 @@ export async function searchSignals(input: {
 export type ResolvedSignals = { available: boolean; byId: Record<string, { directory_codes: string[]; connector: string | null }> };
 
 /** Directory codes stay on the server. A missing resolver does not invent any. */
-export async function resolveSignalIds(supabase: SupabaseClient, ids: string[]): Promise<ResolvedSignals> {
-  const unique = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+export async function resolveSignalIds(input: SalesCall, ids: string[]): Promise<ResolvedSignals> {
+  const unique = [...new Set(ids.map((id) => id.trim()).filter(Boolean))].slice(0, 50);
   if (unique.length === 0) return { available: true, byId: {} };
+  if (!input.clientId) return { available: false, byId: {} };
   try {
-    const { data, error } = await supabase.schema("core").rpc("kb_resolve_signal_ids", { p_signal_ids: unique });
+    const { data, error } = await input.supabase.schema("sales").rpc("scout_resolve_signal_ids", {
+      ...salesArgs(input),
+      p_ids: unique,
+    });
     if (error) return { available: false, byId: {} };
     const rows = Array.isArray(data) ? data : Array.isArray(asRecord(data)?.results) ? asRecord(data)?.results as unknown[] : [];
     const byId: ResolvedSignals["byId"] = {};
@@ -151,10 +202,69 @@ export async function resolveSignalIds(supabase: SupabaseClient, ids: string[]):
       const id = text(row?.signal_id);
       if (!id) continue;
       const codes = Array.isArray(row?.directory_codes) ? row.directory_codes.filter((code): code is string => typeof code === "string") : [];
-      byId[id] = { directory_codes: codes, connector: text(row?.connector) || null };
+      byId[id] = { directory_codes: codes, connector: null };
     }
     return { available: true, byId };
   } catch {
     return { available: false, byId: {} };
+  }
+}
+
+/** Up to 15 rows. The wrapper defaults the industry when p_industry_key is null. */
+export async function loadIndustryShortlist(input: SalesCall): Promise<unknown[]> {
+  if (!input.clientId) return [];
+  try {
+    const listed = await input.supabase.schema("sales").rpc("scout_industry_shortlist", {
+      ...salesArgs(input),
+      p_industry_key: input.industryKey || null,
+      p_limit: 15,
+    });
+    if (listed.error) return [];
+    const payload = listed.data;
+    const row = asRecord(payload);
+    return Array.isArray(payload) ? payload : Array.isArray(row?.results) ? row.results : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Client-safe research facts. Directory codes and the internal block stay off the model result. */
+export async function researchCompany(input: SalesCall & {
+  companyNumber?: string | null;
+  name?: string | null;
+  domain?: string | null;
+  purpose?: string | null;
+}): Promise<{ forModel: Record<string, unknown>; calledRpc: boolean }> {
+  if (!input.clientId && !input.sessionId) {
+    return { calledRpc: false, forModel: { ok: false, note: "Research needs a client or a session." } };
+  }
+  try {
+    const { data, error } = await input.supabase.schema("sales").rpc("scout_research_company", {
+      ...salesArgs(input),
+      p_company_number: input.companyNumber || null,
+      p_name: input.name || null,
+      p_domain: input.domain || null,
+      p_purpose: input.purpose || "homework",
+      p_session_id: input.sessionId || null,
+    });
+    if (error) {
+      const kind = scoutRpcKind(error);
+      return {
+        calledRpc: kind !== "missing",
+        forModel: { ok: false, note: rpcNote(kind, "The registry profile is not available yet.", "Research cap reached. Do not call research_company again in this conversation.") },
+      };
+    }
+    const row = asRecord(data);
+    const facts = Array.isArray(row?.facts) ? row.facts.flatMap((item) => {
+      const fact = asRecord(item);
+      const value = fact?.value;
+      const key = text(fact?.fact_key);
+      if (!fact || !key) return [];
+      if (/directory|vendor|source|connector/i.test(key)) return [];
+      return [{ fact_key: key, value }];
+    }) : [];
+    return { calledRpc: true, forModel: { ok: true, status: text(row?.status) || "ready", facts } };
+  } catch {
+    return { calledRpc: false, forModel: { ok: false, note: "The registry profile is not available yet." } };
   }
 }

@@ -10,7 +10,8 @@ import { reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
 import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge } from "@/lib/scout/v2/setup";
 import { industryShortlist, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
-import { applySignalResolution, clientVisibleStep, submitCountIssue } from "@/lib/scout/v2/submit";
+import { alignHandoff, applySignalResolution, clientVisibleStep, submitCountIssue } from "@/lib/scout/v2/submit";
+import { V2_TOOLS } from "@/lib/scout/v2/tools";
 import { laneLabel, stepTypeLabel } from "@/lib/sequences/model";
 
 test("a new v2 chat uses the locked intro once and an in-flight v1 chat stays on v1", () => {
@@ -81,45 +82,62 @@ test("search_signals refuses a fifth call and does not show connection status to
   const missing = await searchSignals({
     supabase: {
       schema: () => ({
-        rpc: async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function core.kb_search_signals" } }),
+        rpc: async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function sales.scout_search_signals" } }),
       }),
     } as never,
+    clientId: "client-1",
     callsSoFar: 0,
     query: "contractor just won a big job",
   });
   assert.equal(missing.calledRpc, false);
   assert.match(String(missing.forModel.note), /not available yet/);
+  const seen: Array<{ name: string; args: Record<string, unknown> }> = [];
   const found = await searchSignals({
     supabase: {
       schema: () => ({
-        rpc: async () => ({
-          data: {
-            results: [{
-              signal_id: "sig_award",
-              name: "Award",
-              client_label: "New contract won",
-              detects: "An award",
-              roles: ["trigger"],
-              lane: "buying_moments",
-              coverage: { regions: ["UK"], note: null },
-              freshness: { cadence: "daily", lag_days: 1 },
-              source_type_id: "contract_awards",
-              connection_status: "not_connected",
-              weight: 0.8,
-            }],
-            total_matches: 1,
-          },
-          error: null,
-        }),
+        rpc: async (name: string, args: Record<string, unknown>) => {
+          seen.push({ name, args });
+          return {
+            data: {
+              results: [{
+                signal_id: "sig_award",
+                name: "Award",
+                client_label: "New contract won",
+                detects: "An award",
+                roles: ["trigger"],
+                lane: "buying_moments",
+                coverage: { regions: ["UK"], note: null },
+                freshness: { cadence: "daily", lag_days: 1 },
+                source_type_id: "contract_awards",
+                connection_status: "not_connected",
+                directory_codes: ["dir:contracts_finder"],
+                connectors: ["contracts"],
+                weight: 0.8,
+              }],
+              total_matches: 1,
+            },
+            error: null,
+          };
+        },
       }),
     } as never,
+    clientId: "client-1",
+    sessionId: "session-1",
+    actAs: "act-1",
     callsSoFar: 0,
     query: "contractor just won a big job",
   });
+  assert.equal(seen[0]?.name, "scout_search_signals");
+  assert.equal(seen[0]?.args.p_client_id, "client-1");
+  assert.equal(seen[0]?.args.p_session_id, "session-1");
+  assert.equal(seen[0]?.args.p_act_as_session, "act-1");
   const results = found.forModel.results as Array<{ connection_status: string; signal_id: string }>;
   assert.equal(results[0].signal_id, "sig_award");
   assert.equal(results[0].connection_status, "not_connected");
-  assert.equal("availability" in (found.forModel.results as Array<Record<string, unknown>>)[0], false);
+  const rawHit = (found.forModel.results as Array<Record<string, unknown>>)[0];
+  assert.equal("availability" in rawHit, false);
+  assert.equal("directory_codes" in rawHit, false);
+  assert.equal("connectors" in rawHit, false);
   const shown = guardClientText(`The connection_status is ${results[0].connection_status}.`);
   assert.equal(/connection_status|not_connected/i.test(shown.text), false);
 });
@@ -149,6 +167,15 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.equal(laneLabel("buying_moments", "event_led"), "Buying moments");
   assert.equal(laneLabel("buying_moments", null), "Buying moments");
   assert.equal(V2_SAVED_LINE, "I've sent it to the ScoutDesk team. They check every sequence before anything runs.");
+  const audience = alignHandoff({
+    settings: { start_mode: "audience_led", watchlist_action: "wait_for_signal" },
+    steps: [{ type: "watchlist", lane: "good_fit", client_label: "Care providers", client_settings: { summary: "Yorkshire care providers" }, internal: { audience: { description: "Ltd care providers" } } }],
+  });
+  assert.equal(audience.error, null);
+  assert.equal((audience.sequence.steps as Array<{ lane: string }>)[0].lane, "buying_moments");
+  assert.equal(alignHandoff({ settings: {}, steps: [{ type: "signal", client_label: "Hiring" }] }).error, null);
+  assert.match(alignHandoff({ settings: { start_mode: "soon" }, steps: [] }).error || "", /start_mode/);
+  assert.match(String(V2_TOOLS.find((tool) => tool.name === "submit_sequences")?.description), /watchlist/);
 });
 
 test("request-changes and reject need one of the eight review reasons", () => {
