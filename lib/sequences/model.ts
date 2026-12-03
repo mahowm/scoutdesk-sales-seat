@@ -33,6 +33,7 @@ export type SequenceLane = (typeof LANES)[number]["id"];
 
 export const STEP_TYPES = [
   { id: "signal", label: "Signal" },
+  { id: "watchlist", label: "Watchlist" },
   { id: "company_check", label: "Company check" },
   { id: "research", label: "Research" },
   { id: "find_contacts", label: "Find contacts" },
@@ -105,6 +106,7 @@ export type SequenceCard = {
   latest_version: number | null;
   latest_status: string | null;
   scout_session_id: string | null;
+  start_mode: string | null;
 };
 
 export type SequenceComment = {
@@ -252,6 +254,7 @@ export function parseCard(value: unknown): SequenceCard | null {
     latest_version: latest.version,
     latest_status: latest.status,
     scout_session_id: text(row.scout_session_id) || null,
+    start_mode: text(row.start_mode) || text(record(row.settings)?.start_mode) || null,
   };
 }
 
@@ -367,6 +370,18 @@ export function newStepKey(steps: SequenceStep[]): string {
 
 export function stepTypeLabel(type: string): string {
   return STEP_TYPES.find((item) => item.id === type)?.label || type.replaceAll("_", " ");
+}
+
+/** Audience-led sequences rename the first lane. There is no fifth lane. */
+export function laneLabel(id: string, startMode?: string | null): string {
+  if (id === "buying_moments" && startMode === "audience_led") return "Who we watch, and when";
+  return LANES.find((lane) => lane.id === id)?.label || "Buying moments";
+}
+
+export function startModeLabel(mode: string | null | undefined): string | null {
+  if (mode === "audience_led") return "Audience-led";
+  if (mode === "event_led") return "Event-led";
+  return null;
 }
 
 export function isStepType(type: string): type is StepTypeId {

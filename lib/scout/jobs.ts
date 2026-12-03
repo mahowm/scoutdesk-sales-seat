@@ -5,6 +5,7 @@ import { stripForClient } from "@/lib/scout/redact";
 import { splitSuggestions } from "@/lib/scout/suggestions";
 import { assistantClientMsgId, recordAssistantTurn, scoutHistoryEnabled } from "@/lib/scout/history";
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
+import { HOMEWORK_LINE } from "@/lib/scout/v2/playbook";
 import { publicEnv } from "@/lib/supabase/env";
 
 export const BUILDING_DRAFT = "Building your draft sequence…";
@@ -14,7 +15,8 @@ export const STALE_JOB_ERROR = "Scout could not reply just now. You can fill in 
 export type ScoutJob = {
   userId: string;
   status: "running" | "done" | "error";
-  phase: "thinking" | "building" | "done";
+  phase: "thinking" | "building" | "homework" | "done";
+  playbook?: "v1" | "v2";
   reply: string;
   updatedAt?: number;
   error?: string;
@@ -136,7 +138,8 @@ export async function executeScoutJob(input: {
         void writer.progress({ status: "running", phase: "thinking", reply: stripForClient(reply) });
       },
       onPhase: (phase) => {
-        void writer.progress({ status: "running", phase, reply: phase === "building" ? BUILDING_DRAFT : stripForClient(reply) });
+        const shown = phase === "building" ? BUILDING_DRAFT : phase === "homework" ? HOMEWORK_LINE : stripForClient(reply);
+        void writer.progress({ status: "running", phase, reply: shown });
       },
     });
   } catch {
@@ -170,6 +173,7 @@ export async function executeScoutJob(input: {
     error: saved ? undefined : result.body.error,
     manual: saved ? false : result.body.manual,
     handoff: saved ? true : result.body.handoff,
+    playbook: opened.playbook,
     sequences: result.body.sequences,
   });
 }

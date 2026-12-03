@@ -67,7 +67,7 @@ export function mentionedWebsite(text: string): string {
 }
 
 /** Up to two same-site pages that explain the business, taken from the homepage links. */
-export function keyPageUrls(html: string, pageUrl: string): string[] {
+export function keyPageUrls(html: string, pageUrl: string, limit = 2): string[] {
   let base: URL;
   try {
     base = new URL(pageUrl);
@@ -92,7 +92,7 @@ export function keyPageUrls(html: string, pageUrl: string): string[] {
   return found
     .sort((a, b) => b.score - a.score)
     .filter((item) => (seen.has(item.url) ? false : seen.add(item.url)))
-    .slice(0, 2)
+    .slice(0, limit)
     .map((item) => item.url);
 }
 
@@ -155,12 +155,12 @@ export function chooseWebsiteBrief(input: {
 }
 
 /** Homepage plus up to two key pages, as a short brief for Scout. */
-export async function readClientWebsite(rawUrl: string, lookupFn: LookupFn = publicLookup): Promise<string> {
+export async function readClientWebsite(rawUrl: string, lookupFn: LookupFn = publicLookup, extraPages = 2): Promise<string> {
   const signal = AbortSignal.timeout(12_000);
   const home = await fetchPublicPage(rawUrl, lookupFn, signal);
   if (!home.text) return "";
   const pages = [home];
-  for (const extra of keyPageUrls(home.html, home.url)) {
+  for (const extra of keyPageUrls(home.html, home.url, extraPages).slice(0, 29)) {
     try {
       const page = await fetchPublicPage(extra, lookupFn, signal);
       if (page.text) pages.push(page);

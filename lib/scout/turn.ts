@@ -23,7 +23,13 @@ import {
 } from "@/lib/scout/history";
 import { callRequestEnabled } from "@/lib/scout/call-request";
 import { normaliseWebsite, profileWebsiteEnabled } from "@/lib/sales/profile-website";
-import { chooseWebsiteBrief, mentionedWebsite, readClientWebsite } from "@/lib/scout/website";
+import { chooseWebsiteBrief, mentionedWebsite, publicLookup, readClientWebsite } from "@/lib/scout/website";
+import { guardClientText } from "@/lib/scout/v2/guard";
+import { resolvePlaybook, scoutPlaybook, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
+import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
+import { resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
+import { applySignalResolution, clientVisibleStep, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
+import { V2_TOOLS } from "@/lib/scout/v2/tools";
 
 const CONFIRMATION = "Your sequence is with our team for a final check.";
 
@@ -53,11 +59,12 @@ export type ScoutTurnResult = {
   body: {
     error?: string;
     manual?: boolean;
-    reply?: string;
-    suggestions?: string[];
-    handoff?: boolean;
-    sequences?: Array<{ ref: string; label: string; steps: string[] }>;
-  };
+  reply?: string;
+  suggestions?: string[];
+  handoff?: boolean;
+  playbook?: "v1" | "v2";
+  sequences?: Array<{ ref: string; label: string; steps: string[] }>;
+};
 };
 
 function withSuggestions(reply: string, extra?: Omit<ScoutTurnResult["body"], "reply" | "suggestions">): ScoutTurnResult["body"] {
@@ -96,7 +103,7 @@ function stubReply(messages: ScoutMessage[]): string {
 
 export type ScoutHooks = {
   onText?: (delta: string) => void;
-  onPhase?: (phase: "thinking" | "building") => void;
+  onPhase?: (phase: "thinking" | "building" | "homework") => void;
 };
 
 async function saveHandoff(
@@ -106,6 +113,7 @@ async function saveHandoff(
   sequences: HandoffSequence[],
   sessionId: string | null,
   beforeSubmit?: (saved: Array<{ ref: string; label: string; steps: string[] }>) => Promise<void>,
+  stepLabels: (sequence: HandoffSequence) => string[] = clientStepLabels,
 ): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean }> {
   const saved: Array<{ ref: string; label: string; steps: string[] }> = [];
   const versions: string[] = [];
@@ -124,7 +132,7 @@ async function saveHandoff(
     const versionId = typeof row?.version_id === "string" ? row.version_id : "";
     const entry = payload.sequences[0];
     const label = typeof entry?.client_label === "string" ? entry.client_label : typeof entry?.name === "string" ? entry.name : "Sequence";
-    saved.push({ ref, label, steps: clientStepLabels(entry) });
+    saved.push({ ref, label, steps: stepLabels(entry) });
     if (!versionId) submitted = false;
     else versions.push(versionId);
   }
@@ -155,6 +163,9 @@ type ScoutReady = {
   env?: Record<string, string | undefined>;
   websiteMemory?: WebsiteMemory;
   jobId?: string;
+  stickyPlaybook: "v1" | "v2" | null;
+  draft: unknown;
+  playbook?: "v1" | "v2";
 };
 
 export async function openScoutTurn(input: {
@@ -211,6 +222,8 @@ export async function openScoutTurn(input: {
     callRequest: callRequestEnabled(input.env),
     env: input.env,
     websiteMemory: input.websiteMemory,
+    stickyPlaybook: body.playbook === "v1" || body.playbook === "v2" ? body.playbook : null,
+    draft: body.draft ?? null,
   };
 }
 
@@ -227,8 +240,15 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const storedHistory = historyOn ? historyFromContext(context) : null;
   const historyMessages = storedHistory ? modelMessagesFromHistory(storedHistory.messages, HISTORY_MODEL_CAP) : [];
   const messages = historyOn ? historyMessages : ready.messages;
+  const playbook = resolvePlaybook({
+    flag: scoutPlaybook(ready.env),
+    sticky: ready.stickyPlaybook,
+    hasPriorAssistant: messages.some((item) => item.role === "assistant"),
+  });
+  ready.playbook = playbook;
   const latestFromHistory = [...historyMessages].reverse().find((item) => item.role === "user")?.content || "";
   if (historyOn) ready.latestUser = latestFromHistory;
+  if (playbook === "v2") hooks?.onPhase?.("homework");
   const stored = ready.sessionId && ready.websiteMemory
     ? await ready.websiteMemory.recall(ready.userId, ready.sessionId)
     : null;
@@ -239,7 +259,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const sameStored = Boolean(stored && site && stored.url.replace(/\/$/, "") === site.replace(/\/$/, "") && !given);
   if (site && !sameStored) {
     try {
-      fetched = await readClientWebsite(site);
+      fetched = await readClientWebsite(site, publicLookup, playbook === "v2" ? 7 : 2);
     } catch {
       fetched = "";
     }
@@ -267,8 +287,28 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   }
 
   const memory = JSON.stringify(stripHidden(contextForMemory(context)) ?? {}).slice(0, 8000);
-  const system = `${buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest })}${historyOn ? `\n\n${HISTORY_DATA_NOTE}` : ""}`;
-  const modelMessages = messages.length > 0 ? messages : [{ role: "user" as const, content: OPENING }];
+  let shortlist: unknown[] = [];
+  if (playbook === "v2") {
+    try {
+      const listed = await supabase.schema("core").rpc("kb_industry_shortlist", { p_client_id: clientId });
+      const payload = listed.error ? null : listed.data;
+      const row = payload && typeof payload === "object" && !Array.isArray(payload) ? payload as { results?: unknown } : null;
+      shortlist = Array.isArray(payload) ? payload : Array.isArray(row?.results) ? row.results : [];
+    } catch {
+      shortlist = [];
+    }
+  }
+  const system = playbook === "v2"
+    ? buildV2SystemPrompt({
+      context,
+      websiteSummary: preRead.startsWith("No website") ? "" : preRead,
+      memory,
+      draft: ready.draft,
+      callRequest: ready.callRequest,
+      shortlist,
+    })
+    : `${buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest })}${historyOn ? `\n\n${HISTORY_DATA_NOTE}` : ""}`;
+  const modelMessages = messages.length > 0 ? messages : [{ role: "user" as const, content: playbook === "v2" ? "The client has just opened Talk to Scout. Send your first message now." : OPENING }];
   const attachSession = historyOn ? ready.sessionId : null;
   const rememberReply = async (rows: Array<{ ref: string; label: string; steps: string[] }>) => {
     if (!attachSession || !ready.jobId) return;
@@ -277,7 +317,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       sessionId: attachSession,
       actAs,
       clientMsgId: assistantClientMsgId(ready.jobId),
-      content: savedReviewConfirmation(rows),
+      content: playbook === "v2" ? V2_SAVED_LINE : savedReviewConfirmation(rows),
       suggestions: [],
     });
   };
@@ -298,6 +338,8 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
 
   const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; duplicate: boolean } | null } = { current: null };
   let toolFailed = false;
+  let searches = 0;
+  const confirmSaved = (rows: Array<{ label?: string; ref?: string }>) => (playbook === "v2" ? V2_SAVED_LINE : savedReviewConfirmation(rows));
   let completion = "";
   try {
     completion = llm.stub
@@ -310,10 +352,41 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         messages: modelMessages,
         effort: llm.effort,
         fetchImpl: ready.fetchImpl,
+        tools: playbook === "v2" ? V2_TOOLS : undefined,
         onText: hooks?.onText,
         onTool: async (tool) => {
+          if (playbook === "v2" && tool.name === "search_signals") {
+            const row = asRecord(tool.input);
+            const outcome = await searchSignals({
+              supabase,
+              callsSoFar: searches,
+              query: row?.query,
+              role: row?.role,
+              lane: row?.lane,
+              region: row?.region,
+              limit: row?.limit,
+            });
+            if (searches < 4) searches += 1;
+            return outcome.forModel;
+          }
+          if (playbook === "v2" && tool.name === "update_draft") {
+            hooks?.onPhase?.("building");
+            return { ok: true };
+          }
+          if (playbook === "v2" && tool.name !== "submit_sequences") {
+            return { ok: false, note: "That action is not available on this database yet." };
+          }
           hooks?.onPhase?.("building");
           const sequences = sequencesFromTool(tool.input);
+          if (playbook === "v2") {
+            const issue = submitCountIssue(sequences.length);
+            if (issue) {
+              toolFailed = true;
+              return { ok: false, error: issue };
+            }
+            const resolved = await resolveSignalIds(supabase, signalIdsIn(sequences[0]));
+            sequences[0] = applySignalResolution(sequences[0], resolved);
+          }
           if (sequences.length === 0) {
             toolFailed = true;
             return { ok: false, error: "No sequence was included." };
@@ -336,7 +409,15 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             };
           }
           try {
-            const saved = await saveHandoff(supabase, clientId, actAs, sequences, attachSession, rememberReply);
+            const saved = await saveHandoff(
+              supabase,
+              clientId,
+              actAs,
+              sequences,
+              attachSession,
+              rememberReply,
+              playbook === "v2" ? (sequence) => (Array.isArray(sequence.steps) ? sequence.steps.map(clientVisibleStep).filter(Boolean) : []) : undefined,
+            );
             savedBox.current = { ...saved, duplicate: false };
             if (ready.sessionId && ready.saveMemory && saved.saved.length > 0) {
               const rows: SavedSequence[] = saved.saved.map((item) => ({ ...item, submitted: saved.submitted }));
@@ -360,7 +441,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       return {
         status: 200,
         body: {
-          ...withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : savedReviewConfirmation(done.saved), {
+          ...withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : confirmSaved(done.saved), {
             handoff: true,
             manual: false,
             sequences: done.saved,
@@ -375,10 +456,11 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     const done = savedBox.current;
     const saved = done !== null && done.saved.length > 0;
     let reply = withoutUnsavedClaims(stripForClient(completion), saved).trim();
+    if (playbook === "v2") reply = guardClientText(reply).text;
     if (done && done.saved.length > 0) {
       return {
         status: 200,
-        body: withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : savedReviewConfirmation(done.saved), {
+        body: withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : confirmSaved(done.saved), {
           handoff: true,
           manual: false,
           sequences: done.saved,

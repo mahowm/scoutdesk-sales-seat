@@ -359,7 +359,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
 
       <section className="grid gap-3">
         <h2 className="font-serif text-2xl">Steps</h2>
-        <StepEditor steps={steps} disabled={!editable || busy} onChange={setSteps} />
+        <StepEditor steps={steps} disabled={!editable || busy} onChange={setSteps} startMode={card?.start_mode} />
         {Object.entries(settings).some(([key, value]) => key !== "suggested_link" && typeof value === "string") ? (
           <div className="card grid gap-2 p-4">
             <h3 className="font-semibold">Settings</h3>
