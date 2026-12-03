@@ -98,6 +98,9 @@ export type SequenceCard = {
   linked_sequence: SequenceLink | null;
   pending_link: PendingLink | null;
   leads_last_30_days: number | null;
+  /** Absent on databases before 0089b. Null when the sequence is not live. */
+  in_pipeline_last_30_days?: number | null;
+  ready_last_30_days?: number | null;
   live_version: number | null;
   latest_version: number | null;
   latest_status: string | null;
@@ -127,6 +130,14 @@ function record(value: unknown): Record<string, unknown> | null {
 
 function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+/** undefined when the key was not sent. null when the sequence is not live. */
+function countField(row: Record<string, unknown>, key: string): number | null | undefined {
+  if (!Object.prototype.hasOwnProperty.call(row, key)) return undefined;
+  const value = row[key];
+  if (value === null) return null;
+  return typeof value === "number" ? value : undefined;
 }
 
 export function isMissingSequenceRpc(code?: string | null, message?: string | null): boolean {
@@ -235,6 +246,8 @@ export function parseCard(value: unknown): SequenceCard | null {
     linked_sequence: linkOf(row.linked_sequence),
     pending_link: parsePendingLink(row.pending_link),
     leads_last_30_days: typeof row.leads_last_30_days === "number" ? row.leads_last_30_days : null,
+    in_pipeline_last_30_days: countField(row, "in_pipeline_last_30_days"),
+    ready_last_30_days: countField(row, "ready_last_30_days"),
     live_version: live.version,
     latest_version: latest.version,
     latest_status: latest.status,
@@ -442,6 +455,40 @@ export function leadsLine(card: Pick<SequenceCard, "status" | "leads_last_30_day
   if (card.status !== "live" || card.leads_last_30_days == null) return null;
   const count = card.leads_last_30_days;
   return count === 1 ? "1 lead in the last 30 days" : `${count} leads in the last 30 days`;
+}
+
+export const SEQUENCE_COUNT_WINDOW = "Last 30 days";
+
+export function pipelineLine(count: number): string {
+  return count === 1 ? "1 going into the pipeline" : `${count} going into the pipeline`;
+}
+
+export function readyLine(count: number): string {
+  return count === 1 ? "1 ready to work" : `${count} ready to work`;
+}
+
+export type SequenceCountView =
+  | { kind: "fallback"; text: string }
+  | { kind: "split"; pipeline: string; ready: string; readyHref: "/leads" | null };
+
+/**
+ * Two counts when 0089b sent them. The old single line when those keys are
+ * absent. Nothing when the sequence is not live.
+ */
+export function sequenceCountView(card: Pick<SequenceCard, "status" | "leads_last_30_days" | "in_pipeline_last_30_days" | "ready_last_30_days">): SequenceCountView | null {
+  const pipeline = card.in_pipeline_last_30_days;
+  const ready = card.ready_last_30_days;
+  if (pipeline === undefined || ready === undefined) {
+    const text = leadsLine(card);
+    return text ? { kind: "fallback", text } : null;
+  }
+  if (card.status !== "live" || pipeline === null || ready === null) return null;
+  return {
+    kind: "split",
+    pipeline: pipelineLine(pipeline),
+    ready: readyLine(ready),
+    readyHref: ready > 0 ? "/leads" : null,
+  };
 }
 
 export function displayTitle(card: Pick<SequenceCard, "name" | "client_label">): string {
