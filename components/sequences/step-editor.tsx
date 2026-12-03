@@ -16,17 +16,20 @@ import {
   type DragStartEvent,
 } from "@dnd-kit/core";
 import { Button } from "@/components/ui";
-import { LANES, STEP_TYPES, newStepKey, placeStep, stepTypeLabel, type SequenceStep, type StepTypeId } from "@/lib/sequences/model";
+import { LANES, STEP_TYPES, laneLabel, newStepKey, placeStep, stepTypeLabel, type SequenceStep, type StepTypeId } from "@/lib/sequences/model";
+import { clientSetupLine } from "@/lib/scout/v2/setup";
 import { cx } from "@/components/ui";
 
 export function StepEditor({
   steps,
   disabled,
   onChange,
+  startMode = null,
 }: {
   steps: SequenceStep[];
   disabled: boolean;
   onChange: (steps: SequenceStep[]) => void;
+  startMode?: string | null;
 }) {
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [addType, setAddType] = useState<StepTypeId>("qualify");
@@ -76,7 +79,7 @@ export function StepEditor({
           <Lane
             key={lane.id}
             id={lane.id}
-            label={lane.label}
+            label={laneLabel(lane.id, startMode)}
             steps={steps.filter((step) => step.lane === lane.id)}
             disabled={disabled}
             onLabel={(key, client_label) => onChange(steps.map((item) => item.key === key ? { ...item, client_label } : item))}
@@ -169,7 +172,11 @@ function StepRow({
         ::
       </button>
       <div className="min-w-0 flex-1">
-        <p className="text-xs uppercase tracking-wide text-muted">{stepTypeLabel(step.type)}</p>
+        {step.type === "watchlist" ? null : <p className="text-xs uppercase tracking-wide text-muted">{stepTypeLabel(step.type)}</p>}
+        {step.type === "watchlist" && typeof step.client_settings.summary === "string" && step.client_settings.summary.trim() ? (
+          <p className="text-sm">{step.client_settings.summary}</p>
+        ) : null}
+        {clientSetupLine(step) ? <p className="mt-1 text-sm text-muted">{clientSetupLine(step)}</p> : null}
         <input
           className="input mt-1"
           value={step.client_label}

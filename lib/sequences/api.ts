@@ -238,20 +238,35 @@ export function adminApproveSequence(
   });
 }
 
-export function adminRequestChanges(supabase: SupabaseClient, input: { versionId: string; note: string; stepKey?: string | null }) {
-  return staffCall(supabase, SEQUENCE_RPC.adminChanges, {
+export async function adminRequestChanges(supabase: SupabaseClient, input: { versionId: string; note: string; stepKey?: string | null; reason?: string | null }) {
+  const base = {
     p_version_id: input.versionId,
     p_note: input.note,
     p_step_key: input.stepKey || null,
-  });
+  };
+  if (!input.reason) return staffCall(supabase, SEQUENCE_RPC.adminChanges, base);
+  try {
+    return await staffCall(supabase, SEQUENCE_RPC.adminChanges, { ...base, p_review_reason_code: input.reason });
+  } catch (err) {
+    if (err instanceof SequenceError && err.missing) {
+      return staffCall(supabase, SEQUENCE_RPC.adminChanges, { ...base, p_note: `Review reason: ${input.reason}. ${input.note}` });
+    }
+    throw err;
+  }
 }
 
-export function adminRejectSequence(supabase: SupabaseClient, input: { versionId: string; reason: string; note: string }) {
-  return staffCall(supabase, SEQUENCE_RPC.adminReject, {
+export async function adminRejectSequence(supabase: SupabaseClient, input: { versionId: string; reason: string; note: string }) {
+  const base = {
     p_version_id: input.versionId,
     p_reason: input.reason,
     p_note: input.note,
-  });
+  };
+  try {
+    return await staffCall(supabase, SEQUENCE_RPC.adminReject, { ...base, p_review_reason_code: input.reason });
+  } catch (err) {
+    if (err instanceof SequenceError && err.missing) return staffCall(supabase, SEQUENCE_RPC.adminReject, base);
+    throw err;
+  }
 }
 
 export function staffPauseSequence(supabase: SupabaseClient, sequenceId: string, reason: string) {
