@@ -7,6 +7,7 @@ import { BRAND_NAME } from "@/lib/brand";
 import { useDesk } from "@/components/desk-provider";
 import { ScoutChat } from "@/components/sequences/scout-chat";
 import { ScoutSequencePanel } from "@/components/sequences/scout-panel";
+import { SequenceCounts } from "@/components/sequences/sequence-counts";
 import { Button, EmptyState, Notice } from "@/components/ui";
 import { formatWhen } from "@/lib/format";
 import { listSequences } from "@/lib/sequences/api";
@@ -14,7 +15,6 @@ import {
   SEQUENCE_STATUSES,
   clientMayWrite,
   displayTitle,
-  leadsLine,
   linkKindLabel,
   parseCards,
   pendingLabel,
@@ -110,11 +110,10 @@ export function SequenceList() {
       <ul className="grid gap-3">
         {cards.map((card) => {
           const pending = pendingLabel(card.pending_update_status);
-          const leads = leadsLine(card);
           const linked = card.linked_sequence;
           return (
-            <li key={card.sequence_id || card.ref}>
-              <Link href={`/sequences/${card.ref || card.sequence_id}`} className="card block p-4 hover:outline hover:outline-1 hover:outline-copper">
+            <li key={card.sequence_id || card.ref} className="card p-4">
+              <Link href={`/sequences/${card.ref || card.sequence_id}`} className="block hover:text-ink">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <h2 className="font-serif text-2xl">{displayTitle(card)}</h2>
                   <span className="rounded-full bg-moss px-2 py-1 text-xs text-pine">{card.status_label}</span>
@@ -134,8 +133,8 @@ export function SequenceList() {
                   </p>
                 ) : null}
                 {pendingLinkLine(card.pending_link) ? <p className="mt-1 text-sm">{pendingLinkLine(card.pending_link)}</p> : null}
-                {leads ? <p className="mt-1 text-sm">{leads}</p> : null}
               </Link>
+              <SequenceCounts card={card} />
             </li>
           );
         })}

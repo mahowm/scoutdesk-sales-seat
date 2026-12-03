@@ -9,6 +9,9 @@ import {
   diffLines,
   displayTitle,
   leadsLine,
+  pipelineLine,
+  readyLine,
+  sequenceCountView,
   LINK_WITHDRAW_FIRST,
   linkCallArgs,
   linkResultNotice,
@@ -97,6 +100,62 @@ test("cards show the ref, the pending update, and leads only when live", () => {
   assert.equal(card!.last_edited_by, "Ada");
   assert.equal(leadsLine({ status: "draft", leads_last_30_days: 0 }), null);
   assert.equal(leadsLine({ status: "paused", leads_last_30_days: null }), null);
+});
+
+test("a live card shows companies in the pipeline and leads ready to work", () => {
+  const both = parseCard({
+    sequence_id: "s1",
+    ref: "SEQ-1",
+    status: "live",
+    in_pipeline_last_30_days: 20,
+    ready_last_30_days: 2,
+    leads_last_30_days: 9,
+  });
+  assert.equal(pipelineLine(1), "1 going into the pipeline");
+  assert.equal(readyLine(1), "1 ready to work");
+  assert.deepEqual(sequenceCountView(both!), {
+    kind: "split",
+    pipeline: "20 going into the pipeline",
+    ready: "2 ready to work",
+    readyHref: "/leads",
+  });
+
+  const zeros = parseCard({
+    sequence_id: "s2",
+    ref: "SEQ-2",
+    status: "live",
+    in_pipeline_last_30_days: 0,
+    ready_last_30_days: 0,
+    leads_last_30_days: 0,
+  });
+  assert.deepEqual(sequenceCountView(zeros!), {
+    kind: "split",
+    pipeline: "0 going into the pipeline",
+    ready: "0 ready to work",
+    readyHref: null,
+  });
+
+  const missing = parseCard({
+    sequence_id: "s3",
+    ref: "SEQ-3",
+    status: "live",
+    leads_last_30_days: 3,
+  });
+  assert.equal(missing!.in_pipeline_last_30_days, undefined);
+  assert.equal(missing!.ready_last_30_days, undefined);
+  assert.deepEqual(sequenceCountView(missing!), { kind: "fallback", text: "3 leads in the last 30 days" });
+
+  const idle = parseCard({
+    sequence_id: "s4",
+    ref: "SEQ-4",
+    status: "draft",
+    in_pipeline_last_30_days: null,
+    ready_last_30_days: null,
+    leads_last_30_days: null,
+  });
+  assert.equal(idle!.in_pipeline_last_30_days, null);
+  assert.equal(idle!.ready_last_30_days, null);
+  assert.equal(sequenceCountView(idle!), null);
 });
 
 test("a save conflict, a wrong-state action, and a rejected step stay clear", () => {

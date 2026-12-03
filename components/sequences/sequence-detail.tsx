@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { useDesk } from "@/components/desk-provider";
+import { SequenceCounts } from "@/components/sequences/sequence-counts";
 import { StepEditor } from "@/components/sequences/step-editor";
 import { Button, Field, Notice } from "@/components/ui";
 import { formatWhen } from "@/lib/format";
@@ -252,6 +253,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
         <div>
           <h1 className="font-serif text-3xl">{displayTitle(card)}</h1>
           <p className="mt-1 text-sm text-muted">{refVersion(card)} · {card.status_label}</p>
+          <SequenceCounts card={card} />
         </div>
         {writable ? (
           <div className="flex flex-wrap gap-2">
