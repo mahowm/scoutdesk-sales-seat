@@ -9,6 +9,15 @@ export function isNotAClientUser(message: string | null | undefined): boolean {
   return /not a client user/i.test(message ?? "");
 }
 
+/**
+ * list_act_as_sessions is for the account owner. Members are refused, and a
+ * staff session acting as someone else is refused too, so the desk does not ask.
+ */
+export function shouldListActAsHistory(input: { role: string | null | undefined; actingAs: boolean }): boolean {
+  if (input.actingAs) return false;
+  return (input.role || "").trim().toLowerCase() === "admin";
+}
+
 /** list_act_as_sessions is for client admins. Staff, and other roles, are refused. */
 export function isActAsHistoryRefused(message: string | null | undefined): boolean {
   const text = message ?? "";

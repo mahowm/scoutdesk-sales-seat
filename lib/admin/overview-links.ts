@@ -1,3 +1,4 @@
+import { reviewFilterHref } from "@/lib/admin/review-filter";
 import { londonDate } from "@/lib/format";
 
 /** First of the London month, as YYYY-MM-DD, for the spend and leads date filters. */
@@ -29,8 +30,9 @@ export function overviewMetricHref(metric: OverviewMetric, now = new Date()): st
     case "leads_month":
       return `/admin/leads?from=${month}&to=${today}`;
     case "awaiting_signoff":
+      return reviewFilterHref("awaiting_signoff");
     case "approved_unpublished":
-      return "/admin/review";
+      return reviewFilterHref("approved_unpublished");
     case "company_checks":
       return "/admin/company-checks";
     case "spend_today":

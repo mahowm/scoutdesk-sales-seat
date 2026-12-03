@@ -23,7 +23,7 @@ import { readAccessHint } from "@/lib/auth/access-status";
 import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
 import { routeForNextStep } from "@/lib/signup/flow";
 import { SecurityBanner } from "@/components/auth/security-banner";
-import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, sidebarIdentity, staffMayOpen } from "@/lib/sales/routing";
+import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, shouldListActAsHistory, sidebarIdentity, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
@@ -213,9 +213,11 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   }, [supabase, profile, actAsSession]);
 
   useEffect(() => {
-    if (!sales || staffWithoutClient || !profile) {
+    const role = profile?.memberships?.[0]?.role;
+    const actingAs = Boolean(actAsSession || profile?.acting_as);
+    if (!sales || staffWithoutClient || !profile || !shouldListActAsHistory({ role, actingAs })) {
       setShowHistory(false);
-      setHistoryChecked(staffWithoutClient);
+      setHistoryChecked(Boolean(staffWithoutClient || profile));
       return;
     }
     let cancelled = false;
@@ -236,7 +238,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [sales, staffWithoutClient, profile]);
+  }, [sales, staffWithoutClient, profile, actAsSession]);
 
   useEffect(() => {
     if (!sales || !profile) return;

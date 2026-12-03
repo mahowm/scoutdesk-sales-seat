@@ -9,6 +9,7 @@ import {
   clientHomeDuringActAs,
   isInternalSpendLabel,
   isActAsHistoryRefused,
+  shouldListActAsHistory,
   postAuthDestination,
   seatHeaderLine,
   sidebarIdentity,
@@ -163,4 +164,9 @@ test("act-as history is hidden when the call is refused", () => {
   assert.equal(isActAsHistoryRefused("client admins only"), true);
   assert.equal(isActAsHistoryRefused("not a client user"), true);
   assert.equal(isActAsHistoryRefused("lead not found"), false);
+  assert.equal(shouldListActAsHistory({ role: "admin", actingAs: false }), true);
+  assert.equal(shouldListActAsHistory({ role: "member", actingAs: false }), false);
+  assert.equal(shouldListActAsHistory({ role: "approver", actingAs: false }), false);
+  assert.equal(shouldListActAsHistory({ role: "admin", actingAs: true }), false);
+  assert.equal(shouldListActAsHistory({ role: null, actingAs: false }), false);
 });

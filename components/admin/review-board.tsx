@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { canPublish, canSignoff } from "@/lib/admin/access";
+import { reviewQueueParam, reviewRowMatches } from "@/lib/admin/review-filter";
 import { adminPublishLead, adminReviewQueue, adminSignoffLead } from "@/lib/admin/api";
 import { cardContract, glanceFromRow } from "@/lib/admin/bdm-lead";
 import { signoffNoteError, signoffResultLabel, type SignoffDecision } from "@/lib/admin/signoff";
@@ -17,7 +19,16 @@ import { asText } from "@/lib/sales/present";
 
 type Result = { id: string; company: string; ok: boolean; message: string };
 
+const REVIEW_FILTERS = [
+  { id: "", label: "All" },
+  { id: "awaiting_signoff", label: "Awaiting sign-off" },
+  { id: "approved_unpublished", label: "Approved, not published" },
+  { id: "on_hold", label: "On hold" },
+];
+
 export function ReviewBoard() {
+  const router = useRouter();
+  const pathname = usePathname();
   const { supabase, whoami } = useAdmin();
   const signoff = canSignoff(whoami.can);
   const publish = canPublish(whoami.can);
@@ -33,6 +44,8 @@ export function ReviewBoard() {
   const [results, setResults] = useState<Result[]>([]);
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
+  const [state, setState] = useState("");
+  const [stateReady, setStateReady] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -49,6 +62,25 @@ export function ReviewBoard() {
   }, [supabase, tick]);
 
   useEffect(() => {
+    const read = () => setState(reviewQueueParam(new URLSearchParams(window.location.search).get("state")));
+    read();
+    setStateReady(true);
+    window.addEventListener("popstate", read);
+    return () => window.removeEventListener("popstate", read);
+  }, []);
+
+  function chooseState(next: string) {
+    const value = reviewQueueParam(next);
+    setState(value);
+    setSelected([]);
+    const params = new URLSearchParams(window.location.search);
+    if (value) params.set("state", value);
+    else params.delete("state");
+    const query = params.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname);
+  }
+
+  useEffect(() => {
     if (!openId) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -57,7 +89,11 @@ export function ReviewBoard() {
     };
   }, [openId]);
 
-  const ids = useMemo(() => (rows ?? []).map((row) => String(row.lead_id ?? "")).filter(Boolean), [rows]);
+  const visible = useMemo(
+    () => (rows ?? []).filter((row) => reviewRowMatches(asText(row.queue), state)),
+    [rows, state],
+  );
+  const ids = useMemo(() => visible.map((row) => String(row.lead_id ?? "")).filter(Boolean), [visible]);
   const openIndex = openId ? ids.indexOf(openId) : -1;
   const allSelected = ids.length > 0 && ids.every((id) => selected.includes(id));
 
@@ -147,8 +183,13 @@ export function ReviewBoard() {
           ))}
         </ul>
       ) : null}
-      {rows && rows.length === 0 ? <p className="text-sm text-muted">Nothing is waiting.</p> : null}
-      {rows && rows.length > 0 ? (
+      <Field label="Status">
+        <select className="select max-w-xs" value={state} onChange={(event) => chooseState(event.target.value)}>
+          {REVIEW_FILTERS.map((item) => <option key={item.id || "all"} value={item.id}>{item.label}</option>)}
+        </select>
+      </Field>
+      {stateReady && rows && visible.length === 0 ? <p className="text-sm text-muted">Nothing is waiting.</p> : null}
+      {stateReady && visible.length > 0 ? (
         <div className="sticky top-0 z-10 -mx-4 border-b border-line bg-paper/95 px-4 py-3 backdrop-blur md:-mx-8 md:px-8">
           <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
             <input
@@ -174,7 +215,7 @@ export function ReviewBoard() {
         </div>
       ) : null}
       <div className="grid gap-3">
-        {(rows ?? []).map((row) => {
+        {(stateReady ? visible : []).map((row) => {
           const leadId = String(row.lead_id ?? "");
           const counts = glanceFromRow(row).counts;
           const contract = cardContract(row, null);

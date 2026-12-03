@@ -11,8 +11,8 @@ test("overview cards link to the existing admin pages, with the date filters tho
   assert.equal(overviewMetricHref("leads_month", evening), "/admin/leads?from=2026-12-01&to=2026-12-03");
   assert.equal(overviewMetricHref("spend_today", evening), "/admin/spend?from=2026-12-03&to=2026-12-03");
   assert.equal(overviewMetricHref("spend_month", afterMidnightLondon), "/admin/spend?from=2026-04-01&to=2026-04-01");
-  assert.equal(overviewMetricHref("awaiting_signoff"), "/admin/review");
-  assert.equal(overviewMetricHref("approved_unpublished"), "/admin/review");
+  assert.equal(overviewMetricHref("awaiting_signoff"), "/admin/review?state=awaiting_signoff");
+  assert.equal(overviewMetricHref("approved_unpublished"), "/admin/review?state=approved_unpublished");
   assert.equal(overviewMetricHref("company_checks"), "/admin/company-checks");
   assert.equal(overviewMetricHref("clients"), "/admin/clients");
   assert.equal(overviewMetricHref("sequences"), "/admin/sequences");
