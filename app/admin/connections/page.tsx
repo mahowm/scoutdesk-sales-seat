@@ -43,13 +43,13 @@ export default function AdminConnectionsPage() {
           rows={sources.map((row) => [String(row.code || ""), String(row.name || ""), row.is_active ? "Yes" : "No", String(row.signals_total ?? 0), formatWhen(typeof row.last_signal_at === "string" ? row.last_signal_at : null)])}
         />
       </Section>
-      <Section title="Providers">
+      <Section id="providers" title="Providers">
         <SimpleTable
           columns={["Provider", "OK", "HTTP", "Checked"]}
           rows={providers.map((row) => [String(row.provider || ""), row.ok ? "Yes" : "No", String(row.http_status ?? "—"), formatWhen(typeof row.checked_at === "string" ? row.checked_at : null)])}
         />
       </Section>
-      <Section title="Agents">
+      <Section id="agents" title="Agents">
         <SimpleTable
           columns={["Name", "Kind", "Active", "Runs 24h", "Failed"]}
           rows={agents.map((row) => {
@@ -61,7 +61,7 @@ export default function AdminConnectionsPage() {
       <Section title="Vault keys">
         <SimpleTable columns={["Name", "Present"]} rows={vault.map((row) => [row.name, row.present])} />
       </Section>
-      <Section title="Cron jobs">
+      <Section id="cron" title="Cron jobs">
         <SimpleTable
           columns={["Name", "Schedule", "Active", "Failed 24h"]}
           rows={cron.map((row) => [String(row.name || ""), String(row.schedule || ""), row.active ? "Yes" : "No", String(row.failed_24h ?? 0)])}
@@ -72,9 +72,9 @@ export default function AdminConnectionsPage() {
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ id, title, children }: { id?: string; title: string; children: React.ReactNode }) {
   return (
-    <section className="grid gap-2">
+    <section id={id} className="grid scroll-mt-6 gap-2">
       <h2 className="font-serif text-2xl">{title}</h2>
       {children}
     </section>

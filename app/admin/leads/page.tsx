@@ -22,12 +22,22 @@ export default function AdminLeadsPage() {
   const [leadType, setLeadType] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [filtersReady, setFiltersReady] = useState(false);
   const [search, setSearch] = useState("");
   const [offset, setOffset] = useState(0);
   const [rows, setRows] = useState<AdminLeadListRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    setStates(params.get("states") || "");
+    setFrom(params.get("from") || "");
+    setTo(params.get("to") || "");
+    setFiltersReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!filtersReady) return;
     let cancelled = false;
     void adminListLeads(supabase, {
       states: states.split(",").map((item) => item.trim()).filter(Boolean),
@@ -49,7 +59,7 @@ export default function AdminLeadsPage() {
     return () => {
       cancelled = true;
     };
-  }, [supabase, states, clientId, source, leadType, from, to, search, offset]);
+  }, [filtersReady, supabase, states, clientId, source, leadType, from, to, search, offset]);
 
   const total = rows?.[0]?.total_count ?? 0;
 
