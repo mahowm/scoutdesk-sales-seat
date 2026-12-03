@@ -85,10 +85,10 @@ The picker blocks the action until one is chosen. If the RPC does not yet accept
 
 | RPC | Used for | If missing |
 |---|---|---|
-| `core.kb_industry_shortlist` | `{{industry_shortlist}}` | Empty shortlist ("none yet"). Planning rows are dropped when the RPC is present. |
-| `core.kb_search_signals` | `search_signals` | Tool result says search is not available. No fifth call is sent. |
-| `core.kb_resolve_signal_ids` | submit resolver | Save continues without invented directory codes. |
-| `core.research_company` | homework | Website brief only. |
+| `sales.scout_industry_shortlist` | `{{industry_shortlist}}` | Empty shortlist ("none yet"). Asks for 15 rows. |
+| `sales.scout_search_signals` | `search_signals` | Needs a client or a session. Tool result says search is not available, or that the cap is reached. No fifth call is sent. |
+| `sales.scout_resolve_signal_ids` | submit resolver | Directory codes are copied onto the save payload only. The model result never includes them. |
+| `sales.scout_research_company` | homework and the research tool | Website brief only, or a note that research is capped or unavailable. |
 | `sales.admin_connector_registry` | Registry tab | "The registry is not on this database yet." |
 | `sales.admin_set_connector_status` | status editor | Message that status changes are not available. Live/retired still require confirm + note before the call. |
 | `sales.admin_signal_gaps` | Gaps tab | "The gap list is not on this database yet." |
