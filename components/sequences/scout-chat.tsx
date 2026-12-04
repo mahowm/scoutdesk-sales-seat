@@ -26,8 +26,8 @@ import {
   clearPending,
   hiddenFetchIsPending,
   isFailedReply,
-  nextRecovery,
   readPending,
+  stalledTurnAction,
   SCOUT_TRY_AGAIN,
   turnAwaitingReply,
   writePending,
@@ -172,6 +172,8 @@ export function ScoutChat({
   const inFlight = useRef(false);
   const recoverLock = useRef(false);
   const flightGen = useRef(0);
+  const waitingSince = useRef<number | null>(null);
+  const switching = useRef(false);
   const messagesRef = useRef(messages);
   const bootingRef = useRef(true);
   messagesRef.current = messages;
@@ -332,6 +334,7 @@ export function ScoutChat({
 
   async function ask(history: ChatMessage[]): Promise<"reply" | "paused" | "failed" | "superseded"> {
     const ticket = flightGen.current;
+    const mine = () => flightGen.current === ticket;
     setBusy(true);
     setBuilding(false);
     setHomework(false);
@@ -340,6 +343,7 @@ export function ScoutChat({
     let paused = false;
     try {
       const { data } = await supabase.auth.getSession();
+      if (!mine()) return "superseded";
       const token = data.session?.access_token;
       let response: Response;
       try {
@@ -358,12 +362,14 @@ export function ScoutChat({
           }),
         });
       } catch (error) {
+        if (!mine()) return "superseded";
         if (pageLeft(error)) {
           paused = true;
           return "paused";
         }
         return "failed";
       }
+      if (!mine()) return "superseded";
       if (response.status === 401 || response.status === 429 || response.status === 503 || !response.ok) {
         if (pageLeft()) {
           paused = true;
@@ -374,23 +380,26 @@ export function ScoutChat({
         return "failed";
       }
       const started = await response.json() as { jobId?: string };
+      if (!mine()) return "superseded";
       if (!started.jobId) return "failed";
-      if (flightGen.current !== ticket) return "superseded";
       const existing = readPending(sessionStorage, turnSessionId());
       if (existing) rememberTurn({ ...existing, jobId: started.jobId });
       const polled = await pollJob(started.jobId, history, token || "", ticket);
       if (polled === "paused") paused = true;
       return polled;
     } catch (error) {
+      if (!mine()) return "superseded";
       if (pageLeft(error)) {
         paused = true;
         return "paused";
       }
       return "failed";
     } finally {
-      if (flightGen.current === ticket) inFlight.current = false;
-      setBusy(false);
-      if (!paused) setHomework(false);
+      if (mine()) {
+        inFlight.current = false;
+        setBusy(false);
+        if (!paused) setHomework(false);
+      }
     }
   }
 
@@ -461,22 +470,23 @@ export function ScoutChat({
   }
 
   useEffect(() => {
-    const onReturn = () => {
+    const onVisible = () => {
       if (document.visibilityState === "hidden") {
         leftPage.current = true;
         return;
       }
-      void recover();
+      void recover(true);
     };
-    document.addEventListener("visibilitychange", onReturn);
-    window.addEventListener("pageshow", onReturn);
-    window.addEventListener("focus", onReturn);
-    window.addEventListener("online", onReturn);
+    const onQuiet = () => { void recover(false); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("pageshow", onVisible);
+    window.addEventListener("online", onVisible);
+    window.addEventListener("focus", onQuiet);
     return () => {
-      document.removeEventListener("visibilitychange", onReturn);
-      window.removeEventListener("pageshow", onReturn);
-      window.removeEventListener("focus", onReturn);
-      window.removeEventListener("online", onReturn);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("pageshow", onVisible);
+      window.removeEventListener("online", onVisible);
+      window.removeEventListener("focus", onQuiet);
     };
     // recover reads the latest transcript through refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -490,7 +500,7 @@ export function ScoutChat({
 
   useEffect(() => {
     if (!waiting) return;
-    const timer = window.setInterval(() => { void reconcileHistory(); }, 4000);
+    const timer = window.setInterval(() => { void recover(false); }, 4000);
     return () => window.clearInterval(timer);
     // The latest history check is the function declared for this render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -518,23 +528,34 @@ export function ScoutChat({
     const id = historySession.current;
     setConfirmNew(false);
     if (!id) return;
+    switching.current = true;
+    flightGen.current += 1;
+    inFlight.current = false;
+    clearPending(sessionStorage, id);
+    sessionStorage.removeItem(`sd-scout-playbook:${id}`);
+    historySession.current = null;
     setBusy(true);
-    const closed = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.close, closeSessionArgs(id, actAsSession));
-    const result = historyError(closed.error, closed.data);
-    if (!result.ok && !result.closed) {
-      setBanner(result.message);
-      setBusy(false);
-      return;
-    }
-    const previous = historySession.current;
-    if (previous) sessionStorage.removeItem(`sd-scout-playbook:${previous}`);
     setEdition(null);
     setMessages([]);
     setSteps([]);
     setTryAgain(false);
+    waitingSince.current = null;
     setWaiting(false);
     setBanner(null);
-    await resumeChat();
+    const closed = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.close, closeSessionArgs(id, actAsSession));
+    const result = historyError(closed.error, closed.data);
+    if (!result.ok && !result.closed) {
+      historySession.current = id;
+      switching.current = false;
+      setBanner(result.message);
+      setBusy(false);
+      return;
+    }
+    try {
+      await resumeChat();
+    } finally {
+      switching.current = false;
+    }
   }
 
   useEffect(() => {
@@ -602,9 +623,10 @@ export function ScoutChat({
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
   }, [messages, busy]);
 
-  async function sendText(text: string, clientMsgId?: string) {
+  async function sendText(text: string, clientMsgId?: string, force = false) {
     const cleaned = text.trim();
-    if (!cleaned || busy || booting || inFlight.current) return;
+    if (!cleaned || (!force && (busy || booting || inFlight.current || switching.current))) return;
+    if (historyMode.current && !historySession.current) return;
     inFlight.current = true;
     let handedOff = false;
     try {
@@ -635,6 +657,7 @@ export function ScoutChat({
         }));
         const result = historyError(appended.error, appended.data);
         if (!result.ok && result.code !== "23505") {
+          if (switching.current) return;
           setBanner(result.message);
           if (result.closed) setConfirmNew(true);
           setWaiting(false);
@@ -646,6 +669,7 @@ export function ScoutChat({
     } else if (!alreadyThere) {
       next = [...next.map((item) => ({ ...item, suggestions: undefined })), { role: "user" as const, content: cleaned.slice(0, 4000) }];
     }
+    if (switching.current) return;
     setDraft("");
     remember(next);
     handedOff = true;
@@ -676,62 +700,80 @@ export function ScoutChat({
     return "failed";
   }
 
-  async function recover() {
-    if (bootingRef.current || recoverLock.current) return;
+  async function recover(returned = true) {
+    if (bootingRef.current || recoverLock.current || switching.current) return;
     if (document.visibilityState === "hidden") return;
     recoverLock.current = true;
     leftPage.current = false;
     try {
       if (await reconcileHistory()) return;
-      if (inFlight.current) return;
       if (!turnAwaitingReply(messagesRef.current)) {
         forgetTurn();
+        waitingSince.current = null;
         setWaiting(false);
         setTryAgain(false);
         return;
       }
+      if (waitingSince.current == null) waitingSince.current = Date.now();
       setWaiting(true);
       setTryAgain(false);
       const transcript = messagesRef.current.filter((item) => !(item.role === "assistant" && isFailedReply(item.content)));
       const pending = readPending(sessionStorage, turnSessionId());
-      const job = pending?.jobId ? await jobView(pending.jobId) : null;
+      let job: JobView | null = null;
+      if (pending?.jobId) {
+        try {
+          job = await jobView(pending.jobId);
+        } catch {
+          job = "failed";
+        }
+      }
       if (await reconcileHistory()) return;
-      const step = nextRecovery({ awaiting: true, job, retried: pending?.retried === true });
-      if ((step === "poll" || step === "done") && pending?.jobId && job !== "missing" && job !== "failed") {
+      const step = stalledTurnAction({
+        awaiting: true,
+        job,
+        retried: pending?.retried === true,
+        waitedMs: Date.now() - (waitingSince.current ?? Date.now()),
+        returned,
+      });
+      if (step === "poll" && pending?.jobId && !inFlight.current) {
         const { data } = await supabase.auth.getSession();
         const outcome = await pollJob(pending.jobId, transcript, data.session?.access_token || "", flightGen.current);
-        if (outcome === "superseded") return;
-        if (outcome === "paused") {
-          setWaiting(true);
-          return;
-        }
-        if (outcome === "failed" && pending.retried) {
+        if (outcome === "paused") setWaiting(true);
+        if (outcome === "failed") {
+          waitingSince.current = null;
           setWaiting(false);
           setTryAgain(true);
-          return;
         }
-        if (outcome === "reply") return;
+        return;
       }
+      if (step === "done" || step === "poll") return;
+      flightGen.current += 1;
+      inFlight.current = false;
       if (step === "try-again") {
+        waitingSince.current = null;
         setWaiting(false);
         setTryAgain(true);
         return;
       }
-      if (await reconcileHistory()) return;
       const content = pending?.content || [...transcript].reverse().find((item) => item.role === "user")?.content || "";
       if (!content) {
+        waitingSince.current = null;
         setWaiting(false);
         setTryAgain(true);
         return;
       }
       const clientMsgId = pending?.clientMsgId || crypto.randomUUID();
-      rememberTurn({ clientMsgId, content, retried: true, ...(pending?.jobId ? { jobId: pending.jobId } : {}) });
-      await sendText(content, clientMsgId);
+      flightGen.current += 1;
+      inFlight.current = false;
+      waitingSince.current = Date.now();
+      rememberTurn({ clientMsgId, content, retried: true });
+      await sendText(content, clientMsgId, true);
     } catch (error) {
       if (pageLeft(error)) {
         setWaiting(true);
         return;
       }
+      waitingSince.current = null;
       setWaiting(false);
       setTryAgain(true);
     } finally {

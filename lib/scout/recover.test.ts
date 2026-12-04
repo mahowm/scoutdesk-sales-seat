@@ -5,7 +5,9 @@ import {
   hiddenFetchIsPending,
   isFailedReply,
   nextRecovery,
+  PENDING_GIVE_UP_MS,
   readPending,
+  stalledTurnAction,
   SCOUT_TRY_AGAIN,
   shouldPersistAssistantReply,
   turnAwaitingReply,
@@ -64,6 +66,19 @@ test("recovery polls a live job, shows a finished one, and resubmits a lost turn
   assert.equal(nextRecovery({ awaiting: true, job: "failed", retried: false }), "resubmit");
   assert.equal(nextRecovery({ awaiting: true, job: "failed", retried: true }), "try-again");
   assert.equal(nextRecovery({ awaiting: true, job: null, retried: true }), "try-again");
+});
+
+test("a lost post is sent again when the page returns, then Try again if it is still missing", () => {
+  const lost = { awaiting: true, job: null, retried: false, waitedMs: 3_000, returned: true };
+  assert.equal(stalledTurnAction(lost), "resubmit");
+  assert.equal(stalledTurnAction({ ...lost, retried: true, waitedMs: 4_000 }), "poll");
+  assert.equal(stalledTurnAction({ ...lost, retried: true, waitedMs: PENDING_GIVE_UP_MS }), "try-again");
+  assert.equal(stalledTurnAction({ awaiting: true, job: null, retried: false, waitedMs: 4_000, returned: false }), "poll");
+  assert.equal(stalledTurnAction({ awaiting: true, job: null, retried: false, waitedMs: PENDING_GIVE_UP_MS, returned: false }), "resubmit");
+  assert.equal(stalledTurnAction({ awaiting: true, job: "running", retried: false, waitedMs: 90_000, returned: true }), "poll");
+  assert.equal(stalledTurnAction({ awaiting: true, job: "done", retried: false, waitedMs: 1_000, returned: true }), "poll");
+  assert.equal(stalledTurnAction({ awaiting: true, job: "missing", retried: false, waitedMs: 1_000, returned: true }), "resubmit");
+  assert.equal(stalledTurnAction({ awaiting: false, job: null, retried: false, waitedMs: 30_000, returned: true }), "done");
 });
 
 test("the pending turn is stored once and cleared when the reply lands", () => {

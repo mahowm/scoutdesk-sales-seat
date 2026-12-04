@@ -16,6 +16,9 @@ export type JobView = "missing" | "running" | "done" | "failed";
 
 export type RecoveryStep = "done" | "poll" | "resubmit" | "try-again";
 
+/** How long a turn may sit with no reply and no live job before we send it again, or give up. */
+export const PENDING_GIVE_UP_MS = 25_000;
+
 export function pendingTurnKey(sessionId: string): string {
   return `sd-scout-pending:${sessionId}`;
 }
@@ -95,4 +98,23 @@ export function nextRecovery(input: { awaiting: boolean; job: JobView | null; re
   if (input.job === "done") return "done";
   if (input.retried) return "try-again";
   return "resubmit";
+}
+
+/**
+ * A lost POST has no job id. Coming back, or waiting with nothing live, sends
+ * that turn once. After that, stop spinning and offer Try again.
+ */
+export function stalledTurnAction(input: {
+  awaiting: boolean;
+  job: JobView | null;
+  retried: boolean;
+  waitedMs: number;
+  returned: boolean;
+}): RecoveryStep {
+  if (!input.awaiting) return "done";
+  if (input.job === "done" || input.job === "running") return "poll";
+  const quietLongEnough = input.waitedMs >= PENDING_GIVE_UP_MS;
+  if (!input.retried && (input.returned || quietLongEnough)) return "resubmit";
+  if (input.retried && quietLongEnough) return "try-again";
+  return "poll";
 }
