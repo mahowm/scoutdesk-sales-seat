@@ -201,6 +201,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               supabase={supabase}
               session={null}
               unread={unread}
+              audience="staff"
+              role={whoami.role}
               onRead={() => {
                 void notificationCounts(supabase, null).then((counts) => setUnread(unreadCount(counts))).catch(() => setUnread(0));
               }}

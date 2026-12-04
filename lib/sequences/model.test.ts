@@ -19,6 +19,7 @@ import {
   newStepKey,
   parseCard,
   parseComments,
+  notificationHref,
   parseNotifications,
   parseSteps,
   pendingLabel,
@@ -178,7 +179,8 @@ test("link back sits on the link call, and a suggested partner is a chip", () =>
     link_kind: "feeds",
   });
   assert.equal(suggestedLink({}), null);
-  assert.equal(parseNotifications([{ notification_id: "n1", title: "Changes requested", ref: "SEQ-DAWS-0001", created_at: "2026-11-30T14:00:00Z" }])[0].ref, "SEQ-DAWS-0001");
+  assert.equal(parseNotifications([{ notification_id: "n1", title: "Changes requested", ref: "SEQ-DAWS-0001", version_id: "ver-1", created_at: "2026-11-30T14:00:00Z" }])[0].ref, "SEQ-DAWS-0001");
+  assert.equal(parseNotifications([{ notification_id: "n1", title: "Changes requested", ref: "SEQ-DAWS-0001", version_id: "ver-1" }])[0].versionId, "ver-1");
   const signup = parseNotifications([{
     notification_id: "n2",
     kind: "new_signup",
@@ -195,6 +197,21 @@ test("link back sits on the link call, and a suggested partner is a chip", () =>
   assert.equal(call.kind, "call_request");
   assert.equal(call.clientId, "client-9");
   assert.equal(call.callRequestId, "req-1");
+  const pipeline = parseNotifications([{
+    notification_id: "n5",
+    kind: "sequence_submitted",
+    title: "SEQ-QUAL-0004 v2 is awaiting approval",
+    ref: "SEQ-QUAL-0004",
+    version_id: "ver-4",
+  }])[0];
+  assert.equal(notificationHref(pipeline, "staff"), "/admin/lead-pipelines/ver-4");
+  assert.equal(notificationHref({ ...pipeline, versionId: null }, "staff"), "/admin/lead-pipelines");
+  assert.equal(notificationHref(pipeline, "client"), "/lead-pipelines/SEQ-QUAL-0004");
+  assert.equal(notificationHref(signup, "staff"), "/admin/clients/client-1");
+  assert.equal(notificationHref(withoutClient, "staff"), "/admin/users");
+  assert.equal(notificationHref({ ...pipeline, kind: "client_bots_connect", versionId: null, ref: null, sequenceId: null, clientId: "client-1" }, "staff", { bots: true }), "/admin/bots?client=client-1");
+  assert.equal(notificationHref({ ...pipeline, kind: "client_bots_connect", versionId: null, ref: null, sequenceId: null, clientId: "client-1" }, "staff"), "/admin/clients/client-1");
+  assert.equal(notificationHref({ ...pipeline, kind: "mystery", versionId: null, ref: null, sequenceId: null, clientId: null }, "staff"), null);
   assert.equal(withoutClient.bookingRef, null);
   assert.equal(linkResultNotice({ applied: true, pending_approval: true, link: { status: "pending_approval", link_back: "skipped: already linked" } }), "Link change awaiting approval. Link back was skipped: already linked.");
   assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "set" } }), "Link saved. The other lead pipeline links back.");
