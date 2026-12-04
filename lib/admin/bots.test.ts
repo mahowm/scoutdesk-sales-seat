@@ -4,14 +4,17 @@ import {
   blankToNull,
   botCallError,
   botCallMissing,
+  botsAlertHrefFor,
   botsAlertOpensPage,
   botsAlertTitle,
   botsClientHref,
+  botsGateDecision,
   parseBotsPayload,
   parseProvisioningAlerts,
   secretFormLocked,
   secretSavedNote,
   secretsPresent,
+  showBotsNav,
   showSecretForm,
   staffBotsPageEnabled,
   stageLabel,
@@ -46,12 +49,38 @@ test("the bots page is off unless the flag is exactly true", () => {
   const previous = process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;
   delete process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;
   assert.equal(staffBotsPageEnabled(), false);
+  assert.equal(showBotsNav("admin"), false);
   process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = "false";
   assert.equal(staffBotsPageEnabled(), false);
   process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = "true";
   assert.equal(staffBotsPageEnabled(), true);
+  assert.equal(showBotsNav("admin"), true);
+  assert.equal(showBotsNav("operator"), false);
+  assert.equal(showBotsNav("qa"), false);
   if (previous === undefined) delete process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;
   else process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = previous;
+});
+
+test("only an aal2 staff admin with secrets access is allowed", () => {
+  const allowed = {
+    flag: true,
+    aal: "aal2",
+    actingAs: false,
+    role: "admin",
+    botsMissing: false,
+    botsError: false,
+    canSetSecrets: true,
+  };
+  assert.equal(botsGateDecision(allowed), "allow");
+  assert.equal(botsGateDecision({ ...allowed, flag: false }), "deny");
+  assert.equal(botsGateDecision({ ...allowed, aal: "aal1" }), "deny");
+  assert.equal(botsGateDecision({ ...allowed, aal: null }), "deny");
+  assert.equal(botsGateDecision({ ...allowed, actingAs: true }), "deny");
+  assert.equal(botsGateDecision({ ...allowed, role: "operator" }), "deny");
+  assert.equal(botsGateDecision({ ...allowed, role: null }), "deny");
+  assert.equal(botsGateDecision({ ...allowed, canSetSecrets: false }), "deny");
+  assert.equal(botsGateDecision({ ...allowed, botsError: true }), "deny");
+  assert.equal(botsGateDecision({ ...allowed, botsMissing: true, canSetSecrets: null }), "missing");
 });
 
 test("bots are grouped in stage order and secret values are dropped", () => {
@@ -100,6 +129,16 @@ test("connect and ready alerts open the bots page with only the client id", () =
   assert.equal(botsAlertOpensPage("client_bots_connect"), true);
   assert.equal(botsAlertOpensPage("client_bots_ready"), true);
   assert.equal(botsAlertOpensPage("client_bots_failed"), false);
+  const previous = process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;
+  process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = "true";
+  assert.equal(botsAlertHrefFor("admin", "client_bots_connect", id), `/admin/bots?client=${id}`);
+  assert.equal(botsAlertHrefFor("admin", "client_bots_ready", id), `/admin/bots?client=${id}`);
+  assert.equal(botsAlertHrefFor("operator", "client_bots_connect", id), null);
+  assert.equal(botsAlertHrefFor("admin", "client_bots_failed", id), null);
+  process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = "false";
+  assert.equal(botsAlertHrefFor("admin", "client_bots_connect", id), null);
+  if (previous === undefined) delete process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;
+  else process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = previous;
   assert.equal(botsClientHref(id), `/admin/bots?client=${id}`);
   assert.equal(botsClientHref("not-an-id"), null);
   assert.equal(botsClientHref(`${id}?url=https://secret.example`), null);

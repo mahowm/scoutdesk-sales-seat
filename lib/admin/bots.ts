@@ -4,6 +4,33 @@ export function staffBotsPageEnabled(): boolean {
   return process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE === "true";
 }
 
+/** Nav and alert links. Staff admin role only, and only when the flag is on. */
+export function showBotsNav(role: string | null | undefined): boolean {
+  return staffBotsPageEnabled() && role === "admin";
+}
+
+export type BotsGate = "allow" | "missing" | "deny";
+
+/**
+ * Signed-in aal2 staff admin, not acting as. `admin_whoami().role === "admin"`
+ * is the portal's read of the staff role core.admin_assert(array['admin']) enforces.
+ * can_set_secrets false, or any other failure, is a denial. A missing RPC is "missing".
+ */
+export function botsGateDecision(input: {
+  flag: boolean;
+  aal: string | null;
+  actingAs: boolean;
+  role: string | null;
+  botsMissing: boolean;
+  botsError: boolean;
+  canSetSecrets: boolean | null;
+}): BotsGate {
+  if (!input.flag || input.actingAs || input.aal !== "aal2" || input.role !== "admin") return "deny";
+  if (input.botsMissing) return "missing";
+  if (input.botsError || input.canSetSecrets !== true) return "deny";
+  return "allow";
+}
+
 export const BOT_STAGES = ["research", "contact_find", "draft", "qa"] as const;
 export type BotStage = (typeof BOT_STAGES)[number];
 
@@ -238,6 +265,12 @@ export function botsClientHref(clientId: string | null | undefined): string | nu
 
 export function botsAlertOpensPage(kind: string | null | undefined): boolean {
   return kind === "client_bots_connect" || kind === "client_bots_ready";
+}
+
+/** The link is only for a staff admin while the page is switched on. */
+export function botsAlertHrefFor(role: string | null | undefined, kind: string | null | undefined, clientId: string | null | undefined): string | null {
+  if (!showBotsNav(role) || !botsAlertOpensPage(kind)) return null;
+  return botsClientHref(clientId);
 }
 
 export function botsAlertTitle(alert: { kind: string; title: string; client_name: string }): string {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useSearchParams } from "next/navigation";
+import { notFound, useSearchParams } from "next/navigation";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
@@ -14,9 +14,8 @@ import {
   setClientRoutesEnabled,
 } from "@/lib/admin/bots-api";
 import {
-  botsAlertOpensPage,
+  botsAlertHrefFor,
   botsAlertTitle,
-  botsClientHref,
   provisioningWords,
   secretFormLocked,
   secretSavedNote,
@@ -29,7 +28,7 @@ import {
   type ProvisioningAlert,
 } from "@/lib/admin/bots";
 
-export function BotsScreen() {
+export function BotsScreen({ unavailable = false }: { unavailable?: boolean }) {
   const { supabase } = useAdmin();
   const params = useSearchParams();
   const clientParam = params.get("client");
@@ -48,6 +47,7 @@ export function BotsScreen() {
   }
 
   useEffect(() => {
+    if (unavailable) return;
     let cancelled = false;
     setLoading(true);
     void reload()
@@ -62,12 +62,21 @@ export function BotsScreen() {
     };
     // reload uses the supabase client from this render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [supabase]);
+  }, [supabase, unavailable]);
 
   useEffect(() => {
     if (!clientParam || !payload) return;
     document.getElementById(`bot-client-${clientParam}`)?.scrollIntoView({ block: "start" });
   }, [clientParam, payload]);
+
+  if (unavailable) {
+    return (
+      <AdminPage title="Bots" description="Webhook addresses and keys for each client's four bots. Values are write-only.">
+        <p className="text-sm text-muted">Not available yet</p>
+      </AdminPage>
+    );
+  }
+  if (payload && !payload.can_set_secrets) notFound();
 
   return (
     <AdminPage title="Bots" description="Webhook addresses and keys for each client's four bots. Values are write-only.">
@@ -76,7 +85,7 @@ export function BotsScreen() {
       {alerts.length > 0 ? (
         <ul className="grid gap-2">
           {alerts.map((alert) => {
-            const href = botsAlertOpensPage(alert.kind) ? botsClientHref(alert.client_id) : null;
+            const href = botsAlertHrefFor("admin", alert.kind, alert.client_id);
             return (
               <li key={alert.id} className="card flex flex-wrap items-center justify-between gap-3 p-4">
                 <div>

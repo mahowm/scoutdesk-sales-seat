@@ -58,7 +58,7 @@ export function normalizeCan(value: unknown): AdminCan {
 export function menuFor(can: AdminCan, role: string, options?: { bots?: boolean }): AdminMenuItem[] {
   if (!can.read) return [];
   const items = ADMIN_MENU.filter((item) => item.href !== "/admin/act-as" || role === "admin");
-  if (!options?.bots) return items;
+  if (!options?.bots || role !== "admin") return items;
   const next = [...items];
   const clients = next.findIndex((item) => item.href === "/admin/clients");
   next.splice(clients < 0 ? next.length : clients + 1, 0, { href: "/admin/bots", label: "Bots" });

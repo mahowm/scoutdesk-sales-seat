@@ -6,6 +6,7 @@ import { adminDashboard } from "@/lib/admin/api";
 import { adminSequenceCounts } from "@/lib/sequences/api";
 import { approvalBadge } from "@/lib/sequences/model";
 import { useAdmin } from "@/components/admin/context";
+import { ProvisioningAlerts } from "@/components/admin/provisioning-alerts";
 import { AdminPage } from "@/components/admin/ui";
 import { Notice } from "@/components/ui";
 import { failureHref, leadStateHref, overviewMetricHref } from "@/lib/admin/overview-links";
@@ -63,6 +64,7 @@ export default function AdminDashboardPage() {
   return (
     <AdminPage title="Overview" description="Pipeline, sign-off, spend and the last day of failures. Counted from London midnight.">
       {error ? <Notice tone="danger">{error}</Notice> : null}
+      <ProvisioningAlerts />
       {!data && !error ? <p className="text-muted">Loading the overview…</p> : null}
       <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric label="Leads today" value={num(created.today)} href={overviewMetricHref("leads_today")} />
