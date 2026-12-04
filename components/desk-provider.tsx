@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   clearOnboardingSkip,
@@ -81,6 +81,22 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const [unfilled, setUnfilled] = useState<string[]>([]);
   const [todayCount, setTodayCount] = useState(0);
   const [sequenceUnread, setSequenceUnread] = useState(0);
+  const unreadEpoch = useRef(0);
+  const refreshUnread = useCallback(() => {
+    if (!supabase) return;
+    const ticket = ++unreadEpoch.current;
+    void notificationCounts(supabase, actAsSession)
+      .then((counts) => {
+        if (ticket === unreadEpoch.current) setSequenceUnread(unreadCount(counts));
+      })
+      .catch(() => {
+        if (ticket === unreadEpoch.current) setSequenceUnread(0);
+      });
+  }, [supabase, actAsSession]);
+  const adjustUnread = useCallback((update: (current: number) => number) => {
+    unreadEpoch.current += 1;
+    setSequenceUnread((current) => update(current));
+  }, []);
   const [offerAuthenticator, setOfferAuthenticator] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [profileReminder, setProfileReminder] = useState<boolean | null>(null);
@@ -279,18 +295,8 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!supabase || !profile) return;
-    let cancelled = false;
-    void notificationCounts(supabase, actAsSession)
-      .then((counts) => {
-        if (!cancelled) setSequenceUnread(unreadCount(counts));
-      })
-      .catch(() => {
-        if (!cancelled) setSequenceUnread(0);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [supabase, profile, actAsSession]);
+    refreshUnread();
+  }, [supabase, profile, refreshUnread]);
 
   useEffect(() => {
     if (historyChecked && !showHistory && profile && pathname.startsWith("/act-as/history")) {
@@ -419,11 +425,8 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
                       session={actAsSession}
                       unread={sequenceUnread}
                       place="client"
-                      onRead={() => {
-                        void notificationCounts(supabase, actAsSession)
-                          .then((counts) => setSequenceUnread(unreadCount(counts)))
-                          .catch(() => setSequenceUnread(0));
-                      }}
+                      onUnread={adjustUnread}
+                      onRead={refreshUnread}
                     />
                   </div>
                 );

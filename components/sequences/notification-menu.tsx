@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { adminDisableSignup } from "@/lib/admin/api";
@@ -16,6 +16,7 @@ export function NotificationMenu({
   session,
   unread,
   onRead,
+  onUnread,
   place,
   staffRole,
 }: {
@@ -23,6 +24,8 @@ export function NotificationMenu({
   session: string | null;
   unread: number;
   onRead: () => void;
+  /** Apply a badge change before the request returns. The parent drops in-flight counts. */
+  onUnread?: (update: (current: number) => number) => void;
   place: "staff" | "client";
   staffRole?: string | null;
 }) {
@@ -35,6 +38,8 @@ export function NotificationMenu({
   const [bans, setBans] = useState<BanRow[]>([]);
   const [done, setDone] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const listEpoch = useRef(0);
+  const markingAll = useRef(false);
   const canMark = canMarkNotifications(session);
 
   const reload = useCallback(() => {
@@ -43,16 +48,17 @@ export function NotificationMenu({
 
   useEffect(() => {
     if (!open) return;
+    const ticket = listEpoch.current;
     let cancelled = false;
     void listNotifications(supabase, session, false)
       .then((result) => {
-        if (!cancelled) {
+        if (!cancelled && ticket === listEpoch.current) {
           setItems(parseNotifications(result));
           setError(null);
         }
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Notifications could not be loaded.");
+        if (!cancelled && ticket === listEpoch.current) setError(err instanceof Error ? err.message : "Notifications could not be loaded.");
       });
     return () => {
       cancelled = true;
@@ -73,8 +79,8 @@ export function NotificationMenu({
     return notificationHref(item, place, staffRole);
   }
 
-  async function mark(ids: string[] | null) {
-    if (!canMark) return;
+  async function mark(ids: string[]) {
+    if (!canMark || ids.length === 0) return;
     setError(null);
     try {
       await markNotificationsRead(supabase, ids);
@@ -82,14 +88,49 @@ export function NotificationMenu({
       notifyNotificationsChanged();
       reload();
     } catch (err) {
+      setError(err instanceof Error ? err.message : "That notification was not marked as read.");
+    }
+  }
+
+  async function markAll() {
+    if (!canMark || markingAll.current) return;
+    markingAll.current = true;
+    const previousItems = items;
+    let previousUnread = unread;
+    onUnread?.((current) => {
+      previousUnread = current;
+      return 0;
+    });
+    listEpoch.current += 1;
+    const stamp = new Date().toISOString();
+    setItems((current) => current.map((item) => (item.readAt ? item : { ...item, readAt: stamp })));
+    setError(null);
+    try {
+      await markNotificationsRead(supabase, null);
+      onRead();
+      notifyNotificationsChanged();
+    } catch (err) {
+      listEpoch.current += 1;
+      setItems(previousItems);
+      onUnread?.(() => previousUnread);
       setError(err instanceof Error ? err.message : "Those notifications were not marked as read.");
+    } finally {
+      markingAll.current = false;
     }
   }
 
   function openItem(item: SeatNotification) {
     setOpen(false);
     if (!canMark || item.readAt) return;
-    void mark([item.id]);
+    onUnread?.((current) => Math.max(0, current - 1));
+    void markNotificationsRead(supabase, [item.id])
+      .then(() => {
+        onRead();
+        notifyNotificationsChanged();
+      })
+      .catch(() => {
+        onUnread?.((current) => current + 1);
+      });
   }
 
   async function disable(clientId: string) {
@@ -130,7 +171,7 @@ export function NotificationMenu({
       </button>
       {open ? (
         <div
-          className="fixed inset-x-4 z-30 mt-2 grid max-h-[70vh] min-w-0 max-w-full gap-2 overflow-x-clip overflow-y-auto rounded-xl bg-paper p-3 text-left text-ink shadow-lg [&>*]:min-w-0 sm:absolute sm:inset-x-auto sm:right-0 sm:max-h-[32rem] sm:w-96"
+          className="fixed z-30 mt-2 grid max-h-[70vh] min-w-0 gap-2 overflow-x-clip overflow-y-auto rounded-xl bg-paper p-3 text-left text-ink shadow-lg [&>*]:min-w-0 max-sm:inset-x-4 sm:absolute sm:right-0 sm:max-h-[32rem] sm:w-96 sm:max-w-[calc(100vw-2rem)]"
           role="region"
           aria-label="Notifications"
         >
@@ -146,7 +187,7 @@ export function NotificationMenu({
             </span>
           ) : null}
           {canMark && (unreadHere || unread > 0) ? (
-            <button type="button" className="min-h-11 text-left text-sm text-copper" onClick={() => void mark(null)}>
+            <button type="button" className="min-h-11 text-left text-sm text-copper" onClick={() => void markAll()}>
               Mark all as read
             </button>
           ) : null}

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clearOnboardingSkip, readActAsCookie, writeActAsCookie } from "@/lib/act-as";
 import { menuFor, normalizeCan } from "@/lib/admin/access";
 import { showBotsNav } from "@/lib/admin/bots";
@@ -35,6 +35,22 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const [acting, setActing] = useState(false);
   const [sequenceBadge, setSequenceBadge] = useState(0);
   const [unread, setUnread] = useState(0);
+  const unreadEpoch = useRef(0);
+  const refreshUnread = useCallback(() => {
+    if (!supabase) return;
+    const ticket = ++unreadEpoch.current;
+    void notificationCounts(supabase, null)
+      .then((counts) => {
+        if (ticket === unreadEpoch.current) setUnread(unreadCount(counts));
+      })
+      .catch(() => {
+        if (ticket === unreadEpoch.current) setUnread(0);
+      });
+  }, [supabase]);
+  const adjustUnread = useCallback((update: (current: number) => number) => {
+    unreadEpoch.current += 1;
+    setUnread((current) => update(current));
+  }, []);
   const [callRequestsOn, setCallRequestsOn] = useState(false);
 
   useEffect(() => {
@@ -95,23 +111,10 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!supabase || !whoami) return;
-    let cancelled = false;
-    const refresh = () => {
-      void notificationCounts(supabase, null)
-        .then((counts) => {
-          if (!cancelled) setUnread(unreadCount(counts));
-        })
-        .catch(() => {
-          if (!cancelled) setUnread(0);
-        });
-    };
-    refresh();
-    window.addEventListener(NOTIFICATIONS_CHANGED, refresh);
-    return () => {
-      cancelled = true;
-      window.removeEventListener(NOTIFICATIONS_CHANGED, refresh);
-    };
-  }, [supabase, whoami, pathname]);
+    refreshUnread();
+    window.addEventListener(NOTIFICATIONS_CHANGED, refreshUnread);
+    return () => window.removeEventListener(NOTIFICATIONS_CHANGED, refreshUnread);
+  }, [supabase, whoami, pathname, refreshUnread]);
 
   useEffect(() => {
     let cancelled = false;
@@ -209,9 +212,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
               unread={unread}
               place="staff"
               staffRole={whoami.role}
-              onRead={() => {
-                void notificationCounts(supabase, null).then((counts) => setUnread(unreadCount(counts))).catch(() => setUnread(0));
-              }}
+              onUnread={adjustUnread}
+              onRead={refreshUnread}
             />
           </div>
           {children}
