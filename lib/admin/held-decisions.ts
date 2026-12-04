@@ -41,3 +41,31 @@ export function heldRpcMissing(code: string | null | undefined, message: string 
   const detail = message ?? "";
   return code === "PGRST202" || code === "42883" || /PGRST202|42883/.test(detail);
 }
+
+/** 55000 "use Mark as fit first" is the redo-before-fit refusal. Say that in a full sentence. */
+export function heldDecisionError(code: string | null | undefined, message: string | null | undefined): string {
+  const detail = message?.trim() || "That was not saved.";
+  if (code === "55000" && /mark as fit first/i.test(detail)) {
+    return "Mark this lead as a fit before you redo the message.";
+  }
+  return detail;
+}
+
+export function heldDecisionArgs(input: {
+  leadId: string;
+  decision: HeldDecisionKind;
+  note: string;
+  actAs?: string | null;
+}): {
+  p_lead_id: string;
+  p_decision: HeldDecisionKind;
+  p_note: string;
+  p_act_as_session: string | null;
+} {
+  return {
+    p_lead_id: input.leadId,
+    p_decision: input.decision,
+    p_note: input.note.trim(),
+    p_act_as_session: input.actAs ?? null,
+  };
+}

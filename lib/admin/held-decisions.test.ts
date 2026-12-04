@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   heldConfirm,
+  heldDecisionArgs,
   heldDecisionDone,
+  heldDecisionError,
   heldDecisionKind,
   heldDecisionRole,
   heldDecisionsEnabled,
@@ -43,4 +45,16 @@ test("the note is 5 to 2000 characters and the confirm lines name the company", 
   assert.equal(heldRpcMissing("PGRST202", "missing"), true);
   assert.equal(heldRpcMissing("42883", "function does not exist"), true);
   assert.equal(heldRpcMissing("55000", "use Mark as fit first"), false);
+  assert.equal(
+    heldDecisionError("55000", "use Mark as fit first"),
+    "Mark this lead as a fit before you redo the message.",
+  );
+  assert.equal(heldDecisionError("55000", "something else went wrong"), "something else went wrong");
+  assert.deepEqual(heldDecisionArgs({ leadId: "lead-1", decision: "fit", note: "  because it fits  ", actAs: "act-1" }), {
+    p_lead_id: "lead-1",
+    p_decision: "fit",
+    p_note: "because it fits",
+    p_act_as_session: "act-1",
+  });
+  assert.equal(heldDecisionArgs({ leadId: "lead-1", decision: "redraft", note: "rewrite it" }).p_act_as_session, null);
 });

@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { adminGetLead } from "@/lib/admin/api";
-import { heldResearchVisible, readHeldResearch, type HeldResearch } from "@/lib/admin/held-research";
+import { heldResearchVisible, heldWhyDuplicatesSummary, parentBasisLabel, readHeldResearch, type HeldResearch } from "@/lib/admin/held-research";
 import { useAdmin } from "@/components/admin/context";
 import { Notice } from "@/components/ui";
 
@@ -68,7 +68,7 @@ function HeldFacts({ research, afterSummary }: { research: HeldResearch; afterSu
         <p className="break-words">{research.decisionLabel ?? "Not on this lead yet."}</p>
         {research.confidence ? <p className="text-muted">Confidence {research.confidence}</p> : null}
       </div>
-      {research.decision === "needs_human" || research.why ? (
+      {(research.decision === "needs_human" || research.why) && !heldWhyDuplicatesSummary(research.why, research.summary) ? (
         <Block label="Why it needs a person" value={research.why} />
       ) : null}
       <div>
@@ -101,13 +101,16 @@ function HeldFacts({ research, afterSummary }: { research: HeldResearch; afterSu
         <div>
           <p className="text-xs uppercase tracking-wide text-muted">Parent company</p>
           <ul className="mt-1 grid gap-1">
-            {research.parents.map((parent) => (
-              <li key={parent.name} className="break-words">
-                {parent.name}
-                {parent.number ? ` · ${parent.number}` : ""}
-                {parent.basis ? <span className="block text-muted">{parent.basis}</span> : null}
-              </li>
-            ))}
+            {research.parents.map((parent) => {
+              const basis = parentBasisLabel(parent.basis);
+              return (
+                <li key={parent.name} className="break-words">
+                  {parent.name}
+                  {parent.number ? ` · ${parent.number}` : ""}
+                  {basis ? <span className="block text-muted">{basis}</span> : null}
+                </li>
+              );
+            })}
           </ul>
         </div>
       ) : null}

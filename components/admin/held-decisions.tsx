@@ -2,10 +2,13 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { readActAsCookie } from "@/lib/act-as";
 import { AdminApiError, adminDecideHeldLead } from "@/lib/admin/api";
 import {
   heldConfirm,
   heldDecisionDone,
+  heldDecisionError,
   heldDecisionKind,
   heldDecisionRole,
   heldDecisionsEnabled,
@@ -38,8 +41,8 @@ export function HeldDrawerActions({
   busy: boolean;
   rpcMissing: boolean;
   onRpcMissing: () => void;
-  onSendBack: () => void;
-  onReject: () => void;
+  onSendBack?: () => void;
+  onReject?: () => void;
   onDecided: () => void;
   onToast: (tone: "good" | "danger", text: string) => void;
 }) {
@@ -63,7 +66,7 @@ export function HeldDrawerActions({
     const choice = pending;
     setWorking(true);
     try {
-      await adminDecideHeldLead(supabase, { leadId, decision: choice, note });
+      await adminDecideHeldLead(supabase, { leadId, decision: choice, note, actAs: readActAsCookie() });
       setPending(null);
       setNote("");
       onToast("good", heldDecisionDone(choice));
@@ -73,7 +76,7 @@ export function HeldDrawerActions({
       const message = err instanceof Error ? err.message : "That was not saved.";
       if (heldRpcMissing(code, message)) onRpcMissing();
       setPending(null);
-      onToast("danger", message);
+      onToast("danger", heldDecisionError(code, message));
     } finally {
       setWorking(false);
     }
@@ -120,6 +123,40 @@ export function HeldDrawerActions({
           onConfirm={() => void confirm()}
         />
       ) : null}
+    </div>
+  );
+}
+
+/** The same Mark as fit / Redo message actions, on the lead page. Success returns to the review queue. */
+export function HeldLeadPageActions({
+  leadId,
+  company,
+  decision,
+}: {
+  leadId: string;
+  company: string;
+  decision: string | null;
+}) {
+  const router = useRouter();
+  const [rpcMissing, setRpcMissing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  return (
+    <div className="grid min-w-0 gap-3">
+      {error ? <Notice tone="danger">{error}</Notice> : null}
+      <HeldDrawerActions
+        leadId={leadId}
+        company={company}
+        decision={decision}
+        signoff={false}
+        busy={false}
+        rpcMissing={rpcMissing}
+        onRpcMissing={() => setRpcMissing(true)}
+        onDecided={() => router.push("/admin/review")}
+        onToast={(tone, text) => {
+          if (tone === "danger") setError(text);
+        }}
+      />
     </div>
   );
 }

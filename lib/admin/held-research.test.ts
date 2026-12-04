@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { heldResearchVisible, readHeldResearch } from "./held-research";
+import {
+  heldResearchVisible,
+  heldWhyDuplicatesSummary,
+  isHeldLead,
+  parentBasisLabel,
+  readHeldResearch,
+} from "./held-research";
 
 const payload = {
   lead: {
@@ -29,6 +35,7 @@ test("a held lead shows the research the lead call already returns", () => {
   assert.equal(research.held, true);
   assert.equal(research.decisionLabel, "Needs a person");
   assert.equal(research.why, payload.lead.attributes.research.summary);
+  assert.equal(heldWhyDuplicatesSummary(research.why, research.summary), true);
   assert.equal(research.confidence, "62%");
   assert.equal(research.contractValue, null);
   assert.equal(research.startDate, "1 Mar 2026");
@@ -58,6 +65,7 @@ test("a decision reason is used when the lead call has one, and a contract value
     },
   });
   assert.equal(research.why, "The contract value is only implied.");
+  assert.equal(heldWhyDuplicatesSummary(research.why, research.summary), false);
   assert.equal(research.contractValue, "£180,000");
   assert.equal(research.startDate, "April 2026");
 });
@@ -69,6 +77,50 @@ test("a passing review is not a QA failure, and a missing research object does n
   });
   assert.equal(research.summary, null);
   assert.equal(research.qaFailure, null);
+  assert.equal(research.held, false);
   assert.equal(heldResearchVisible(research), false);
   assert.equal(heldResearchVisible(readHeldResearch(null)), false);
+});
+
+test("a held lead needs a person, or is qualified after QA failed", () => {
+  assert.equal(isHeldLead({ queue: "on_hold" }), true);
+  assert.equal(isHeldLead({ state: "on_hold" }), true);
+  assert.equal(isHeldLead({ decision: "needs_human" }), true);
+  assert.equal(isHeldLead({ decision: "qualified", qaFailure: "Needs edit: facts supported" }), true);
+  assert.equal(isHeldLead({ decision: "qualified" }), false);
+  assert.equal(isHeldLead({ queue: "awaiting_signoff", decision: "qualified" }), false);
+  assert.equal(isHeldLead({ decision: "ch_review" }), false);
+
+  const needsPerson = readHeldResearch({
+    lead: { state: "ready_to_publish", attributes: { research: { decision: "needs_human", summary: "Check the contract." } } },
+  });
+  assert.equal(needsPerson.held, true);
+
+  const failed = readHeldResearch({
+    lead: { state: "ready_to_publish", attributes: { research: { decision: "qualified", summary: "Fits." } } },
+    qa_reviews: [{ verdict: "needs_edit", reason_codes: ["facts_supported"] }],
+  });
+  assert.equal(failed.held, true);
+
+  const passed = readHeldResearch({
+    lead: { state: "ready_to_publish", attributes: { research: { decision: "qualified", summary: "Fits." } } },
+    qa_reviews: [{ verdict: "pass" }],
+  });
+  assert.equal(passed.held, false);
+});
+
+test("a repeated reason matches the summary text", () => {
+  assert.equal(heldWhyDuplicatesSummary("Check the contract.", "  Check the contract.  "), true);
+  assert.equal(heldWhyDuplicatesSummary(null, null), false);
+  assert.equal(heldWhyDuplicatesSummary(null, "Check the contract."), false);
+  assert.equal(heldWhyDuplicatesSummary("The value is only implied.", "Summary stays in its own place."), false);
+});
+
+test("parent company codes psc and parent become plain words", () => {
+  assert.equal(parentBasisLabel("psc"), "Person with significant control");
+  assert.equal(parentBasisLabel("PSC"), "Person with significant control");
+  assert.equal(parentBasisLabel(" parent "), "Parent company");
+  assert.equal(parentBasisLabel("Companies House parent"), "Companies House parent");
+  assert.equal(parentBasisLabel(null), null);
+  assert.equal(parentBasisLabel("  "), null);
 });

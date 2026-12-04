@@ -96,7 +96,7 @@ export function BdmPreview({ leadId, clientId }: { leadId: string; clientId?: st
   const who = [viewer?.email, viewer?.role, viewer?.all_branches ? "all branches" : viewer?.branch_name].filter(Boolean).join(" · ");
 
   return (
-    <div className="grid gap-4">
+    <div className="grid gap-4 [@media(max-width:390px)]:mt-4">
       <Field label="Preview as">
         <select className="select" value={userId} onChange={(event) => setUserId(event.target.value)}>
           <option value="">Default viewer</option>

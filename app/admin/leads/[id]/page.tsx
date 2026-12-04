@@ -4,7 +4,10 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { adminGetLead } from "@/lib/admin/api";
+import { heldDecisionRole, heldDecisionsEnabled } from "@/lib/admin/held-decisions";
+import { readHeldResearch } from "@/lib/admin/held-research";
 import { BdmPreview } from "@/components/admin/bdm-preview";
+import { HeldLeadPageActions } from "@/components/admin/held-decisions";
 import { HeldLeadPanel } from "@/components/admin/held-research";
 import { LeadActions } from "@/components/admin/lead-actions";
 import { useAdmin } from "@/components/admin/context";
@@ -14,7 +17,7 @@ import { formatGbp, formatWhen, stageLabel } from "@/lib/format";
 
 export default function AdminLeadPage() {
   const params = useParams<{ id: string }>();
-  const { supabase } = useAdmin();
+  const { supabase, whoami } = useAdmin();
   const [clientId, setClientId] = useState<string | null>(null);
   const [name, setName] = useState("Lead");
   const [lead, setLead] = useState<Record<string, unknown> | null>(null);
@@ -43,11 +46,23 @@ export default function AdminLeadPage() {
     load();
   }, [load, tick]);
 
+  const viewed = lead ? readHeldResearch(lead) : null;
+  const held = lead ? Boolean(viewed?.held) : !error;
+  const decide = held && heldDecisionsEnabled() && heldDecisionRole(whoami.role);
+
   return (
     <AdminPage title={name} description="This is the lead the client's BDM will see. Approving it does not publish it.">
       <Link href="/admin/leads" className="text-sm text-muted hover:text-ink">All leads</Link>
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {lead ? <HeldLeadPanel leadId={params.id} payload={lead} /> : null}
+      {lead ? (
+        <HeldLeadPanel
+          leadId={params.id}
+          payload={lead}
+          afterSummary={decide ? (
+            <HeldLeadPageActions leadId={params.id} company={name} decision={viewed?.decision ?? null} />
+          ) : null}
+        />
+      ) : null}
       <BdmPreview leadId={params.id} clientId={clientId} />
       <section>
         <h2 className="font-serif text-2xl">Timeline</h2>
@@ -61,7 +76,7 @@ export default function AdminLeadPage() {
         </ol>
       </section>
       <p className="text-sm">Cost to date {cost != null ? formatGbp(cost) : "—"}</p>
-      <LeadActions leadId={params.id} onDone={() => setTick((value) => value + 1)} />
+      <LeadActions leadId={params.id} held={held} onDone={() => setTick((value) => value + 1)} />
     </AdminPage>
   );
 }

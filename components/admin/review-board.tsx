@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { canPublish, canSignoff } from "@/lib/admin/access";
+import { isHeldLead } from "@/lib/admin/held-research";
 import { reviewQueueParam, reviewRowMatches } from "@/lib/admin/review-filter";
 import { adminPublishLead, adminReviewQueue, adminSignoffLead } from "@/lib/admin/api";
 import { cardContract, glanceFromRow } from "@/lib/admin/bdm-lead";
@@ -224,14 +225,14 @@ export function ReviewBoard() {
           <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
             {signoff ? (
               <>
-                {state === "on_hold" ? null : (
+                {isHeldLead({ queue: state }) ? null : (
                   <Button disabled={busy || selected.length === 0} onClick={() => askSignoff("approve", selected)}>Approve selected ({selected.length})</Button>
                 )}
                 <Button variant="secondary" disabled={busy || selected.length === 0} onClick={() => askSignoff("revise", selected)}>Send back selected ({selected.length})</Button>
                 <Button variant="danger" disabled={busy || selected.length === 0} onClick={() => askSignoff("reject", selected)}>Reject selected ({selected.length})</Button>
               </>
             ) : null}
-            {publish ? (
+            {publish && !isHeldLead({ queue: state }) ? (
               <Button variant="secondary" disabled={busy || selected.length === 0} onClick={() => askPublish(selected)}>Publish selected ({selected.length})</Button>
             ) : null}
           </div>
@@ -240,6 +241,7 @@ export function ReviewBoard() {
       <div className="grid gap-3">
         {(stateReady ? visible : []).map((row) => {
           const leadId = String(row.lead_id ?? "");
+          const held = isHeldLead({ queue: asText(row.queue), state: asText(row.state) });
           const counts = glanceFromRow(row).counts;
           const contract = cardContract(row, null);
           return (
@@ -271,7 +273,7 @@ export function ReviewBoard() {
                   <p className="text-sm text-muted">
                     {asText(row.client_name) ?? "Client"} · {queueLabel(asText(row.queue))}
                   </p>
-                  {asText(row.queue) === "on_hold" ? (
+                  {held ? (
                     <HeldLeadPanel leadId={leadId} />
                   ) : (
                     <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
@@ -290,7 +292,7 @@ export function ReviewBoard() {
                   <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {signoff ? (
                       <>
-                        {asText(row.queue) === "on_hold" ? null : (
+                        {held ? null : (
                           <Button disabled={busy} onClick={() => askSignoff("approve", [leadId])}>Approve</Button>
                         )}
                         <Button variant="secondary" disabled={busy} onClick={() => askSignoff("revise", [leadId])}>Send back</Button>
@@ -298,7 +300,7 @@ export function ReviewBoard() {
                       </>
                     ) : null}
                   </div>
-                  {publish ? (
+                  {publish && !held ? (
                     <Button className="mt-2" variant="secondary" disabled={busy} onClick={() => askPublish([leadId])}>Publish</Button>
                   ) : null}
                   <button type="button" className="btn btn-ghost mt-2 px-0" onClick={() => setActionsId(actionsId === leadId ? null : leadId)}>
@@ -337,7 +339,7 @@ export function ReviewBoard() {
           onRevise={() => askSignoff("revise", [openId])}
           onReject={() => askSignoff("reject", [openId])}
           onPublish={() => askPublish([openId])}
-          held={asText(openRow.queue) === "on_hold"}
+          held={isHeldLead({ queue: asText(openRow.queue), state: asText(openRow.state) })}
           heldRpcMissing={heldRpcMissing}
           onHeldRpcMissing={() => setHeldRpcMissing(true)}
           onDecided={() => {

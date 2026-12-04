@@ -1,11 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { friendlyAdminMessage, type AdminCan } from "@/lib/admin/access";
+import { heldDecisionArgs } from "@/lib/admin/held-decisions";
 import { preregisterRpcArgs } from "@/lib/admin/preregister";
 
 /**
  * Staff admin calls. Every name is from docs/admin-api-contract.md.
  * They POST through schema `sales` on the signed-in aal2 session.
- * None of them take p_act_as_session, so this module never sends one.
+ * admin_decide_held_lead sends p_act_as_session. The other calls do not.
  */
 
 export class AdminApiError extends Error {
@@ -255,16 +256,12 @@ export function adminSignoffLead(
   );
 }
 
-/** Does not send p_act_as_session. The server message is kept as written. */
+/** p_act_as_session is null when staff are not acting as someone. The server text is translated in the UI. */
 export async function adminDecideHeldLead(
   supabase: SupabaseClient,
-  input: { leadId: string; decision: "fit" | "redraft"; note: string },
+  input: { leadId: string; decision: "fit" | "redraft"; note: string; actAs?: string | null },
 ) {
-  const { data, error } = await supabase.schema("sales").rpc("admin_decide_held_lead", {
-    p_lead_id: input.leadId,
-    p_decision: input.decision,
-    p_note: input.note.trim(),
-  });
+  const { data, error } = await supabase.schema("sales").rpc("admin_decide_held_lead", heldDecisionArgs(input));
   if (error) throw new AdminApiError(error.message || "That was not saved.", error.code);
   return data as Record<string, unknown>;
 }

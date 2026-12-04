@@ -6,6 +6,38 @@
 
 const PASSING_QA = new Set(["pass", "passed", "approve", "approved", "ok", "accept", "accepted"]);
 
+/**
+ * A held lead needs a person, or it is qualified and QA failed.
+ * The review drawer treats the same leads as queue `on_hold`.
+ */
+export function isHeldLead(input: {
+  queue?: string | null;
+  state?: string | null;
+  decision?: string | null;
+  qaFailure?: string | null;
+}): boolean {
+  if (input.queue === "on_hold" || input.state === "on_hold") return true;
+  if (input.decision === "needs_human") return true;
+  return input.decision === "qualified" && Boolean(input.qaFailure?.trim());
+}
+
+/** The reason line repeats the summary text, so the panel should not show it twice. */
+export function heldWhyDuplicatesSummary(why: string | null, summary: string | null): boolean {
+  const reason = why?.trim() ?? "";
+  const line = summary?.trim() ?? "";
+  return reason.length > 0 && reason === line;
+}
+
+/** Raw parent-company codes. Anything else is already words and stays as written. */
+export function parentBasisLabel(basis: string | null | undefined): string | null {
+  const value = basis?.trim() ?? "";
+  if (!value) return null;
+  const code = value.toLowerCase();
+  if (code === "psc") return "Person with significant control";
+  if (code === "parent") return "Parent company";
+  return value;
+}
+
 export type HeldDepot = { address: string | null; postcode: string | null };
 export type HeldParent = { name: string; basis: string | null; number: string | null };
 
@@ -57,6 +89,7 @@ export function readHeldResearch(payload: unknown): HeldResearch {
   const decision = decisionOf(research?.decision);
   const why = whyLine(research, decision, summary);
   const contract = record(research?.contract);
+  const failure = qaFailure(root.qa_reviews) ?? reworkReason(root.state_history);
   return {
     summary,
     decision,
@@ -71,8 +104,8 @@ export function readHeldResearch(payload: unknown): HeldResearch {
     depots: depotsOf(research?.depots),
     parents: parentsOf(research?.parent_company ?? attributes.parent_company),
     nearestBranch: branchName(attributes.nearest_branch) ?? text(root.nearest_branch),
-    qaFailure: qaFailure(root.qa_reviews) ?? reworkReason(root.state_history),
-    held: state === "on_hold",
+    qaFailure: failure,
+    held: isHeldLead({ state, decision, qaFailure: failure }),
   };
 }
 

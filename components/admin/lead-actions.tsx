@@ -12,11 +12,14 @@ export function LeadActions({
   onDone,
   includeSignoff = true,
   includePublish = true,
+  held = false,
 }: {
   leadId: string;
   onDone?: () => void;
   includeSignoff?: boolean;
   includePublish?: boolean;
+  /** A held lead keeps Send back and Reject, and hides Approve and Publish. */
+  held?: boolean;
 }) {
   const { supabase, whoami } = useAdmin();
   const can: AdminCan = whoami.can;
@@ -78,9 +81,11 @@ export function LeadActions({
       {includeSignoff ? (
         canSignoff(can) ? (
           <div className="flex flex-wrap gap-2">
-            <Button disabled={busy} onClick={() => signoff("approve")}>
-              Approve
-            </Button>
+            {held ? null : (
+              <Button disabled={busy} onClick={() => signoff("approve")}>
+                Approve
+              </Button>
+            )}
             <Button variant="secondary" disabled={busy} onClick={() => signoff("revise")}>
               Send back
             </Button>
@@ -92,7 +97,7 @@ export function LeadActions({
           <p className="text-sm text-muted">Sign-off is not available for your role.</p>
         )
       ) : null}
-      {includePublish && canPublish(can) ? (
+      {includePublish && canPublish(can) && !held ? (
         <Button
           disabled={busy}
           onClick={() => ask("publish", () => void run(() => adminPublishLead(supabase, leadId), "Published."))}
