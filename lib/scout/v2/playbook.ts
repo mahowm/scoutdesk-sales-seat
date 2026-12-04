@@ -31,7 +31,7 @@ export function transcriptEdition(messages: Array<{ role: string; content: strin
   return "v1";
 }
 
-export const V2_SAVED_LINE = "I've sent it to the Scout Desk team. They check every sequence before anything runs.";
+export const V2_SAVED_LINE = "I've sent it to the ScoutDesk team. They check every sequence before anything runs.";
 
 export const HOMEWORK_LINE = "Doing some homework on your business…";
 
@@ -50,3 +50,29 @@ export function homeworkVisible(job: { phase?: string; status?: string; reply?: 
 }
 
 export const V2_LOCKED_INTRO = "Hi, I'm Scout. I've done some homework on your business already. I'll suggest who your best-fit customers are and the moments they're most likely to need you, and you tell me where I'm right or wrong. It takes about 10 minutes, and you'll see your draft build as we go. Our team checks everything before it goes live.";
+
+export const V2_READY_QUESTION = "Are you ready to start?";
+
+export const V2_OPENING_CHIPS = ["Yes, let's go", "What will we cover?", "Not just now"] as const;
+
+/** The one opening the screen stores: the locked paragraph, a blank line, then the question. */
+export function v2OpeningMessage(): string {
+  return `${V2_LOCKED_INTRO}\n\n${V2_READY_QUESTION}`;
+}
+
+export const V2_COVER_REPLY = "We'll look at what you sell, who your best customers are, and the moments they're most likely to need you. Then you'll see a draft. Are you ready to start?";
+
+export const V2_LATER_REPLY = "No problem. Come back whenever you're ready and we'll pick this up.";
+
+/**
+ * Short replies for the opening chips. "Not just now" does not start the homework.
+ * A ready answer returns null so the model runs Move 1.
+ */
+export function openingHold(text: string): { reply: string; suggestions: string[] } | null {
+  const cleaned = text.trim().toLowerCase().replace(/[.!?]+$/g, "");
+  if (cleaned === "what will we cover") {
+    return { reply: V2_COVER_REPLY, suggestions: ["Yes, let's go", "Not just now"] };
+  }
+  if (cleaned === "not just now") return { reply: V2_LATER_REPLY, suggestions: [] };
+  return null;
+}

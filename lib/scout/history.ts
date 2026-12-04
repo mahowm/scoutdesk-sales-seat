@@ -154,8 +154,14 @@ export function beforeArg(value: string | null | undefined): number | string | n
 }
 
 /**
- * core.playbooks currently has version 1 only. A v2 chat still sends 1.
- * Pass 2 once a v2 playbook row exists; anything else raises 22023.
+ * core.playbooks has version 1 only (label v1.2) on staging and production.
+ * sales.scout_open_session raises 22023 for any other p_playbook_version, so a
+ * v2 chat still sends 1. Pass 2 only after a version 2 playbook row exists.
+ *
+ * These session stamps are not writable from the portal:
+ * industry_key is not a column on core.scout_sessions and no sales RPC sets it.
+ * first_draft_at and submitted_at are written only by core.scout_session_mark,
+ * which the signed-in role cannot execute. There is no sales wrapper.
  */
 export const SCOUT_SESSION_PLAYBOOK_VERSION = 1;
 export const SCOUT_V2_PLAYBOOK_VERSION = 2;

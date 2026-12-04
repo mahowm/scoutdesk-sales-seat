@@ -8,7 +8,7 @@ export function profileWebsiteEnabled(env: Record<string, string | undefined> = 
 
 export type CompanyWebsiteField = { clientId: string; clientName: string; website: string; canEdit: boolean };
 
-export const WEBSITE_READ_ONLY = "Your account admin or the Scout Desk team can change this.";
+export const WEBSITE_READ_ONLY = "Your account admin or the ScoutDesk team can change this.";
 
 /**
  * One field per company when the website flag is on. Only a membership with

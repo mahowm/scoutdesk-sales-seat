@@ -42,8 +42,8 @@ export function sequencesFromTool(input: unknown): HandoffSequence[] {
   return row.sequences.filter((item): item is HandoffSequence => Boolean(item) && typeof item === "object" && !Array.isArray(item));
 }
 
-/** Drop claims that a sequence exists when the tool did not save one. */
-const UNSAVED_CLAIM = /\b(built|saved|drafted)\b|draft sequence is on the right|put (that|those|it) in your draft/i;
+/** Drop claims that a sequence exists, or is already on screen, when the save did not succeed. */
+const UNSAVED_CLAIM = /\b(built|saved|drafted)\b|draft sequence is on the right|appearing on the right|on the right|on screen|draft is appearing|put (that|those|it) in your draft/i;
 
 export function withoutUnsavedClaims(text: string, saved: boolean): string {
   if (saved) return text;

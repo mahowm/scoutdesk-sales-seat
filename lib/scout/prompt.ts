@@ -41,11 +41,11 @@ export function buildSystemPrompt(input: { preRead: string; memory: string; call
   const triggers = triggerReference();
   const stages = JSON.stringify(stageReference())
     .replaceAll(
-      "Check it, press Submit, and the Scout Desk team will review it.",
+      "Check it, press Submit, and the ScoutDesk team will review it.",
       "Say \"build it\" and we save it and send it to our team for review.",
     )
     .replaceAll(
-      "they check it, press Submit, and the Scout Desk team approves it before anything runs.",
+      "they check it, press Submit, and the ScoutDesk team approves it before anything runs.",
       "saying \"build it\" saves it and sends it to our team for review.",
     );
   const filled = book.system_prompt
@@ -57,11 +57,11 @@ export function buildSystemPrompt(input: { preRead: string; memory: string; call
     .replaceAll("{current_sequence_draft}", "none yet")
     .replaceAll("{session_recap}", "The messages after this prompt are the live conversation.")
     .replaceAll(
-      "Check it, press Submit, and the Scout Desk team will review it.",
+      "Check it, press Submit, and the ScoutDesk team will review it.",
       "Say \"build it\" and we save it and send it to our team for review.",
     )
     .replaceAll(
-      "they check it, press Submit, and the Scout Desk team approves it before anything runs.",
+      "they check it, press Submit, and the ScoutDesk team approves it before anything runs.",
       "saying \"build it\" saves it and sends it to our team for review.",
     );
   const filledPrompt = [
@@ -92,7 +92,7 @@ Give three to five short options that answer the question you just asked. Do not
 OPENING
 The screen already introduced you: "${SCOUT_INTRO}"
 Do not introduce yourself again. Do not give a second time estimate. Do not say setup specialist. Start with what you learned from the website, or the first question.`.replaceAll(
-    "Hi [first name], I'm Scout, your Scout Desk setup specialist. I'll build your lead sequence for you in about 20 minutes, and I've already read your website.",
+    "Hi [first name], I'm Scout, your ScoutDesk setup specialist. I'll build your lead sequence for you in about 20 minutes, and I've already read your website.",
     "I've already read your website.",
   );
 }

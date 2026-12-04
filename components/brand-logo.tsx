@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { BRAND_NAME } from "@/lib/brand";
+import { BRAND_WORDMARK } from "@/lib/brand";
 
 const HEIGHT = "h-6 w-auto md:h-[29px]";
 
@@ -12,11 +12,11 @@ export function BrandLogo({
 }) {
   const src = tone === "dark" ? "/brand/scoutdesk-logo-dark.svg" : "/brand/scoutdesk-logo.svg";
   const image = (
-    <img src={src} alt={href ? "" : BRAND_NAME} className={HEIGHT} />
+    <img src={src} alt={href ? "" : BRAND_WORDMARK} className={HEIGHT} />
   );
   if (!href) return image;
   return (
-    <Link href={href} aria-label={BRAND_NAME} className="inline-flex shrink-0">
+    <Link href={href} aria-label={BRAND_WORDMARK} className="inline-flex shrink-0">
       {image}
     </Link>
   );

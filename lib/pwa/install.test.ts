@@ -101,7 +101,7 @@ test("the service worker caches only hashed assets and icons", () => {
   assert.equal(authRedirect({ path: "/today", aal: null }), "/login");
 });
 
-test("the manifest names Scout Desk and points at the generated icons", () => {
+test("the manifest names ScoutDesk and points at the generated icons", () => {
   assert.equal(manifest.name, BRAND_NAME);
   assert.equal(manifest.short_name, BRAND_NAME);
   assert.equal(manifest.start_url, "/");

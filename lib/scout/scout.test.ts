@@ -266,6 +266,8 @@ test("a streamed tool call is saved once and unsaved claims stay off the page", 
   assert.equal(result.body.reply, "Roof owners is saved and with our team for review. We'll let you know when it's approved.");
   assert.equal(/\bbuilt\b/i.test(result.body.reply || ""), false);
   assert.equal(withoutUnsavedClaims("I've built it. What next?", false), "What next?");
+  assert.equal(withoutUnsavedClaims("A first draft is appearing on the right. Who do you sell to?", false), "Who do you sell to?");
+  assert.equal(withoutUnsavedClaims("A first draft is appearing on the right.", true), "A first draft is appearing on the right.");
   const bullets = "Your sequence is ready.\n- Hiring\n- Check the fit";
   assert.equal(withoutUnsavedClaims(bullets, true), bullets);
   assert.equal(stripForClient(bullets), bullets);

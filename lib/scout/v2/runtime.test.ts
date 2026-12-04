@@ -3,7 +3,7 @@ import test from "node:test";
 import { triggerReference } from "@/lib/scout/prompt";
 import { SCOUT_INTRO } from "@/lib/scout/suggestions";
 import { guardClientText } from "@/lib/scout/v2/guard";
-import { homeworkVisible, resolvePlaybook, scoutPlaybook, transcriptEdition, V2_LOCKED_INTRO, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
+import { homeworkVisible, openingHold, resolvePlaybook, scoutPlaybook, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, V2_SAVED_LINE, v2OpeningMessage } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { countedSearch, homeworkIsFresh, homeworkMemoryFrom } from "@/lib/scout/v2/homework";
 import { memoryStore } from "@/lib/scout/idempotency";
@@ -32,6 +32,13 @@ test("a new v2 chat uses the locked intro once and an in-flight v1 chat stays on
   assert.equal(transcriptEdition([{ role: "assistant", content: "Who is your ideal client?" }]), "v1");
   assert.equal(transcriptEdition([]), null);
   assert.equal(V2_LOCKED_INTRO.includes("signals we can track"), false);
+  assert.equal(v2OpeningMessage(), `${V2_LOCKED_INTRO}\n\nAre you ready to start?`);
+  assert.deepEqual([...V2_OPENING_CHIPS], ["Yes, let's go", "What will we cover?", "Not just now"]);
+  assert.equal(openingHold("Yes, let's go"), null);
+  assert.match(openingHold("What will we cover?")?.reply || "", /Are you ready to start\?/);
+  assert.equal((openingHold("Not just now")?.reply || "").includes("best customers"), false);
+  assert.equal((openingHold("Not just now")?.reply || "").includes("Have I got that right"), false);
+  assert.deepEqual(openingHold("Not just now")?.suggestions, []);
   assert.equal(SCOUT_INTRO.includes(V2_LOCKED_INTRO), false);
   const labels = triggerReference().map((item) => item.client_label);
   assert.equal(labels.includes("Finance up for renewal"), false);
@@ -60,6 +67,7 @@ test("the v2 prompt fills every placeholder and keeps a not-connected planning r
   assert.match(prompt, /not_connected/);
   assert.equal(prompt.includes("availability"), false);
   assert.equal(industryShortlist(rows)[0].signal_id, "sig_plan");
+  assert.equal(industryShortlist(rows)[0].connection_status, "not_connected");
   assert.equal(shortlistKeepsUnconnected(), true);
   assert.equal(industryShortlist(Array.from({ length: 20 }, (_, index) => ({
     signal_id: `sig_${index}`,
@@ -156,7 +164,7 @@ test("search_signals refuses a fifth call and does not show connection status to
   const results = found.forModel.results as Array<{ signal_id: string }>;
   assert.equal(results[0].signal_id, "sig_award");
   const rawHit = (found.forModel.results as Array<Record<string, unknown>>)[0];
-  assert.equal("connection_status" in rawHit, false);
+  assert.equal(rawHit.connection_status, "not_connected");
   assert.equal("availability" in rawHit, false);
   assert.equal("directory_codes" in rawHit, false);
   assert.equal("connectors" in rawHit, false);
@@ -188,7 +196,7 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.equal(laneLabel("buying_moments", "audience_led"), "Who we watch, and when");
   assert.equal(laneLabel("buying_moments", "event_led"), "Buying moments");
   assert.equal(laneLabel("buying_moments", null), "Buying moments");
-  assert.equal(V2_SAVED_LINE, "I've sent it to the Scout Desk team. They check every sequence before anything runs.");
+  assert.equal(V2_SAVED_LINE, "I've sent it to the ScoutDesk team. They check every sequence before anything runs.");
   assert.equal(homeworkVisible({ phase: "homework", status: "running" }), true);
   assert.equal(homeworkVisible({ phase: "homework", status: "running", reply: "Doing some homework on your business…" }), true);
   assert.equal(homeworkVisible({ phase: "homework", status: "running", reply: "What's Qualintro's website address?" }), false);
@@ -200,7 +208,15 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.match(prompt, /client's own words/);
   assert.match(prompt, /UK B2B firms/);
   assert.equal(prompt.includes("Tell me more"), false);
-  assert.equal(prompt.includes("ScoutDesk"), false);
+  assert.match(prompt, /ScoutDesk/);
+  assert.equal(prompt.includes("Scout Desk"), false);
+  assert.match(prompt, /Are you ready to start\?/);
+  assert.match(prompt, /What will we cover\?/);
+  assert.match(prompt, /Not just now/);
+  assert.match(prompt, /Move 1 runs on the next turn/);
+  assert.match(prompt, /Have I got that right, and who are two or three of your best customers\?/);
+  assert.match(prompt, /I'll paste the website/);
+  assert.match(prompt, /shown: true/);
   assert.equal(prompt.split(V2_LOCKED_INTRO).length - 1, 1);
   const audience = alignHandoff({
     settings: { start_mode: "audience_led", watchlist_action: "wait_for_signal" },

@@ -13,11 +13,19 @@ export type SignalHit = {
   coverage: { regions: string[]; note: string | null };
   freshness: { cadence: string; lag_days: number | null };
   source_type_id: string;
+  connection_status: "connected" | "not_connected" | "building" | "broken" | null;
   weight: number | null;
 };
 
 function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+const CONNECTION_STATUS = new Set(["connected", "not_connected", "building", "broken"]);
+
+function connectionStatus(value: unknown): SignalHit["connection_status"] {
+  const status = text(value);
+  return CONNECTION_STATUS.has(status) ? status as SignalHit["connection_status"] : null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -59,6 +67,7 @@ export function normaliseHit(value: unknown): SignalHit | null {
       lag_days: typeof freshness?.lag_days === "number" ? freshness.lag_days : null,
     },
     source_type_id: text(row.source_type_id),
+    connection_status: connectionStatus(row.connection_status),
     weight: typeof row.weight === "number" ? row.weight : null,
   };
 }

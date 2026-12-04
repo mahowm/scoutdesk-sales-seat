@@ -20,6 +20,7 @@ import {
   SCOUT_HISTORY_RPC,
   sessionIdFromOpen,
   USER_MESSAGE_MAX,
+  assistantClientMsgId,
   v2IntroClientMsgId,
 } from "@/lib/scout/history";
 import {
@@ -36,7 +37,7 @@ import {
 } from "@/lib/scout/recover";
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, staticIntro } from "@/lib/scout/suggestions";
-import { HOMEWORK_LINE, homeworkVisible, scoutJobReply, transcriptEdition, V2_LOCKED_INTRO } from "@/lib/scout/v2/playbook";
+import { HOMEWORK_LINE, homeworkVisible, openingHold, scoutJobReply, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, v2OpeningMessage } from "@/lib/scout/v2/playbook";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[]; id?: string };
 
@@ -440,14 +441,16 @@ export function ScoutChat({
     const editionNow = transcriptEdition(chat) ?? flag;
     setEdition(editionNow);
     if (editionNow === "v2" && !chat.some((item) => item.role === "assistant" && item.content.includes(V2_LOCKED_INTRO))) {
+      const opening = v2OpeningMessage();
       await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.append, appendMessageArgs({
         sessionId: id,
         role: "assistant",
-        content: V2_LOCKED_INTRO,
+        content: opening,
+        suggestions: [...V2_OPENING_CHIPS],
         clientMsgId: v2IntroClientMsgId(id),
         actAs: actAsSession,
       }));
-      chat = [{ role: "assistant", content: V2_LOCKED_INTRO, id: "v2-intro" }, ...chat];
+      chat = [{ role: "assistant", content: opening, suggestions: [...V2_OPENING_CHIPS], id: "v2-intro" }, ...chat];
     }
     let legacy: string | null = null;
     try {
@@ -600,7 +603,7 @@ export function ScoutChat({
   useEffect(() => {
     if (historyFlag !== false || edition !== "v2") return;
     if (messages.some((item) => item.role === "assistant" && item.content.includes(V2_LOCKED_INTRO))) return;
-    const next = [{ role: "assistant" as const, content: V2_LOCKED_INTRO }, ...messages];
+    const next = [{ role: "assistant" as const, content: v2OpeningMessage(), suggestions: [...V2_OPENING_CHIPS] }, ...messages];
     setMessages(next);
     if (userId && clientId) localStorage.setItem(storageKey(userId, clientId), JSON.stringify(next));
   }, [historyFlag, edition, messages, userId, clientId]);
@@ -639,8 +642,9 @@ export function ScoutChat({
       retried: sameTurn ? prior?.retried : false,
       ...(sameTurn && prior?.jobId ? { jobId: prior.jobId } : {}),
     });
+    const hold = openingHold(cleaned);
     setTryAgain(false);
-    setWaiting(true);
+    if (!hold) setWaiting(true);
     let next = messagesRef.current.filter((item) => !(item.role === "assistant" && isFailedReply(item.content)));
     const alreadyThere = turnAwaitingReply(next) && [...next].reverse().find((item) => item.role === "user")?.content === cleaned;
     if (historyMode.current) {
@@ -670,6 +674,35 @@ export function ScoutChat({
       next = [...next.map((item) => ({ ...item, suggestions: undefined })), { role: "user" as const, content: cleaned.slice(0, 4000) }];
     }
     if (switching.current) return;
+    if (hold) {
+      const replyId = assistantClientMsgId(`opening:${turnId}`);
+      if (historyMode.current && historySession.current) {
+        const stored = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.append, appendMessageArgs({
+          sessionId: historySession.current,
+          role: "assistant",
+          content: hold.reply,
+          suggestions: hold.suggestions,
+          clientMsgId: replyId,
+          actAs: actAsSession,
+        }));
+        const storedResult = historyError(stored.error, stored.data);
+        if (!storedResult.ok && storedResult.code !== "23505") {
+          setBanner(storedResult.message);
+          setWaiting(false);
+          setTryAgain(true);
+          return;
+        }
+      }
+      const already = next.some((item) => item.role === "assistant" && item.content === hold.reply);
+      const chat = already
+        ? next
+        : [...next.map((item) => ({ ...item, suggestions: undefined })), { role: "assistant" as const, content: hold.reply, suggestions: hold.suggestions }];
+      setDraft("");
+      remember(chat);
+      forgetTurn();
+      setWaiting(false);
+      return;
+    }
     setDraft("");
     remember(next);
     handedOff = true;
@@ -882,7 +915,6 @@ export function ScoutChat({
       <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3" aria-live="polite">
         {intro === "loading" ? <p className="text-sm text-muted">Loading your chat…</p> : null}
         {intro === "v1" ? <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p> : null}
-        {intro === "v2" ? <p className="rounded-xl bg-card p-3 text-sm">{V2_LOCKED_INTRO}</p> : null}
         {banner ? <p className="text-sm text-muted">{banner}</p> : null}
         {hasMore ? (
           <button type="button" className="text-sm text-muted underline" onClick={() => void loadEarlier()} disabled={loadingEarlier}>

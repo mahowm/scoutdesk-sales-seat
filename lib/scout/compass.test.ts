@@ -21,12 +21,12 @@ test("a website brief stays for the session and a repeat build does not need the
 
 test("the opening card is one greeting with one time estimate", () => {
   assert.match(SCOUT_INTRO, /Hi, I'm Scout/);
-  assert.match(SCOUT_INTRO, /Scout Desk/);
+  assert.match(SCOUT_INTRO, /ScoutDesk/);
   assert.match(SCOUT_INTRO, /about 20 minutes/);
   assert.equal(SCOUT_INTRO.includes("15 to 20"), false);
-  assert.equal(SCOUT_INTRO.includes("ScoutDesk"), false);
+  assert.equal(SCOUT_INTRO.includes("Scout Desk"), false);
   assert.equal(staticIntro({ booting: true, edition: "v2", hasAssistant: false, hasLockedIntro: false }), "loading");
-  assert.equal(staticIntro({ booting: false, edition: "v2", hasAssistant: false, hasLockedIntro: false }), "v2");
+  assert.equal(staticIntro({ booting: false, edition: "v2", hasAssistant: false, hasLockedIntro: false }), null);
   assert.equal(staticIntro({ booting: false, edition: "v2", hasAssistant: true, hasLockedIntro: true }), null);
   assert.equal(staticIntro({ booting: false, edition: "v1", hasAssistant: false, hasLockedIntro: false }), "v1");
   assert.equal(staticIntro({ booting: false, edition: "v1", hasAssistant: true, hasLockedIntro: false }), null);
@@ -83,12 +83,13 @@ test("Scout is told to use the site, the call button, and choices", () => {
   assert.match(prompt, /cannot send email/i);
   assert.match(prompt, /Saying "build it" saves the sequence/);
   assert.equal(prompt.includes("press Submit"), false);
-  assert.match(prompt, /Scout Desk setup specialist/);
+  assert.match(prompt, /ScoutDesk setup specialist/);
   assert.match(prompt, /Do not introduce yourself again/);
   assert.match(prompt, /I'll add more/);
   assert.equal(prompt.includes("15 to 20 minutes"), false);
-  assert.equal(prompt.includes("your Scout Desk setup specialist. I'll build your lead sequence"), false);
-  assert.equal(prompt.includes("ScoutDesk"), false);
+  assert.equal(prompt.includes("your ScoutDesk setup specialist. I'll build your lead sequence"), false);
+  assert.match(prompt, /ScoutDesk/);
+  assert.equal(prompt.includes("Scout Desk"), false);
   assert.match(prompt, /No website on file|Website yoursite/);
 });
 

@@ -413,8 +413,11 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             return outcome.forModel;
           }
           if (playbook === "v2" && tool.name === "update_draft") {
-            hooks?.onPhase?.("building");
-            return { ok: true };
+            return {
+              ok: true,
+              shown: false,
+              note: "Nothing is on screen yet. Do not say a draft is appearing, on the right, or on screen. You may say it is coming.",
+            };
           }
           if (playbook === "v2" && (tool.name === "propose_memory_update" || tool.name === "confirm_memory_update")) {
             const row = asRecord(tool.input);

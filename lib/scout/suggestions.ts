@@ -1,5 +1,5 @@
 export const SCOUT_INTRO =
-  "Hi, I'm Scout, from Scout Desk. It takes about 20 minutes to draft your sequence, and a person checks it before anything goes live.";
+  "Hi, I'm Scout, from ScoutDesk. It takes about 20 minutes to draft your sequence, and a person checks it before anything goes live.";
 
 export const SOMETHING_ELSE = "Something else…";
 export const TELL_ME_MORE = "I'll add more";
@@ -33,7 +33,6 @@ export function staticIntro(input: {
 }): "loading" | "v1" | "v2" | null {
   if (input.booting) return "loading";
   if (input.edition === "v1" && !input.hasAssistant) return "v1";
-  if (input.edition === "v2" && !input.hasLockedIntro) return "v2";
   return null;
 }
 

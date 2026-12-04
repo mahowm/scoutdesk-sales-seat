@@ -78,7 +78,7 @@ export const V2_TOOLS = [
   },
   {
     name: "update_draft",
-    description: "Update the draft the client sees. This does not save the sequence.",
+    description: "Note the draft. This does not save the sequence. shown is true only after a sequence update has rendered on screen. If shown is false, do not say a draft is on screen or on the right. You may say it is coming.",
     input_schema: { type: "object", additionalProperties: true },
   },
   submit,

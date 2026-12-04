@@ -6,7 +6,7 @@ test("each desk route keeps its own title, including on first paint of leads", (
   assert.equal(pageNameForPath("/leads"), "Leads");
   assert.equal(pageNameForPath("/leads/"), "Leads");
   assert.equal(pageNameForPath("/leads/abc"), "Lead");
-  assert.equal(documentTitle("/leads"), "Leads · Scout Desk");
+  assert.equal(documentTitle("/leads"), "Leads · ScoutDesk");
   assert.equal(pageNameForPath("/leads") === "Setup", false);
   assert.equal(pageNameForPath("/today"), "Today");
   assert.equal(pageNameForPath("/sequences"), "Sequences");
@@ -16,7 +16,7 @@ test("each desk route keeps its own title, including on first paint of leads", (
   assert.equal(pageNameForPath("/preferences"), "Preferences");
   assert.equal(pageNameForPath("/login"), "Sign in");
   assert.equal(pageNameForPath("/onboarding"), "Setup");
-  assert.equal(documentTitle("/onboarding"), "Setup · Scout Desk");
+  assert.equal(documentTitle("/onboarding"), "Setup · ScoutDesk");
   assert.equal(pageNameForPath("/"), null);
-  assert.equal(documentTitle("/"), "Scout Desk");
+  assert.equal(documentTitle("/"), "ScoutDesk");
 });
