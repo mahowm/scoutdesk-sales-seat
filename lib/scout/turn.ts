@@ -17,6 +17,7 @@ import {
   historyFromContext,
   assistantClientMsgId,
   isScoutSessionId,
+  listSessionsArgs,
   messagesForModel,
   modelMessagesFromHistory,
   recordAssistantTurn,
@@ -29,7 +30,8 @@ import { chooseWebsiteBrief, contextWithWebsite, mentionedWebsite, publicLookup,
 import { guardClientText } from "@/lib/scout/v2/guard";
 import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
-import { recordV2Research } from "@/lib/scout/v2/research-record";
+import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
+import { classifiedIndustryKey, recordV2Research, sessionIndustryKey } from "@/lib/scout/v2/research-record";
 import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
 import { alignHandoff, applySignalResolution, clientVisibleStep, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
@@ -68,6 +70,7 @@ export type ScoutTurnResult = {
   handoff?: boolean;
   playbook?: "v1" | "v2";
   sequences?: Array<{ ref: string; label: string; steps: string[] }>;
+  draft?: ScoutDraft | null;
 };
 };
 
@@ -110,6 +113,7 @@ function stubReply(messages: ScoutMessage[]): string {
 export type ScoutHooks = {
   onText?: (delta: string) => void;
   onPhase?: (phase: "thinking" | "building" | "homework") => void;
+  onDraft?: (draft: ScoutDraft) => void;
 };
 
 async function saveHandoff(
@@ -257,7 +261,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   }
   const context = contextCall.error ? null : contextCall.data;
   const storedHistory = historyOn ? historyFromContext(context) : null;
-  const historyMessages = storedHistory ? modelMessagesFromHistory(storedHistory.messages, HISTORY_MODEL_CAP) : [];
+  const storedDraft = latestStoredDraft(storedHistory?.messages ?? []);
+  const historyMessages = storedHistory
+    ? modelMessagesFromHistory(storedHistory.messages.map((item) => ({ ...item, content: splitStoredDraft(item.content).reply })), HISTORY_MODEL_CAP)
+    : [];
   const messages = historyOn ? historyMessages : ready.messages;
   const playbook = resolvePlaybook({
     flag: scoutPlaybook(ready.env),
@@ -302,15 +309,31 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   }
 
   const memory = JSON.stringify(stripHidden(contextForMemory(promptContext)) ?? {}).slice(0, 8000);
+  let sessionIndustry = "";
+  if (playbook === "v2" && historyOn && isScoutSessionId(ready.sessionId)) {
+    try {
+      const listed = await supabase.schema("sales").rpc("scout_list_sessions", {
+        ...listSessionsArgs(clientId, actAs, "open"),
+        p_limit: 20,
+      });
+      if (!listed.error) sessionIndustry = sessionIndustryKey(listed.data, ready.sessionId) || "";
+    } catch {
+      sessionIndustry = "";
+    }
+  }
+  const classifiedSession = classifiedIndustryKey(sessionIndustry);
   const salesCall = {
     supabase,
     clientId,
     sessionId: ready.sessionId || null,
     actAs,
-    industryKey: typeof asRecord(asRecord(context)?.client)?.industry_key === "string"
+    industryKey: classifiedSession || (typeof asRecord(asRecord(context)?.client)?.industry_key === "string"
       ? String(asRecord(asRecord(context)?.client)?.industry_key)
-      : null,
+      : null),
   };
+  const promptContextForScout = classifiedSession
+    ? { ...(asRecord(promptContext) ?? {}), client: { ...(asRecord(asRecord(promptContext)?.client) ?? {}), industry_key: classifiedSession } }
+    : promptContext;
   let shortlist: unknown[] = [];
   let websiteSummary = preRead.startsWith("No website") ? "" : preRead;
   let searches = 0;
@@ -333,6 +356,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         sessionId: ready.sessionId,
         actAs,
         enabled: historyOn && isScoutSessionId(ready.sessionId),
+        alreadyHasIndustry: sessionIndustry.trim().length > 0,
         work: async () => {
           const listed = await loadIndustryShortlist(salesCall);
           const research = await researchCompany({ ...salesCall, purpose: "homework", domain: site || null });
@@ -359,16 +383,17 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   }
   const system = playbook === "v2"
     ? buildV2SystemPrompt({
-      context: promptContext,
+      context: promptContextForScout,
       websiteSummary,
       memory,
-      draft: ready.draft,
+      draft: storedDraft ?? ready.draft,
       callRequest: ready.callRequest,
       shortlist,
     })
     : `${buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest })}${historyOn ? `\n\n${HISTORY_DATA_NOTE}` : ""}`;
   const modelMessages = messagesForModel(messages.length > 0 ? messages : [{ role: "user" as const, content: playbook === "v2" ? "The client has just opened Talk to Scout. Send your first message now." : OPENING }]);
   const attachSession = historyOn ? ready.sessionId : null;
+  let liveDraft: ScoutDraft | null = storedDraft;
   const rememberReply = async (rows: Array<{ ref: string; label: string; steps: string[] }>) => {
     if (!attachSession || !ready.jobId) return;
     await recordAssistantTurn({
@@ -376,7 +401,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       sessionId: attachSession,
       actAs,
       clientMsgId: assistantClientMsgId(ready.jobId),
-      content: playbook === "v2" ? V2_SAVED_LINE : savedReviewConfirmation(rows),
+      content: appendDraftFence(playbook === "v2" ? V2_SAVED_LINE : savedReviewConfirmation(rows), liveDraft),
       suggestions: [],
     });
   };
@@ -433,11 +458,11 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             return outcome.forModel;
           }
           if (playbook === "v2" && tool.name === "update_draft") {
-            return {
-              ok: true,
-              shown: false,
-              note: "Nothing is on screen yet. Do not say a draft is appearing, on the right, or on screen. You may say it is coming.",
-            };
+            const parsed = visibleDraft(tool.input);
+            if (!parsed.draft) return { ok: false, shown: false, error: parsed.error };
+            liveDraft = parsed.draft;
+            hooks?.onDraft?.(parsed.draft);
+            return { ok: true, shown: true, draft: parsed.draft };
           }
           if (playbook === "v2" && (tool.name === "propose_memory_update" || tool.name === "confirm_memory_update")) {
             const row = asRecord(tool.input);
@@ -572,23 +597,24 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   if (!llm.stub) {
     const done = savedBox.current;
     const saved = done !== null && done.saved.length > 0;
-    let reply = withoutUnsavedClaims(stripForClient(completion), saved).trim();
+    let reply = withoutUnsavedClaims(stripForClient(completion), saved, liveDraft !== null).trim();
     if (playbook === "v2") reply = guardClientText(reply).text;
+    const withDraft = (body: ScoutTurnResult["body"]): ScoutTurnResult["body"] => (liveDraft ? { ...body, draft: liveDraft } : body);
     if (done && done.saved.length > 0) {
       return {
         status: 200,
-        body: withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : confirmSaved(done.saved), {
+        body: withDraft(withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : confirmSaved(done.saved), {
           handoff: true,
           manual: false,
           sequences: done.saved,
-        }),
+        })),
       };
     }
     if (toolFailed && !(savedBox.current && savedBox.current.saved.length > 0)) {
       reply = `${reply}\n\nScout could not save that sequence. You can fill in the form instead.`.trim();
-      return { status: 200, body: withSuggestions(reply, { handoff: false, manual: true }) };
+      return { status: 200, body: withDraft(withSuggestions(reply, { handoff: false, manual: true })) };
     }
-    return { status: 200, body: withSuggestions(reply || "Who is your ideal client?", { handoff: false, manual: false }) };
+    return { status: 200, body: withDraft(withSuggestions(reply || "Who is your ideal client?", { handoff: false, manual: false })) };
   }
 
   const extracted = extractHandoff(completion);

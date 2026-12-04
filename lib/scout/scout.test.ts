@@ -8,6 +8,7 @@ import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
 import { backgroundFunctionUrl, backgroundHostAllowed, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
+import { appendDraftFence, latestStoredDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
 import { buildSystemPrompt, triggerReference } from "@/lib/scout/prompt";
@@ -268,6 +269,27 @@ test("a streamed tool call is saved once and unsaved claims stay off the page", 
   assert.equal(withoutUnsavedClaims("I've built it. What next?", false), "What next?");
   assert.equal(withoutUnsavedClaims("A first draft is appearing on the right. Who do you sell to?", false), "Who do you sell to?");
   assert.equal(withoutUnsavedClaims("A first draft is appearing on the right.", true), "A first draft is appearing on the right.");
+  assert.equal(withoutUnsavedClaims("The draft is on screen. I've built it.", false, true), "The draft is on screen.");
+  const shown = visibleDraft({
+    client_label: "Roof owners",
+    audience_summary: "Contractors who just won work",
+    steps: [
+      { type: "signal", client_label: "New contract won", internal: { signal_ids: ["sig_1"] } },
+      { type: "watchlist", client_label: "Hidden", client_settings: { summary: "Yorkshire roofers" } },
+    ],
+  });
+  assert.equal(shown.error, null);
+  assert.deepEqual(shown.draft, {
+    name: "Roof owners",
+    audience: "Contractors who just won work",
+    steps: ["New contract won", "Yorkshire roofers"],
+  });
+  assert.equal(JSON.stringify(shown.draft).includes("sig_1"), false);
+  assert.equal(visibleDraft({}).draft, null);
+  const fenced = appendDraftFence("Here is the shape.", shown.draft);
+  const split = splitStoredDraft(fenced);
+  assert.equal(split.reply, "Here is the shape.");
+  assert.deepEqual(latestStoredDraft([{ content: "Hello" }, { content: fenced }]), shown.draft);
   const bullets = "Your sequence is ready.\n- Hiring\n- Check the fit";
   assert.equal(withoutUnsavedClaims(bullets, true), bullets);
   assert.equal(stripForClient(bullets), bullets);

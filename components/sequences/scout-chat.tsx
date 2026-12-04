@@ -37,6 +37,7 @@ import {
 } from "@/lib/scout/recover";
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, staticIntro } from "@/lib/scout/suggestions";
+import { appendDraftFence, latestStoredDraft, splitStoredDraft, type ScoutDraft } from "@/lib/scout/v2/draft";
 import { HOMEWORK_LINE, homeworkVisible, openingHold, scoutJobReply, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, v2OpeningMessage } from "@/lib/scout/v2/playbook";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[]; id?: string };
@@ -147,6 +148,7 @@ export function ScoutChat({
   const [waiting, setWaiting] = useState(false);
   const [tryAgain, setTryAgain] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
+  const [liveDraft, setLiveDraft] = useState<ScoutDraft | null>(null);
   const [callEnabled, setCallEnabled] = useState(false);
   const [callOpen, setCallOpen] = useState(false);
   const [callPhone, setCallPhone] = useState(phone || "");
@@ -229,10 +231,16 @@ export function ScoutChat({
     if (!historyMode.current && userId && clientId) localStorage.setItem(storageKey(userId, clientId), JSON.stringify(next));
   }
 
-  function applyReply(history: ChatMessage[], body: { reply?: string; suggestions?: string[]; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[] }) {
+  function applyReply(history: ChatMessage[], body: { reply?: string; suggestions?: string[]; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[]; draft?: ScoutDraft | null }) {
     const split = splitSuggestions(stripForClient(body.reply || ""));
     const prior = history.map((item) => ({ ...item, suggestions: undefined }));
-    remember([...prior, { role: "assistant", content: split.reply, suggestions: body.suggestions?.length ? body.suggestions : split.suggestions }]);
+    const draft = body.draft ?? latestStoredDraft([{ content: split.reply }]);
+    remember([...prior, {
+      role: "assistant",
+      content: appendDraftFence(split.reply, draft),
+      suggestions: body.suggestions?.length ? body.suggestions : split.suggestions,
+    }]);
+    if (draft) setLiveDraft(draft);
     setWaiting(false);
     setTryAgain(false);
     const labels = (body.sequences ?? []).flatMap((item) => item.steps.filter((step) => step.trim()));
@@ -297,8 +305,9 @@ export function ScoutChat({
       }
       if (stale()) return "superseded";
       if (jobResponse.status === 401 || jobResponse.status === 404) return "failed";
-      const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[] };
+      const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[]; draft?: ScoutDraft | null };
       const reply = scoutJobReply(job.reply);
+      if (job.draft) setLiveDraft(job.draft);
       setHomework(homeworkVisible(job));
       if (job.playbook === "v1" || job.playbook === "v2") {
         setEdition(job.playbook);
@@ -324,7 +333,7 @@ export function ScoutChat({
         setBuilding(false);
         setHomework(false);
         if (!reply || isFailedReply(reply)) return "failed";
-        applyReply(history, { reply, suggestions: job.suggestions, handoff: job.handoff, sequences: job.sequences });
+        applyReply(history, { reply, suggestions: job.suggestions, handoff: job.handoff, sequences: job.sequences, draft: job.draft });
         forgetTurn();
         return "reply";
       }
@@ -541,6 +550,7 @@ export function ScoutChat({
     setEdition(null);
     setMessages([]);
     setSteps([]);
+    setLiveDraft(null);
     setTryAgain(false);
     waitingSince.current = null;
     setWaiting(false);
@@ -599,6 +609,11 @@ export function ScoutChat({
       cancelled = true;
     };
   }, [userId, clientId, messages]);
+
+  useEffect(() => {
+    const stored = latestStoredDraft(messages);
+    if (stored) setLiveDraft(stored);
+  }, [messages]);
 
   useEffect(() => {
     if (historyFlag !== false || edition !== "v2") return;
@@ -913,6 +928,17 @@ export function ScoutChat({
         </div>
       ) : null}
       <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3" aria-live="polite">
+        {liveDraft && (liveDraft.name || liveDraft.audience || liveDraft.steps.length) ? (
+          <section className="sticky top-0 z-10 max-w-full rounded-xl border border-line bg-card p-3 shadow-sm" aria-label="Sequence draft">
+            <h3 className="text-sm font-semibold">{liveDraft.name || "Draft sequence"}</h3>
+            {liveDraft.audience ? <p className="mt-1 text-sm break-words text-muted">{liveDraft.audience}</p> : null}
+            {liveDraft.steps.length ? (
+              <ol className="mt-2 grid gap-1 text-sm">
+                {liveDraft.steps.map((step, index) => <li key={`${index}-${step}`} className="break-words">{step}</li>)}
+              </ol>
+            ) : null}
+          </section>
+        ) : null}
         {intro === "loading" ? <p className="text-sm text-muted">Loading your chat…</p> : null}
         {intro === "v1" ? <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p> : null}
         {banner ? <p className="text-sm text-muted">{banner}</p> : null}
@@ -927,9 +953,9 @@ export function ScoutChat({
             <div key={`${item.role}-${index}`}>
               {item.role === "user" ? (
                 <p className="ml-8 whitespace-pre-wrap rounded-xl bg-moss px-3 py-2 text-sm text-pine">{item.content}</p>
-              ) : (
-                <ScoutMarkdown text={item.content} />
-              )}
+              ) : splitStoredDraft(item.content).reply ? (
+                <ScoutMarkdown text={splitStoredDraft(item.content).reply} />
+              ) : null}
               {lastScout && item.suggestions && item.suggestions.length > 0 ? (
                 <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Suggested answers">
                   {item.suggestions.map((option) => (

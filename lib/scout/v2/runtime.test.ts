@@ -516,6 +516,51 @@ test("a v2 chat records one research row and still uses the company lookup", asy
   assert.equal(calls.some((item) => item.name === "scout_session_mark"), false);
 });
 
+test("update_draft shows client labels and does not save the sequence", async () => {
+  const calls: string[] = [];
+  let drafted = false;
+  const result = await runScoutTurn({
+    supabase: {
+      schema: () => ({
+        rpc: async (name: string) => {
+          calls.push(name);
+          if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+          if (name === "scout_get_context") return { data: { client: { name: "North" }, history: { messages: [{ message_id: 1, role: "user", content: "Yes, let's go.", suggestions: null, client_msg_id: "22222222-2222-4222-8222-222222222222" }], has_more: false } }, error: null };
+          return { data: null, error: null };
+        },
+      }),
+    } as never,
+    userId: "draft-user",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async () => {
+      if (!drafted) {
+        drafted = true;
+        return new Response(JSON.stringify({
+          content: [{
+            type: "tool_use",
+            id: "toolu_draft",
+            name: "update_draft",
+            input: {
+              client_label: "Roof owners",
+              audience_summary: "Contractors who just won work",
+              steps: [{ client_label: "New contract won", internal: { providers: ["secret"] } }],
+            },
+          }],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "The draft is on screen. Anything to change?" }] }), { headers: { "content-type": "application/json" } });
+    },
+    body: { messages: [], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
+  });
+  assert.equal(calls.includes("scout_create_sequence"), false);
+  assert.equal(calls.includes("scout_session_mark"), false);
+  assert.equal(result.body.draft?.name, "Roof owners");
+  assert.deepEqual(result.body.draft?.steps, ["New contract won"]);
+  assert.match(result.body.reply || "", /on screen/);
+  assert.equal((result.body.reply || "").includes("secret"), false);
+});
+
 test("the eval harness passes its ten personas without a network call", () => {
   const result = runEval();
   assert.deepEqual(result.failures, []);

@@ -78,8 +78,29 @@ export const V2_TOOLS = [
   },
   {
     name: "update_draft",
-    description: "Note the draft. This does not save the sequence. shown is true only after a sequence update has rendered on screen. If shown is false, do not say a draft is on screen or on the right. You may say it is coming.",
-    input_schema: { type: "object", additionalProperties: true },
+    description: "Show the draft in the chat. Send client_label or name, audience_summary, and steps with client_label. This does not save the sequence. shown is true only when that draft will appear on screen. If shown is false, do not say a draft is on screen. You may say it is coming.",
+    input_schema: {
+      type: "object",
+      additionalProperties: true,
+      properties: {
+        name: { type: "string" },
+        client_label: { type: "string" },
+        audience_summary: { type: "string" },
+        steps: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: true,
+            properties: {
+              client_label: { type: "string" },
+              type: { type: "string" },
+              client_settings: { type: "object" },
+            },
+          },
+        },
+        sequences: { type: "array", items: { type: "object", additionalProperties: true } },
+      },
+    },
   },
   submit,
   {

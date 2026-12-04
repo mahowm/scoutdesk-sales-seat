@@ -86,6 +86,46 @@ test("v2 research starts with a null industry, finishes once, and a failed start
   assert.equal(carried, "looked up");
 });
 
+test("a classified industry is stamped on the session, and a session that already has one is left alone", async () => {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const supabase = {
+    schema() {
+      return {
+        rpc: async (name: string, args: Record<string, unknown>) => {
+          calls.push({ name, args });
+          if (name === "scout_research_start") return { data: { research_id: "res-3", already_started: false, status: "running" }, error: null };
+          return { data: { ok: true, applied: true }, error: null };
+        },
+      };
+    },
+  };
+  await recordV2Research({
+    supabase: supabase as never,
+    sessionId: "11111111-1111-4111-8111-111111111111",
+    actAs: null,
+    enabled: true,
+    work: async () => "done",
+    results: () => ({ brief: { facts: ["Roofs"] }, internal: null, hypothesis: null, pagesRead: null, industryKey: "solar_hvac_energy", error: null }),
+  });
+  const finish = calls.find((item) => item.name === "scout_research_finish");
+  const stamp = calls.find((item) => item.name === "scout_session_set_industry");
+  assert.equal(finish?.args.p_industry_key, "solar_hvac_energy");
+  assert.equal(stamp?.args.p_industry_key, "solar_hvac_energy");
+  assert.equal(stamp?.args.p_session_id, "11111111-1111-4111-8111-111111111111");
+  calls.length = 0;
+  await recordV2Research({
+    supabase: supabase as never,
+    sessionId: "11111111-1111-4111-8111-111111111111",
+    actAs: "act-1",
+    enabled: true,
+    alreadyHasIndustry: true,
+    work: async () => "done",
+    results: () => ({ brief: null, internal: null, hypothesis: null, pagesRead: null, industryKey: "msp_it_cyber", error: null }),
+  });
+  assert.equal(calls.some((item) => item.name === "scout_session_set_industry"), false);
+  assert.equal(calls.find((item) => item.name === "scout_research_finish")?.args.p_industry_key, "msp_it_cyber");
+});
+
 test("a research lookup that throws is finished once as failed and the chat still gets a result", async () => {
   const finishes: Array<Record<string, unknown>> = [];
   const supabase = {

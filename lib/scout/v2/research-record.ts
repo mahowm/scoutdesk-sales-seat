@@ -97,8 +97,45 @@ export function researchPages(value: unknown): number | null {
   return value;
 }
 
-function logResearch(step: "start" | "finish", detail: string) {
+function logResearch(step: "start" | "finish" | "industry", detail: string) {
   console.error(`Scout research ${step} failed: ${detail.slice(0, 200)}`);
+}
+
+/** The industry key already stored on a session, if the list payload includes that chat. */
+export function sessionIndustryKey(data: unknown, sessionId: string): string | null {
+  const row = asRecord(data);
+  const pools = [data, row?.sessions, row?.items];
+  const rows = pools.flatMap((pool) => (Array.isArray(pool) ? pool : []));
+  if (row && (text(row.id) === sessionId || text(row.scout_session_id) === sessionId)) rows.push(row);
+  for (const item of rows) {
+    const session = asRecord(item);
+    const id = text(session?.id) || text(session?.scout_session_id);
+    if (id !== sessionId) continue;
+    return text(session?.industry_key) || null;
+  }
+  return null;
+}
+
+/** Stamp the session once. A later key, or a failed call, does not break the chat. */
+export async function setSessionIndustry(input: {
+  supabase: SupabaseClient;
+  sessionId: string;
+  actAs: string | null;
+  industryKey: string | null;
+  alreadySet: boolean;
+}): Promise<void> {
+  const key = classifiedIndustryKey(input.industryKey);
+  if (!key || input.alreadySet || !input.sessionId) return;
+  try {
+    const { error } = await input.supabase.schema("sales").rpc("scout_session_set_industry", {
+      p_session_id: input.sessionId,
+      p_industry_key: key,
+      p_act_as_session: input.actAs,
+    });
+    if (error) logResearch("industry", error.message || "The industry was not saved.");
+  } catch (err) {
+    logResearch("industry", err instanceof Error ? err.message : "The industry was not saved.");
+  }
 }
 
 export type ResearchJob = { researchId: string | null; shouldFinish: boolean };
@@ -178,6 +215,7 @@ export async function recordV2Research<T>(input: {
   sessionId: string;
   actAs: string | null;
   enabled: boolean;
+  alreadyHasIndustry?: boolean;
   work: () => Promise<T>;
   results: (value: T) => ResearchResults;
   timeoutMs?: number;
@@ -199,7 +237,17 @@ export async function recordV2Research<T>(input: {
   };
   try {
     const value = await withTimeout(input.work(), input.timeoutMs ?? RESEARCH_TIMEOUT_MS);
-    await finish("done", input.results(value));
+    const results = input.results(value);
+    await finish("done", results);
+    if (input.enabled) {
+      await setSessionIndustry({
+        supabase: input.supabase,
+        sessionId: input.sessionId,
+        actAs: input.actAs,
+        industryKey: results.industryKey,
+        alreadySet: input.alreadyHasIndustry === true,
+      });
+    }
     return value;
   } catch (err) {
     const message = err instanceof Error ? err.message : "Research failed.";

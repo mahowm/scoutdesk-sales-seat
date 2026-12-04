@@ -6,6 +6,7 @@ import { splitSuggestions } from "@/lib/scout/suggestions";
 import { assistantClientMsgId, getMessagesArgs, parseMessagePage, recordAssistantTurn, SCOUT_HISTORY_RPC, scoutHistoryEnabled } from "@/lib/scout/history";
 import { isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover";
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
+import { appendDraftFence } from "@/lib/scout/v2/draft";
 import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
 import { publicEnv } from "@/lib/supabase/env";
 
@@ -25,6 +26,7 @@ export type ScoutJob = {
   handoff?: boolean;
   sequences?: Array<{ ref: string; label: string; steps: string[] }>;
   suggestions?: string[];
+  draft?: { name: string; audience: string; steps: string[] } | null;
 };
 
 export function jobKey(userId: string, jobId: string): string {
@@ -143,6 +145,9 @@ export async function executeScoutJob(input: {
         const shown = phase === "building" ? BUILDING_DRAFT : stripForClient(reply);
         void writer.progress({ status: "running", phase, reply: shown });
       },
+      onDraft: (draft) => {
+        void writer.progress({ status: "running", phase: "thinking", reply: stripForClient(reply), draft });
+      },
     });
   } catch {
     await writer.terminal({
@@ -170,7 +175,7 @@ export async function executeScoutJob(input: {
         sessionId: opened.sessionId,
         actAs: opened.actAs,
         clientMsgId: assistantClientMsgId(input.jobId),
-        content: split.reply,
+        content: appendDraftFence(split.reply, result.body.draft ?? null),
         suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
       });
     }
@@ -185,6 +190,7 @@ export async function executeScoutJob(input: {
     handoff: saved ? true : result.body.handoff,
     playbook: opened.playbook,
     sequences: result.body.sequences,
+    draft: result.body.draft ?? null,
   });
 }
 
