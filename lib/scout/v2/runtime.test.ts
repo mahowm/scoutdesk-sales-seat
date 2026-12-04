@@ -469,6 +469,53 @@ test("homework is cached for the chat and a search counts for the session", asyn
   assert.match(notes.at(-1) || "", /cap reached/i);
 });
 
+test("a v2 chat records one research row and still uses the company lookup", async () => {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const supabase = {
+    schema() {
+      return {
+        rpc: async (name: string, args: Record<string, unknown>) => {
+          calls.push({ name, args });
+          if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+          if (name === "scout_get_context") {
+            return {
+              data: {
+                client: { industry_key: "generic", website: null },
+                history: { messages: [{ message_id: 1, role: "user", content: "Hello there.", suggestions: null, client_msg_id: "22222222-2222-4222-8222-222222222222" }], has_more: false },
+              },
+              error: null,
+            };
+          }
+          if (name === "scout_research_start") return { data: { research_id: "res-1", already_started: false, status: "running" }, error: null };
+          if (name === "scout_research_company") return { data: { facts: [{ fact_key: "trade", value: "Roofs" }], industry_key: "generic" }, error: null };
+          if (name === "scout_industry_shortlist") return { data: [], error: null };
+          if (name === "scout_research_finish") return { data: { ok: true }, error: null };
+          return { data: null, error: null };
+        },
+      };
+    },
+  };
+  await runScoutTurn({
+    supabase: supabase as never,
+    userId: "research-user",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async () => new Response(JSON.stringify({ content: [{ type: "text", text: "Who do you sell to?" }] }), { headers: { "content-type": "application/json" } }),
+    body: { messages: [], clientId: "c1", sessionId },
+  });
+  const start = calls.find((item) => item.name === "scout_research_start");
+  const finish = calls.filter((item) => item.name === "scout_research_finish");
+  assert.equal(start?.args.p_session_id, sessionId);
+  assert.equal(start?.args.p_industry_key, null);
+  assert.equal(calls.filter((item) => item.name === "scout_research_company").length, 1);
+  assert.equal(calls.some((item) => item.name === "scout_search_signals"), false);
+  assert.equal(finish.length, 1);
+  assert.equal(finish[0]?.args.p_status, "done");
+  assert.equal(finish[0]?.args.p_industry_key, null);
+  assert.equal(calls.some((item) => item.name === "scout_session_mark"), false);
+});
+
 test("the eval harness passes its ten personas without a network call", () => {
   const result = runEval();
   assert.deepEqual(result.failures, []);

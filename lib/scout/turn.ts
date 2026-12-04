@@ -29,6 +29,7 @@ import { chooseWebsiteBrief, contextWithWebsite, mentionedWebsite, publicLookup,
 import { guardClientText } from "@/lib/scout/v2/guard";
 import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
+import { recordV2Research } from "@/lib/scout/v2/research-record";
 import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
 import { alignHandoff, applySignalResolution, clientVisibleStep, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
@@ -129,6 +130,7 @@ async function saveHandoff(
       p_handoff: payload,
       p_act_as_session: actAs,
     };
+    // The server session id is what stamps first_draft_at. Never call core.scout_session_mark.
     if (sessionId) args.p_scout_session_id = sessionId;
     const created = await supabase.schema("sales").rpc("scout_create_sequence", args);
     if (created.error) throw new Error(created.error.message);
@@ -326,9 +328,27 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       shortlist = cached.shortlist;
     } else {
       hooks?.onPhase?.("homework");
-      shortlist = await loadIndustryShortlist(salesCall);
-      const research = await researchCompany({ ...salesCall, purpose: "homework", domain: site || null });
-      facts = Array.isArray(research.forModel.facts) ? research.forModel.facts : [];
+      const recorded = await recordV2Research({
+        supabase,
+        sessionId: ready.sessionId,
+        actAs,
+        enabled: historyOn && isScoutSessionId(ready.sessionId),
+        work: async () => {
+          const listed = await loadIndustryShortlist(salesCall);
+          const research = await researchCompany({ ...salesCall, purpose: "homework", domain: site || null });
+          return { listed, facts: Array.isArray(research.forModel.facts) ? research.forModel.facts : [] };
+        },
+        results: (found) => ({
+          brief: found.facts.length ? { facts: found.facts } : null,
+          internal: found.listed.length ? { shortlist: found.listed } : null,
+          hypothesis: null,
+          pagesRead: null,
+          industryKey: null,
+          error: null,
+        }),
+      });
+      shortlist = recorded?.listed ?? [];
+      facts = recorded?.facts ?? [];
     }
     const lines = researchFactLines(facts);
     if (lines.length > 0) websiteSummary = [websiteSummary, ...lines].filter(Boolean).join("\n");
