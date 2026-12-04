@@ -32,6 +32,7 @@ import {
   collectSignals,
   companyFacts,
   companySummary,
+  WHY_THIS_MATTERS,
   contactById,
   emailHiddenReason,
   personName,
@@ -375,7 +376,7 @@ export function LeadBrief({
           {briefing.map((line) => <p key={line} className="text-ink-soft">{line}</p>)}
           {points.length > 0 ? (
             <div>
-              <h3 className="text-sm font-semibold">Why this matters for van hire</h3>
+              <h3 className="text-sm font-semibold">{WHY_THIS_MATTERS}</h3>
               <ul className="mt-1 grid gap-1 text-sm">{points.map((point) => <li key={point}>{point}</li>)}</ul>
             </div>
           ) : null}
