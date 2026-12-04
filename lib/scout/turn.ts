@@ -33,7 +33,7 @@ import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { classifiedIndustryKey, recordV2Research, sessionIndustryKey, setSessionIndustry } from "@/lib/scout/v2/research-record";
 import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
-import { alignHandoff, applySignalResolution, clientVisibleStep, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
+import { alignHandoff, applySignalResolution, clientVisibleStep, contactOrderRejected, placeContactsAfterQualify, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
 
@@ -116,6 +116,10 @@ export type ScoutHooks = {
   onDraft?: (draft: ScoutDraft) => void;
 };
 
+function orderedHandoff(payload: { sequences: HandoffSequence[] }): { sequences: HandoffSequence[] } {
+  return { sequences: payload.sequences.map((entry) => placeContactsAfterQualify(entry)) };
+}
+
 async function saveHandoff(
   supabase: SupabaseClient,
   clientId: string,
@@ -126,18 +130,28 @@ async function saveHandoff(
   stepLabels: (sequence: HandoffSequence) => string[] = clientStepLabels,
 ): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean }> {
   const saved: Array<{ ref: string; label: string; steps: string[] }> = [];
-  const versions: string[] = [];
+  const pending: Array<{ versionId: string; payload: { sequences: HandoffSequence[] } }> = [];
   let submitted = true;
-  for (const payload of handoffPayloads(sequences)) {
-    const args: Record<string, unknown> = {
-      p_client_id: clientId,
-      p_handoff: payload,
-      p_act_as_session: actAs,
+  for (const raw of handoffPayloads(sequences)) {
+    let payload = orderedHandoff(raw);
+    const argsFor = (body: { sequences: HandoffSequence[] }): Record<string, unknown> => {
+      const args: Record<string, unknown> = {
+        p_client_id: clientId,
+        p_handoff: body,
+        p_act_as_session: actAs,
+      };
+      // The server session id is what stamps first_draft_at. Never call core.scout_session_mark.
+      if (sessionId) args.p_scout_session_id = sessionId;
+      return args;
     };
-    // The server session id is what stamps first_draft_at. Never call core.scout_session_mark.
-    if (sessionId) args.p_scout_session_id = sessionId;
-    const created = await supabase.schema("sales").rpc("scout_create_sequence", args);
-    if (created.error) throw new Error(created.error.message);
+    let created = await supabase.schema("sales").rpc("scout_create_sequence", argsFor(payload));
+    if (created.error && contactOrderRejected(created.error.message)) {
+      payload = orderedHandoff(payload);
+      created = await supabase.schema("sales").rpc("scout_create_sequence", argsFor(payload));
+    }
+    if (created.error) {
+      throw new Error(contactOrderRejected(created.error.message) ? "The lead pipeline was not saved." : created.error.message);
+    }
     const row = asRecord(created.data);
     const ref = typeof row?.ref === "string" ? row.ref : "";
     const versionId = typeof row?.version_id === "string" ? row.version_id : "";
@@ -145,15 +159,28 @@ async function saveHandoff(
     const label = typeof entry?.client_label === "string" ? entry.client_label : typeof entry?.name === "string" ? entry.name : "Lead pipeline";
     saved.push({ ref, label, steps: stepLabels(entry) });
     if (!versionId) submitted = false;
-    else versions.push(versionId);
+    else pending.push({ versionId, payload });
   }
   if (beforeSubmit && saved.length > 0) await beforeSubmit(saved);
-  for (const versionId of versions) {
-    const sent = await supabase.schema("sales").rpc("submit_sequence_for_approval", {
+  for (const item of pending) {
+    const submit = (versionId: string) => supabase.schema("sales").rpc("submit_sequence_for_approval", {
       p_version_id: versionId,
       p_note: "Sent from the Scout chat.",
       p_act_as_session: actAs,
     });
+    let sent = await submit(item.versionId);
+    if (sent.error && contactOrderRejected(sent.error.message)) {
+      const payload = orderedHandoff(item.payload);
+      const args: Record<string, unknown> = {
+        p_client_id: clientId,
+        p_handoff: payload,
+        p_act_as_session: actAs,
+      };
+      if (sessionId) args.p_scout_session_id = sessionId;
+      const again = await supabase.schema("sales").rpc("scout_create_sequence", args);
+      const nextId = typeof asRecord(again.data)?.version_id === "string" ? asRecord(again.data)?.version_id as string : "";
+      if (!again.error && nextId) sent = await submit(nextId);
+    }
     if (sent.error) submitted = false;
   }
   return { saved, submitted };

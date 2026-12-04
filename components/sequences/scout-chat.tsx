@@ -419,7 +419,7 @@ export function ScoutChat({
     setBusy(true);
     const flagBody = await fetch("/api/scout").then((response) => response.json()).catch(() => ({})) as { playbook?: string };
     const flag = flagBody.playbook === "v2" ? "v2" : "v1";
-    const opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession));
+    const opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession, flag));
     const openResult = historyError(opened.error, opened.data);
     if (!openResult.ok) {
       setBanner(openResult.message);

@@ -154,8 +154,9 @@ export function beforeArg(value: string | null | undefined): number | string | n
 }
 
 /**
- * Open always sends playbook version 1. The portal's "v2" label is not a
- * playbook row. sales.scout_open_session rejects any other version with 22023.
+ * A v1 chat still opens playbook version 1. A v2 chat opens version 2, which
+ * is the active engine playbook (label v1.3). The prompt text itself stays
+ * in this repo. Scout does not read system_prompt from core.playbooks.
  *
  * first_draft_at is stamped inside sales.scout_create_sequence when
  * p_scout_session_id is sent and the chat already has a message.
@@ -185,11 +186,11 @@ export function listSessionsArgs(
   return args;
 }
 
-export function openSessionArgs(clientId: string, actAs: string | null) {
+export function openSessionArgs(clientId: string, actAs: string | null, edition: "v1" | "v2" = "v1") {
   return {
     p_client_id: clientId,
     p_act_as_session: actAs,
-    p_playbook_version: SCOUT_SESSION_PLAYBOOK_VERSION,
+    p_playbook_version: edition === "v2" ? SCOUT_V2_PLAYBOOK_VERSION : SCOUT_SESSION_PLAYBOOK_VERSION,
   };
 }
 

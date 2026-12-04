@@ -13,7 +13,7 @@ import { reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
 import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge, staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { capRefusalNote, industryShortlist, resolveSignalIds, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
-import { alignHandoff, applySignalResolution, clientVisibleStep, dedupeStepSources, handoffSaveIssue, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
+import { alignHandoff, applySignalResolution, clientVisibleStep, contactOrderRejected, dedupeStepSources, handoffSaveIssue, placeContactsAfterQualify, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
 import { laneLabel, stepTypeLabel } from "@/lib/sequences/model";
 
@@ -600,6 +600,30 @@ test("set_industry stamps an active key and sends it when research finishes", as
   assert.equal(stamp?.args.p_industry_key, "facilities_management");
   assert.equal(finish?.args.p_industry_key, "facilities_management");
   assert.equal(calls.some((item) => item.args?.p_industry_key === "generic"), false);
+});
+
+test("contact lookup is placed after qualify, and the order error is not client copy", () => {
+  const ordered = placeContactsAfterQualify({
+    name: "Roofs",
+    steps: [
+      { key: "f_people", lane: "get_to_know_them", type: "find_contacts", client_label: "Find the decision-maker", internal: { providers: ["fullenrich"] } },
+      { key: "b_award", lane: "buying_moments", type: "signal", client_label: "New contract won" },
+      { key: "r_email", lane: "reach_out", type: "email_draft", client_label: "Draft email" },
+    ],
+  });
+  const steps = ordered.steps as Array<{ key?: string; lane?: string; type?: string; position?: number }>;
+  const qualify = steps.find((step) => step.type === "qualify");
+  const contacts = steps.find((step) => step.type === "find_contacts");
+  assert.equal(qualify?.lane, "good_fit");
+  assert.equal(contacts?.lane, "reach_out");
+  assert.ok((contacts?.position ?? 0) < (steps.find((step) => step.type === "email_draft")?.position ?? 0));
+  assert.equal(steps.findIndex((step) => step.type === "qualify") < steps.findIndex((step) => step.type === "find_contacts"), true);
+  assert.equal(contactOrderRejected("step f_people looks up paid contact details before the qualify step"), true);
+  assert.equal(contactOrderRejected("start_mode must be event_led or audience_led."), false);
+  const prompt = buildV2SystemPrompt({ context: { client: { name: "North" } }, websiteSummary: "" });
+  assert.match(prompt, /Never put find_contacts/);
+  assert.match(prompt, /Do not put find_contacts in buying_moments or get_to_know_them/);
+  assert.equal(prompt.includes("get_to_know_them`: types `company_check`, `research`, `find_contacts`"), false);
 });
 
 test("the eval harness passes its ten personas without a network call", () => {

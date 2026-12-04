@@ -69,6 +69,8 @@ test("history stays off unless the flag is on, and the parsers keep the contract
   assert.equal(messagesForModel([{ role: "assistant", content: "Hi" }, { role: "user", content: "Hello" }])[0]?.content, MODEL_OPENING_NOTE);
   assert.deepEqual(getMessagesArgs(SESSION, null, 50, "9"), { p_scout_session_id: SESSION, p_limit: 50, p_before: 9, p_act_as_session: null });
   assert.equal(openSessionArgs("c1", null).p_playbook_version, SCOUT_SESSION_PLAYBOOK_VERSION);
+  assert.equal(openSessionArgs("c1", null, "v1").p_playbook_version, 1);
+  assert.equal(openSessionArgs("c1", null, "v2").p_playbook_version, 2);
   assert.equal(SCOUT_SESSION_PLAYBOOK_VERSION, 1);
   assert.equal(SCOUT_V2_PLAYBOOK_VERSION, 2);
   assert.equal("p_status" in listSessionsArgs("c1", null, "open"), false);

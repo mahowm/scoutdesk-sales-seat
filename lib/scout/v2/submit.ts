@@ -68,7 +68,12 @@ export function alignHandoff(sequence: HandoffSequence): { sequence: HandoffSequ
     return { sequence, error: "A watchlist step is only for an audience-led lead pipeline." };
   }
   return {
-    sequence: dedupeStepSources({ ...sequence, settings, internal_settings: coerceInternalSettings(sequence.internal_settings), steps }),
+    sequence: placeContactsAfterQualify(dedupeStepSources({
+      ...sequence,
+      settings,
+      internal_settings: coerceInternalSettings(sequence.internal_settings),
+      steps,
+    })),
     error: null,
   };
 }
@@ -147,6 +152,94 @@ export function signalIdsIn(sequence: HandoffSequence): string[] {
     const ids = internal?.signal_ids;
     return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
   });
+}
+
+const PAID_CONTACT_PROVIDERS = new Set(["fullenrich", "apollo", "hunter", "lusha"]);
+const LANE_ORDER = ["buying_moments", "get_to_know_them", "good_fit", "reach_out"];
+
+function stepType(step: Record<string, unknown>): string {
+  const type = step.type ?? step.step_type;
+  return typeof type === "string" ? type.trim().toLowerCase() : "";
+}
+
+function paidProviderNames(step: Record<string, unknown>): string[] {
+  const names: string[] = [];
+  const internal = asRecord(step.internal);
+  if (Array.isArray(internal?.providers)) {
+    for (const item of internal.providers) {
+      if (typeof item === "string") names.push(item.trim().toLowerCase());
+    }
+  }
+  if (typeof internal?.provider === "string") names.push(internal.provider.trim().toLowerCase());
+  if (Array.isArray(step.sources)) {
+    for (const item of step.sources) {
+      const row = asRecord(item);
+      if (typeof row?.provider === "string") names.push(row.provider.trim().toLowerCase());
+    }
+  }
+  return names;
+}
+
+function looksUpContacts(step: Record<string, unknown>): boolean {
+  if (stepType(step) === "find_contacts") return true;
+  return paidProviderNames(step).some((name) => PAID_CONTACT_PROVIDERS.has(name));
+}
+
+/** The 0106 check. The client never sees this wording. */
+export function contactOrderRejected(message: string): boolean {
+  return /paid contact details/i.test(message);
+}
+
+/**
+ * Qualify sits in good_fit. Contact lookup sits after it, at the start of
+ * reach_out. A missing qualify step is added only when a contact lookup is present.
+ */
+export function placeContactsAfterQualify(sequence: HandoffSequence): HandoffSequence {
+  if (!Array.isArray(sequence.steps)) return sequence;
+  const items = sequence.steps.map((step, index) => {
+    const row = asRecord(step);
+    return { row: row ? { ...row } : null, step, index };
+  });
+  if (!items.some((item) => item.row && looksUpContacts(item.row))) return sequence;
+  if (!items.some((item) => item.row && stepType(item.row) === "qualify")) {
+    items.push({
+      row: { key: "g_fit", lane: "good_fit", type: "qualify", client_label: "Check the fit" },
+      step: null,
+      index: sequence.steps.length,
+    });
+  }
+  for (const item of items) {
+    if (!item.row) continue;
+    if (stepType(item.row) === "qualify") item.row.lane = "good_fit";
+    if (looksUpContacts(item.row)) item.row.lane = "reach_out";
+  }
+  const laneRank = (lane: unknown) => {
+    const at = LANE_ORDER.indexOf(String(lane ?? "").toLowerCase());
+    return at < 0 ? LANE_ORDER.length : at;
+  };
+  items.sort((left, right) => {
+    const leftLane = left.row ? laneRank(left.row.lane) : LANE_ORDER.length;
+    const rightLane = right.row ? laneRank(right.row.lane) : LANE_ORDER.length;
+    if (leftLane !== rightLane) return leftLane - rightLane;
+    const leftFirst = left.row && (stepType(left.row) === "qualify" || looksUpContacts(left.row)) ? 0 : 1;
+    const rightFirst = right.row && (stepType(right.row) === "qualify" || looksUpContacts(right.row)) ? 0 : 1;
+    if (left.row?.lane === right.row?.lane && leftFirst !== rightFirst) return leftFirst - rightFirst;
+    return left.index - right.index;
+  });
+  let position = 0;
+  let lane = "";
+  const steps = items.map((item) => {
+    if (!item.row) return item.step;
+    const nextLane = String(item.row.lane ?? "");
+    if (nextLane !== lane) {
+      lane = nextLane;
+      position = 0;
+    }
+    const next = { ...item.row, position };
+    position += 1;
+    return next;
+  });
+  return { ...sequence, steps };
 }
 
 /** What the client may see for one step. A watchlist shows its summary only. */
