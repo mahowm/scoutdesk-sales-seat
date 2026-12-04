@@ -55,9 +55,14 @@ export function normalizeCan(value: unknown): AdminCan {
  * Readers see the console. Act-as stays on the admin role only, because
  * start_act_as requires an active staff admin.
  */
-export function menuFor(can: AdminCan, role: string): AdminMenuItem[] {
+export function menuFor(can: AdminCan, role: string, options?: { bots?: boolean }): AdminMenuItem[] {
   if (!can.read) return [];
-  return ADMIN_MENU.filter((item) => item.href !== "/admin/act-as" || role === "admin");
+  const items = ADMIN_MENU.filter((item) => item.href !== "/admin/act-as" || role === "admin");
+  if (!options?.bots) return items;
+  const next = [...items];
+  const clients = next.findIndex((item) => item.href === "/admin/clients");
+  next.splice(clients < 0 ? next.length : clients + 1, 0, { href: "/admin/bots", label: "Bots" });
+  return next;
 }
 
 export function canSignoff(can: AdminCan): boolean {

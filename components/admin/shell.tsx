@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { clearOnboardingSkip, readActAsCookie, writeActAsCookie } from "@/lib/act-as";
 import { menuFor, normalizeCan } from "@/lib/admin/access";
+import { staffBotsPageEnabled } from "@/lib/admin/bots";
 import { clientHomeDuringActAs } from "@/lib/sales/routing";
 import { isAalStepUpMessage, STAFF_AUTHENTICATOR_PATH } from "@/lib/auth/guard";
 import { adminWhoami, type AdminWhoami } from "@/lib/admin/api";
@@ -138,7 +139,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   if (!whoami) return <LoadingScreen label="Opening the admin console…" />;
 
   const items = [
-    ...menuFor(whoami.can, whoami.role),
+    ...menuFor(whoami.can, whoami.role, { bots: staffBotsPageEnabled() }),
     ...(callRequestsOn ? [{ href: "/admin/call-requests", label: "Call requests" }] : []),
   ];
   const nav = (

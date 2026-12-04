@@ -69,6 +69,9 @@ test("the menu follows the contract and hides act-as from non-admins", () => {
     "Tasks",
   ]);
   assert.equal(labels(operator, "operator").includes("Act as"), false);
+  assert.equal(labels(admin, "admin").includes("Bots"), false);
+  assert.equal(menuFor(admin, "admin", { bots: true }).map((item) => item.label).includes("Bots"), true);
+  assert.equal(menuFor(reader, "qa", { bots: true }).some((item) => item.href === "/admin/bots"), true);
   assert.equal(labels(qa, "qa").includes("Company checks"), true);
   assert.deepEqual(labels({ ...reader, read: false }, "qa"), []);
   assert.equal(normalizeCan({ read: true, publish: true }).publish, true);
