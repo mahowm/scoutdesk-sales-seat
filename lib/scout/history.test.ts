@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { executeScoutJob } from "@/lib/scout/jobs";
+import { runScoutTurn } from "@/lib/scout/turn";
 import { memoryStore } from "@/lib/scout/idempotency";
 import {
   assistantClientMsgId,
@@ -9,6 +10,7 @@ import {
   listSessionsArgs,
   openSessionArgs,
   SCOUT_SESSION_PLAYBOOK_VERSION,
+  SCOUT_V2_PLAYBOOK_VERSION,
   historyFromContext,
   HISTORY_DATA_NOTE,
   interpretHistoryResult,
@@ -26,7 +28,6 @@ import {
   scoutHistoryFailure,
   suggestionPayload,
 } from "@/lib/scout/history";
-import { runScoutTurn } from "@/lib/scout/turn";
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
 const JOB = "44444444-4444-4444-8444-444444444444";
@@ -69,6 +70,7 @@ test("history stays off unless the flag is on, and the parsers keep the contract
   assert.deepEqual(getMessagesArgs(SESSION, null, 50, "9"), { p_scout_session_id: SESSION, p_limit: 50, p_before: 9, p_act_as_session: null });
   assert.equal(openSessionArgs("c1", null).p_playbook_version, SCOUT_SESSION_PLAYBOOK_VERSION);
   assert.equal(SCOUT_SESSION_PLAYBOOK_VERSION, 1);
+  assert.equal(SCOUT_V2_PLAYBOOK_VERSION, 2);
   assert.equal("p_status" in listSessionsArgs("c1", null, "open"), false);
   assert.equal(listSessionsArgs("c1", null, "closed").p_status, "closed");
   assert.equal(listSessionsArgs("c1", null, "all").p_status, "all");
@@ -94,6 +96,42 @@ function profileRpc(name: string, args: Record<string, unknown>, context: unknow
   if (name === "scout_get_context") return { data: context, error: null, args };
   return { data: { applied: true, duplicate: false }, error: null, args };
 }
+
+test("a saved sequence sends the chat id, which is what stamps the draft and the submit", async () => {
+  const seen: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const result = await runScoutTurn({
+    userId: "user-1",
+    env: { SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key" },
+    body: { messages: [], clientId: "c1", sessionId: SESSION },
+    supabase: {
+      schema() {
+        return {
+          rpc: async (name: string, args: Record<string, unknown>) => {
+            seen.push({ name, args });
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") return { data: { client: { website: null }, history: HISTORY }, error: null };
+            if (name === "scout_create_sequence") return { data: { ref: "SEQ-1", version_id: "ver-1" }, error: null };
+            if (name === "submit_sequence_for_approval") return { data: { applied: true }, error: null };
+            return { data: { applied: true }, error: null };
+          },
+        };
+      },
+    } as never,
+    fetchImpl: async () => new Response(JSON.stringify({
+      content: [{
+        type: "tool_use",
+        id: "toolu_stamp",
+        name: "submit_sequences",
+        input: { sequences: [{ name: "Roofs", client_label: "Roof owners", steps: [{ client_label: "Hiring" }] }] },
+      }],
+    }), { headers: { "content-type": "application/json" } }),
+  });
+  const created = seen.find((item) => item.name === "scout_create_sequence");
+  const submitted = seen.find((item) => item.name === "submit_sequence_for_approval");
+  assert.equal(created?.args.p_scout_session_id, SESSION);
+  assert.equal(submitted?.args.p_version_id, "ver-1");
+  assert.equal(result.body.handoff, true);
+});
 
 test("with history off the browser session id is not sent to the engine", async () => {
   const seen: { args: Record<string, unknown> | null } = { args: null };

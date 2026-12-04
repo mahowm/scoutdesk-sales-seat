@@ -215,7 +215,9 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.match(prompt, /Not just now/);
   assert.match(prompt, /Move 1 runs on the next turn/);
   assert.match(prompt, /Have I got that right, and who are two or three of your best customers\?/);
-  assert.match(prompt, /I'll paste the website/);
+  assert.match(prompt, /\["Yes, that's us","Close, but…","Not really"\]/);
+  assert.match(prompt, /What do you sell, and who are two or three of your best customers\? A website address is a help if you have one\./);
+  assert.match(prompt, /\["I'll paste the website","I'll describe it","We don't have a site"\]/);
   assert.match(prompt, /shown: true/);
   assert.equal(prompt.split(V2_LOCKED_INTRO).length - 1, 1);
   const audience = alignHandoff({
