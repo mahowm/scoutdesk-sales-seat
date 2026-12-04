@@ -229,7 +229,7 @@ export function LeadList() {
             ? "We'll email you when your first 10 leads are ready."
             : "Try another stage."}
           action={leads.length === 0 ? (
-            <Link href="/sequences?scout=1" className="btn btn-primary">Tell Scout what you sell</Link>
+            <Link href="/lead-pipelines?scout=1" className="btn btn-primary">Tell Scout what you sell</Link>
           ) : undefined}
         />
       ) : null}

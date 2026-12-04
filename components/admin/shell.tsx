@@ -157,7 +157,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 {item.label}
-                {item.href === "/admin/sequences" && sequenceBadge > 0 ? (
+                {item.href === "/admin/lead-pipelines" && sequenceBadge > 0 ? (
                   <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white">{sequenceBadge}</span>
                 ) : null}
               </Link>

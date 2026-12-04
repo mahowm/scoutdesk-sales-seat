@@ -31,7 +31,7 @@ export function transcriptEdition(messages: Array<{ role: string; content: strin
   return "v1";
 }
 
-export const V2_SAVED_LINE = "I've sent it to the ScoutDesk team. They check every sequence before anything runs.";
+export const V2_SAVED_LINE = "I've sent it to the ScoutDesk team. They check every lead pipeline before anything runs.";
 
 export const HOMEWORK_LINE = "Doing some homework on your business…";
 

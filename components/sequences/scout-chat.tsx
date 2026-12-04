@@ -899,17 +899,17 @@ export function ScoutChat({
       <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-line p-4">
         <div className="min-w-0">
           <h2 className="font-serif text-2xl">Talk to Scout</h2>
-          <p className="text-sm text-muted">Scout drafts the sequence with you. A person checks it before it goes live.</p>
+          <p className="text-sm text-muted">Scout drafts the lead pipeline with you. A person checks it before it goes live.</p>
         </div>
         <div className="flex gap-2">
           {callEnabled ? (
             <Button type="button" variant="secondary" onClick={() => { setCallOpen((open) => !open); setCallNote(null); }}>Request a call</Button>
           ) : null}
           {historyFlag ? (
-            <button type="button" className="text-sm text-muted underline disabled:opacity-50" disabled={busy || booting} onClick={() => setConfirmNew(true)}>Start a new sequence</button>
+            <button type="button" className="text-sm text-muted underline disabled:opacity-50" disabled={busy || booting} onClick={() => setConfirmNew(true)}>Start a new lead pipeline</button>
           ) : null}
           {liveDraft && !draftOpen ? (
-            <button type="button" className="hidden text-sm text-muted underline md:inline" onClick={() => setDraftOpen(true)}>Show draft</button>
+            <button type="button" className="hidden text-sm text-muted underline md:inline" onClick={() => setDraftOpen(true)}>Show lead pipeline</button>
           ) : null}
           <Button type="button" variant="ghost" onClick={onClose}>Close</Button>
         </div>
@@ -928,7 +928,7 @@ export function ScoutChat({
       ) : null}
       {historyFlag && confirmNew ? (
         <div className="mx-4 mb-3 grid gap-2 rounded-xl border border-line bg-card p-3">
-          <p className="text-sm">Close this chat and start a new sequence?</p>
+          <p className="text-sm">Close this chat and start a new lead pipeline?</p>
           <div className="flex gap-2">
             <Button type="button" onClick={() => void startFresh()}>Start new</Button>
             <Button type="button" variant="ghost" onClick={() => setConfirmNew(false)}>Cancel</Button>
@@ -997,9 +997,9 @@ export function ScoutChat({
       </div>
       <span className="hidden" data-scout-messages-end="" />
       {liveDraft && draftOpen ? (
-        <section className="hidden w-64 shrink-0 flex-col border-l border-line md:flex" aria-label="Sequence draft">
+        <section className="hidden w-64 shrink-0 flex-col border-l border-line md:flex" aria-label="Lead pipeline draft">
           <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2">
-            <h3 className="min-w-0 truncate text-sm font-semibold">{liveDraft.name || "Draft sequence"}</h3>
+            <h3 className="min-w-0 truncate text-sm font-semibold">{liveDraft.name || "Draft lead pipeline"}</h3>
             <button type="button" className="shrink-0 text-sm text-muted underline" onClick={() => setDraftOpen(false)}>Hide</button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
@@ -1014,14 +1014,14 @@ export function ScoutChat({
       ) : null}
       </div>
       {liveDraft ? (
-        <section className="shrink-0 border-t border-line md:hidden" aria-label="Sequence draft">
+        <section className="shrink-0 border-t border-line md:hidden" aria-label="Lead pipeline draft">
           <button
             type="button"
             className="flex w-full items-center justify-between gap-3 px-4 py-2 text-left"
             aria-expanded={draftOpen}
             onClick={() => setDraftOpen((open) => !open)}
           >
-            <span className="min-w-0 truncate text-sm font-semibold">{liveDraft.name || "Draft sequence"}</span>
+            <span className="min-w-0 truncate text-sm font-semibold">{liveDraft.name || "Draft lead pipeline"}</span>
             <span className="shrink-0 text-sm text-muted">{liveDraft.steps.length} {liveDraft.steps.length === 1 ? "step" : "steps"}</span>
           </button>
           {draftOpen ? (

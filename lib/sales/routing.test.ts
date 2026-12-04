@@ -144,6 +144,10 @@ test("old linkedin and support addresses land on the gated pages", () => {
   assert.deepEqual(LEGACY_REDIRECTS.map((item) => [item.source, item.destination, item.permanent]), [
     ["/linkedin", "/queue", true],
     ["/support-access", "/act-as/history", true],
+    ["/sequences", "/lead-pipelines", true],
+    ["/sequences/:path*", "/lead-pipelines/:path*", true],
+    ["/admin/sequences", "/admin/lead-pipelines", true],
+    ["/admin/sequences/:path*", "/admin/lead-pipelines/:path*", true],
   ]);
   assert.equal(authRedirect({ path: "/queue", aal: null }), "/login");
   assert.equal(authRedirect({ path: "/act-as/history", aal: null }), "/login");

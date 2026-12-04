@@ -99,7 +99,7 @@ export function SequenceQueue() {
   }, [clientId, status, supabase]);
 
   return (
-    <AdminPage title="Sequences" description="Versions waiting for a decision. Approving puts that version live.">
+    <AdminPage title="Lead pipelines" description="Versions waiting for a decision. Approving puts that version live.">
       <div className="flex flex-wrap items-center gap-2">
         <label className="text-sm text-muted" htmlFor="sequence-client">Client</label>
         <select id="sequence-client" className="select max-w-xs" value={clientId} onChange={(event) => setClientId(event.target.value)}>
@@ -123,11 +123,11 @@ export function SequenceQueue() {
       </div>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {loading ? <p className="text-sm text-muted">Loading the queue…</p> : null}
-      {!loading && !error && items.length === 0 ? <EmptyState title="Nothing in this tab" body="No sequence versions have this status." /> : null}
+      {!loading && !error && items.length === 0 ? <EmptyState title="Nothing in this tab" body="No lead pipeline versions have this status." /> : null}
       <ul className="grid gap-3">
         {items.map((item) => (
           <li key={item.id}>
-            <Link href={`/admin/sequences/${item.versionId}`} className="card block p-4 hover:outline hover:outline-1 hover:outline-copper">
+            <Link href={`/admin/lead-pipelines/${item.versionId}`} className="card block p-4 hover:outline hover:outline-1 hover:outline-copper">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <h2 className="font-serif text-2xl">{displayTitle(item.card)}</h2>
                 <span className="text-xs text-muted">{item.card.client_name}</span>

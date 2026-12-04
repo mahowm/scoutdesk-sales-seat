@@ -53,11 +53,11 @@ export function ScoutSequencePanel({
           if (nextSession) setScoutSessionId(nextSession);
           if (nextRef) {
             setRef(nextRef);
-            setNotice("Scout handed this sequence over.");
+            setNotice("Scout handed this lead pipeline over.");
             onCreated(nextRef);
           }
         })
-        .catch((err: unknown) => setError(err instanceof Error ? err.message : "Scout could not save this sequence."))
+        .catch((err: unknown) => setError(err instanceof Error ? err.message : "Scout could not save this lead pipeline."))
         .finally(() => setBusy(false));
     }
     window.addEventListener(SCOUT_HANDOFF_EVENT, onHandoff);
@@ -67,7 +67,7 @@ export function ScoutSequencePanel({
   async function createDraft(event: React.FormEvent) {
     event.preventDefault();
     if (!name.trim()) {
-      setError("Give the sequence a name.");
+      setError("Give the lead pipeline a name.");
       return;
     }
     setBusy(true);
@@ -84,7 +84,7 @@ export function ScoutSequencePanel({
       setRef(typeof row.ref === "string" ? row.ref : null);
       setNotice("Draft opened. Scout can hand the steps over from here.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The sequence was not created.");
+      setError(err instanceof Error ? err.message : "The lead pipeline was not created.");
     } finally {
       setBusy(false);
     }
@@ -111,13 +111,13 @@ export function ScoutSequencePanel({
         </form>
       ) : (
         <div className="card grid gap-3 p-4">
-          <p className="font-semibold">Scout is ready for this sequence.</p>
+          <p className="font-semibold">Scout is ready for this lead pipeline.</p>
           <p className="text-sm text-muted">
-            The conversation itself opens with Scout. When Scout hands the sequence over, this panel saves it.
+            The conversation itself opens with Scout. When Scout hands the lead pipeline over, this panel saves it.
           </p>
           {ref ? <p className="text-sm text-muted">{ref}</p> : null}
           <p className="text-xs text-muted" data-scout-session={scoutSessionId || ""}>A Scout session is open for this draft.</p>
-          {ref ? <Button type="button" onClick={() => onCreated(ref)}>Open the sequence</Button> : null}
+          {ref ? <Button type="button" onClick={() => onCreated(ref)}>Open the lead pipeline</Button> : null}
         </div>
       )}
     </aside>

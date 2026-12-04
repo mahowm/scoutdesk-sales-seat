@@ -39,7 +39,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 export function SequenceReview({ versionId }: { versionId: string }) {
   const { supabase, whoami } = useAdmin();
   const gates = staffMay(whoami.can, whoami.role);
-  const [title, setTitle] = useState("Sequence");
+  const [title, setTitle] = useState("Lead pipeline");
   const [refLine, setRefLine] = useState("");
   const [sequenceId, setSequenceId] = useState("");
   const [status, setStatus] = useState("");
@@ -74,7 +74,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         const sequence = asRecord(row.sequence);
         setSequenceId(typeof sequence.sequence_id === "string" ? sequence.sequence_id : card?.sequence_id || "");
         setStatus(typeof sequence.status === "string" ? sequence.status : card?.status || "");
-        setTitle(card ? displayTitle(card) : "Sequence");
+        setTitle(card ? displayTitle(card) : "Lead pipeline");
         setRefLine(card ? refVersion(card) : "");
         setReviewRaw(Array.isArray(asRecord(row.review_version).steps) ? asRecord(row.review_version).steps as unknown[] : []);
         if (review) {
@@ -116,7 +116,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
 
   return (
     <AdminPage title={title} description={refLine || "Review this version against the one that is live."}>
-      <Link href="/admin/sequences" className="text-sm text-muted">All versions</Link>
+      <Link href="/admin/lead-pipelines" className="text-sm text-muted">All versions</Link>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {message ? <Notice tone="good">{message}</Notice> : null}
       {own ? <Notice>You submitted this. You can still approve it.</Notice> : null}
@@ -177,7 +177,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           </Field>
           <Field label="Step" hint="Optional. Which step the change is about.">
             <select className="select" value={stepKey} onChange={(event) => setStepKey(event.target.value)}>
-              <option value="">Whole sequence</option>
+              <option value="">Whole lead pipeline</option>
               {steps.map((step) => <option key={step.key} value={step.key}>{step.client_label}</option>)}
             </select>
           </Field>
@@ -213,7 +213,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         </section>
       ) : (
         <p className="text-sm text-muted">
-          {!gates.approve ? "You cannot approve sequences." : !canDecide ? "You cannot decide this version." : "This version is not waiting for a decision."}
+          {!gates.approve ? "You cannot approve lead pipelines." : !canDecide ? "You cannot decide this version." : "This version is not waiting for a decision."}
         </p>
       )}
     </AdminPage>

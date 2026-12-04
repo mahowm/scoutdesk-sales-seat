@@ -1,5 +1,5 @@
 export const SCOUT_INTRO =
-  "Hi, I'm Scout, from ScoutDesk. It takes about 20 minutes to draft your sequence, and a person checks it before anything goes live.";
+  "Hi, I'm Scout, from ScoutDesk. It takes about 20 minutes to draft your lead pipeline, and a person checks it before anything goes live.";
 
 export const SOMETHING_ELSE = "Something else…";
 export const TELL_ME_MORE = "I'll add more";
@@ -11,7 +11,7 @@ const LEGACY_ADD_MORE = "Tell me more";
 export function isBuildIntent(text: string): boolean {
   const trimmed = text.trim().toLowerCase().replace(/[.!]+$/g, "");
   if (!trimmed || trimmed.length > 160) return false;
-  return /\b(build it|build the sequence|save it|save the sequence|submit it|go ahead and build|please build)\b/.test(trimmed)
+  return /\b(build it|build the sequence|build the lead pipeline|save it|save the sequence|save the lead pipeline|submit it|go ahead and build|please build)\b/.test(trimmed)
     || /^(yes[, ]+)?(please[, ]+)?(go ahead|build it|save it|do it)$/.test(trimmed);
 }
 

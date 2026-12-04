@@ -7,7 +7,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 export function submitCountIssue(count: number): string | null {
-  if (count !== 1) return "Exactly one sequence per call.";
+  if (count !== 1) return "Exactly one lead pipeline per call.";
   return null;
 }
 
@@ -45,7 +45,7 @@ export function alignHandoff(sequence: HandoffSequence): { sequence: HandoffSequ
     return { sequence, error: "watchlist_action must be wait_for_signal or enrich_now." };
   }
   if (start !== "audience_led" && action) {
-    return { sequence, error: "watchlist_action is only for an audience-led sequence." };
+    return { sequence, error: "watchlist_action is only for an audience-led lead pipeline." };
   }
   const steps = Array.isArray(sequence.steps) ? sequence.steps.map((step) => {
     const row = asRecord(step);
@@ -62,10 +62,10 @@ export function alignHandoff(sequence: HandoffSequence): { sequence: HandoffSequ
   }
   const watchlists = Array.isArray(steps) ? steps.filter((step) => asRecord(step)?.type === "watchlist") : [];
   if (start === "audience_led" && watchlists.length !== 1) {
-    return { sequence, error: "An audience-led sequence needs one watchlist step." };
+    return { sequence, error: "An audience-led lead pipeline needs one watchlist step." };
   }
   if (start !== "audience_led" && watchlists.length > 0) {
-    return { sequence, error: "A watchlist step is only for an audience-led sequence." };
+    return { sequence, error: "A watchlist step is only for an audience-led lead pipeline." };
   }
   return {
     sequence: dedupeStepSources({ ...sequence, settings, internal_settings: coerceInternalSettings(sequence.internal_settings), steps }),

@@ -53,7 +53,7 @@ export function SequenceList() {
       })
       .catch((err: unknown) => {
         setCards([]);
-        setError(err instanceof Error ? err.message : "Sequences could not be loaded.");
+        setError(err instanceof Error ? err.message : "Lead pipelines could not be loaded.");
       })
       .finally(() => setLoading(false));
   }, [actAsSession, status, supabase]);
@@ -75,7 +75,7 @@ export function SequenceList() {
     <div className="grid gap-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="font-serif text-3xl">Sequences</h1>
+          <h1 className="font-serif text-3xl">Lead pipelines</h1>
           <p className="mt-1 text-sm text-muted">Scout is your {BRAND_NAME} assistant. Tell it what you sell and it drafts how we find your leads.</p>
         </div>
         {writable && clientId ? (
@@ -102,10 +102,10 @@ export function SequenceList() {
         ))}
       </div>
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {loading ? <p className="text-sm text-muted">Loading sequences…</p> : null}
+      {loading ? <p className="text-sm text-muted">Loading lead pipelines…</p> : null}
       {!loading && !error && cards.length === 0 ? (
         <EmptyState
-          title="No sequences"
+          title="No lead pipelines"
           body={status ? "Nothing matches this status." : "Tell Scout what you sell. It drafts how we find your leads, then a person checks it before anything goes live."}
         />
       ) : null}
@@ -115,7 +115,7 @@ export function SequenceList() {
           const linked = card.linked_sequence;
           return (
             <li key={card.sequence_id || card.ref} className="card p-4">
-              <Link href={`/sequences/${card.ref || card.sequence_id}`} className="block hover:text-ink">
+              <Link href={`/lead-pipelines/${card.ref || card.sequence_id}`} className="block hover:text-ink">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <h2 className="font-serif text-2xl">{displayTitle(card)}</h2>
                   <span className="rounded-full bg-moss px-2 py-1 text-xs text-pine">{card.status_label}</span>
@@ -165,7 +165,7 @@ export function SequenceList() {
           scoutSessionId={null}
           sequenceRef={null}
           onClose={() => setManual(false)}
-          onCreated={(ref) => router.push(`/sequences/${ref}`)}
+          onCreated={(ref) => router.push(`/lead-pipelines/${ref}`)}
         />
       ) : null}
     </div>

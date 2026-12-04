@@ -15,7 +15,7 @@ test("overview cards link to the existing admin pages, with the date filters tho
   assert.equal(overviewMetricHref("approved_unpublished"), "/admin/review?state=approved_unpublished");
   assert.equal(overviewMetricHref("company_checks"), "/admin/company-checks");
   assert.equal(overviewMetricHref("clients"), "/admin/clients");
-  assert.equal(overviewMetricHref("sequences"), "/admin/sequences");
+  assert.equal(overviewMetricHref("sequences"), "/admin/lead-pipelines");
 });
 
 test("each lead state row opens the leads list on that state", () => {

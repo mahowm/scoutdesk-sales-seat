@@ -85,7 +85,7 @@ test("Scout is told to use the site, the call button, and choices", () => {
   assert.match(withCall, /Request a call/);
   assert.match(prompt, /```suggestions/);
   assert.match(prompt, /cannot send email/i);
-  assert.match(prompt, /Saying "build it" saves the sequence/);
+  assert.match(prompt, /Saying "build it" saves the lead pipeline/);
   assert.equal(prompt.includes("press Submit"), false);
   assert.match(prompt, /ScoutDesk setup specialist/);
   assert.match(prompt, /Do not introduce yourself again/);

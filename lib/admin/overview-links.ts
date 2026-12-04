@@ -42,7 +42,7 @@ export function overviewMetricHref(metric: OverviewMetric, now = new Date()): st
     case "clients":
       return "/admin/clients";
     case "sequences":
-      return "/admin/sequences";
+      return "/admin/lead-pipelines";
   }
 }
 

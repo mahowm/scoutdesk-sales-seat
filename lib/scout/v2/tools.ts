@@ -35,7 +35,7 @@ const internalSettingsSchema = {
 
 const submit = {
   ...SUBMIT_SEQUENCES_TOOL,
-  description: `Save the one sequence the client has just confirmed. Step type is one of: ${V2_STEP_TYPES.join(", ")}. watchlist is the audience-led start and belongs in buying_moments, with internal.audience. settings.start_mode is event_led or audience_led. settings.watchlist_action is wait_for_signal or enrich_now, and only for audience_led. internal_settings.source_notes is an object { note } or an array of strings, never a bare string. List each source ref or directory code once per step. Call this once. Do not say anything is saved until this tool returns ok.`,
+  description: `Save the one lead pipeline the client has just confirmed. Step type is one of: ${V2_STEP_TYPES.join(", ")}. watchlist is the audience-led start and belongs in buying_moments, with internal.audience. settings.start_mode is event_led or audience_led. settings.watchlist_action is wait_for_signal or enrich_now, and only for audience_led. internal_settings.source_notes is an object { note } or an array of strings, never a bare string. List each source ref or directory code once per step. Call this once. Do not say anything is saved until this tool returns ok.`,
   input_schema: {
     ...SUBMIT_SEQUENCES_TOOL.input_schema,
     properties: {
@@ -79,7 +79,7 @@ export const V2_TOOLS = [
   },
   {
     name: "update_draft",
-    description: "Show the draft in the chat. Send client_label or name, audience_summary, and steps with client_label. This does not save the sequence. shown is true only when that draft will appear on screen. If shown is false, do not say a draft is on screen. You may say it is coming.",
+    description: "Show the draft in the chat. Send client_label or name, audience_summary, and steps with client_label. This does not save the lead pipeline. shown is true only when that draft will appear on screen. If shown is false, do not say a draft is on screen. You may say it is coming.",
     input_schema: {
       type: "object",
       additionalProperties: true,

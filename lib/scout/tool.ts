@@ -2,7 +2,7 @@ import type { HandoffSequence } from "@/lib/scout/handoff";
 
 export const SUBMIT_SEQUENCES_TOOL = {
   name: "submit_sequences",
-  description: "Save the sequence the client has just confirmed. Call this once, after they agree the recap. This is the only action you can take. You cannot send email, leave notes, or post comments. Do not say you have done any of those, and do not say anything is saved until this tool returns ok.",
+  description: "Save the lead pipeline the client has just confirmed. Call this once, after they agree the recap. This is the only action you can take. You cannot send email, leave notes, or post comments. Do not say you have done any of those, and do not say anything is saved until this tool returns ok.",
   input_schema: {
     type: "object",
     additionalProperties: false,

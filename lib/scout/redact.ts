@@ -50,7 +50,7 @@ function escapeRegExp(value: string): string {
 /** A save failure for the model keeps the field path. Client text still uses stripForClient. */
 export function modelSaveError(message: string): string {
   const trimmed = message.trim();
-  return trimmed || "The sequence was not saved.";
+  return trimmed || "The lead pipeline was not saved.";
 }
 
 /** Remove vendor names and internal field names from text shown to a client. */

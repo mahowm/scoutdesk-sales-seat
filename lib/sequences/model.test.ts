@@ -197,7 +197,7 @@ test("link back sits on the link call, and a suggested partner is a chip", () =>
   assert.equal(call.callRequestId, "req-1");
   assert.equal(withoutClient.bookingRef, null);
   assert.equal(linkResultNotice({ applied: true, pending_approval: true, link: { status: "pending_approval", link_back: "skipped: already linked" } }), "Link change awaiting approval. Link back was skipped: already linked.");
-  assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "set" } }), "Link saved. The other sequence links back.");
+  assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "set" } }), "Link saved. The other lead pipeline links back.");
   assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "pending_approval" } }), "Link saved. The link back is awaiting approval.");
   const card = parseCard({
     sequence_id: "s1",

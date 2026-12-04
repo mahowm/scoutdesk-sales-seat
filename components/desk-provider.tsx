@@ -410,7 +410,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
                 "block rounded-lg px-3 py-2 text-sm",
                 active ? "bg-rail-soft text-white" : "text-paper/80 hover:bg-rail-soft",
               );
-              if (item.href === "/sequences") {
+              if (item.href === "/lead-pipelines") {
                 return (
                   <div key={item.href} className="relative flex items-center">
                     <Link href={item.href} className={cx(className, "flex-1")}>{item.label}</Link>

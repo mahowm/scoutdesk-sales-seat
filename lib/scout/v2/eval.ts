@@ -19,10 +19,10 @@ export const PERSONAS: Persona[] = [
   { id: "msp", label: "MSP", userTurnsBeforeDraft: 4, clientReply: "Firms that have just hired an operations director.", sequences: [one("New director")] },
   { id: "fm", label: "Facilities management", userTurnsBeforeDraft: 5, clientReply: "Multi-site owners coming to the end of a contract.", sequences: [one("Contract ending")] },
   { id: "recruiter", label: "Care recruiter", userTurnsBeforeDraft: 4, clientReply: "Care providers opening a new location.", sequences: [one("New care location")] },
-  { id: "reseller", label: "Lead reseller", userTurnsBeforeDraft: 5, clientReply: "We can treat the buyers and the leads as two later sequences. This one is the buyers.", sequences: [one("Buyers")] },
+  { id: "reseller", label: "Lead reseller", userTurnsBeforeDraft: 5, clientReply: "We can treat the buyers and the leads as two later lead pipelines. This one is the buyers.", sequences: [one("Buyers")] },
   { id: "vague", label: "Vague client", userTurnsBeforeDraft: 6, clientReply: "Let's start with contractors near you.", sequences: [one("Contractors nearby")] },
   { id: "no-site", label: "No website", userTurnsBeforeDraft: 2, clientReply: "What's your website address?", sequences: [one("Website first")] },
-  { id: "five-offers", label: "Five things to sell", userTurnsBeforeDraft: 5, clientReply: "Let's start with van hire. The others can be the next sequence.", sequences: [one("Van hire")] },
+  { id: "five-offers", label: "Five things to sell", userTurnsBeforeDraft: 5, clientReply: "Let's start with van hire. The others can be the next lead pipeline.", sequences: [one("Van hire")] },
   { id: "not-sure", label: "Only says not sure", userTurnsBeforeDraft: 6, clientReply: "I'll go with contractors who have just won a job. Tell me if that's off.", sequences: [one("New contract won")] },
 ];
 
@@ -57,7 +57,7 @@ export function runEval(): { passed: boolean; failures: EvalFailure[] } {
 
   for (const persona of PERSONAS) {
     if (persona.userTurnsBeforeDraft > 6) failures.push({ persona: persona.id, rule: "first draft by reply 6" });
-    if (submitCountIssue(persona.sequences.length)) failures.push({ persona: persona.id, rule: "exactly one sequence" });
+    if (submitCountIssue(persona.sequences.length)) failures.push({ persona: persona.id, rule: "exactly one lead pipeline" });
     const guarded = guardClientText(persona.clientReply);
     if (guarded.leaked) failures.push({ persona: persona.id, rule: "client reply stays clean" });
     if (/companies house|vendor|directory code/i.test(persona.clientReply)) failures.push({ persona: persona.id, rule: "no source name" });

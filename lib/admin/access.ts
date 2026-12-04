@@ -29,7 +29,7 @@ export const ADMIN_MENU: AdminMenuItem[] = [
   { href: "/admin/act-as", label: "Act as" },
   { href: "/admin/spend", label: "Spend" },
   { href: "/admin/connections", label: "Connections" },
-  { href: "/admin/sequences", label: "Sequences" },
+  { href: "/admin/lead-pipelines", label: "Lead pipelines" },
   { href: "/admin/connectors", label: "Connector queue" },
   { href: "/admin/settings", label: "Settings" },
   { href: "/admin/audit", label: "Activity" },

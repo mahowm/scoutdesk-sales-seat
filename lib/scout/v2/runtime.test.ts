@@ -173,7 +173,7 @@ test("search_signals refuses a fifth call and does not show connection status to
 });
 
 test("one sequence is saved, a watchlist stays friendly, and an event-led draft needs no start mode", () => {
-  assert.equal(submitCountIssue(2), "Exactly one sequence per call.");
+  assert.equal(submitCountIssue(2), "Exactly one lead pipeline per call.");
   assert.equal(submitCountIssue(1), null);
   const watchlist = {
     type: "watchlist",
@@ -196,7 +196,7 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.equal(laneLabel("buying_moments", "audience_led"), "Who we watch, and when");
   assert.equal(laneLabel("buying_moments", "event_led"), "Buying moments");
   assert.equal(laneLabel("buying_moments", null), "Buying moments");
-  assert.equal(V2_SAVED_LINE, "I've sent it to the ScoutDesk team. They check every sequence before anything runs.");
+  assert.equal(V2_SAVED_LINE, "I've sent it to the ScoutDesk team. They check every lead pipeline before anything runs.");
   assert.equal(homeworkVisible({ phase: "homework", status: "running" }), true);
   assert.equal(homeworkVisible({ phase: "homework", status: "running", reply: "Doing some homework on your business…" }), true);
   assert.equal(homeworkVisible({ phase: "homework", status: "running", reply: "What's Qualintro's website address?" }), false);

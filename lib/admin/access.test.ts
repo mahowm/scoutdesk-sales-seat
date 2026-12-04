@@ -62,7 +62,7 @@ test("the menu follows the contract and hides act-as from non-admins", () => {
     "Act as",
     "Spend",
     "Connections",
-    "Sequences",
+    "Lead pipelines",
     "Connector queue",
     "Settings",
     "Activity",

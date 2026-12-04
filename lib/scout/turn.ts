@@ -37,7 +37,7 @@ import { alignHandoff, applySignalResolution, clientVisibleStep, signalIdsIn, su
 import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
 
-const CONFIRMATION = "Your sequence is with our team for a final check.";
+const CONFIRMATION = "Your lead pipeline is with our team for a final check.";
 
 function sequenceNames(sequences: Array<{ label?: string; ref?: string }>): string[] {
   return sequences.map((item) => item.label?.trim() || item.ref?.trim() || "").filter(Boolean);
@@ -46,7 +46,7 @@ function sequenceNames(sequences: Array<{ label?: string; ref?: string }>): stri
 /** Shown as soon as a new sequence is saved. No second model call. */
 export function savedReviewConfirmation(sequences: Array<{ label?: string; ref?: string }>): string {
   const names = sequenceNames(sequences);
-  const who = names.length === 0 ? "Your sequence" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  const who = names.length === 0 ? "Your lead pipeline" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   const verb = names.length > 1 ? "are" : "is";
   return `${who} ${verb} saved and with our team for review. We'll let you know when it's approved.`;
 }
@@ -54,11 +54,11 @@ export function savedReviewConfirmation(sequences: Array<{ label?: string; ref?:
 /** Shown when this session already saved the same sequence. */
 export function alreadyWithTeam(sequences: Array<{ label?: string; ref?: string }>): string {
   const names = sequenceNames(sequences);
-  const who = names.length === 0 ? "Your sequence" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  const who = names.length === 0 ? "Your lead pipeline" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   const verb = names.length > 1 ? "are" : "is";
   return `${who} ${verb} already with our team for review.`;
 }
-const OPENING = "The client opened Talk to Scout from their Sequences page. Start at stage 1. One question.";
+const OPENING = "The client opened Talk to Scout from their Lead pipelines page. Start at stage 1. One question.";
 
 export type ScoutTurnResult = {
   status: number;
@@ -142,7 +142,7 @@ async function saveHandoff(
     const ref = typeof row?.ref === "string" ? row.ref : "";
     const versionId = typeof row?.version_id === "string" ? row.version_id : "";
     const entry = payload.sequences[0];
-    const label = typeof entry?.client_label === "string" ? entry.client_label : typeof entry?.name === "string" ? entry.name : "Sequence";
+    const label = typeof entry?.client_label === "string" ? entry.client_label : typeof entry?.name === "string" ? entry.name : "Lead pipeline";
     saved.push({ ref, label, steps: stepLabels(entry) });
     if (!versionId) submitted = false;
     else versions.push(versionId);
@@ -552,7 +552,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           }
           if (sequences.length === 0) {
             toolFailed = true;
-            return { ok: false, error: "No sequence was included." };
+            return { ok: false, error: "No lead pipeline was included." };
           }
           const hash = handoffHash(tool.input);
           const prior = ready.sessionId && ready.saveMemory
@@ -595,7 +595,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           } catch (err) {
             toolFailed = true;
             savedBox.current = null;
-            const detail = modelSaveError(err instanceof Error ? err.message : "The sequence was not saved.");
+            const detail = modelSaveError(err instanceof Error ? err.message : "The lead pipeline was not saved.");
             console.error(`Scout save was rejected: ${detail.slice(0, 1000)}`);
             return { ok: false, error: detail };
           }
@@ -637,7 +637,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       };
     }
     if (toolFailed && !(savedBox.current && savedBox.current.saved.length > 0)) {
-      reply = `${reply}\n\nScout could not save that sequence. You can fill in the form instead.`.trim();
+      reply = `${reply}\n\nScout could not save that lead pipeline. You can fill in the form instead.`.trim();
       return { status: 200, body: withDraft(withSuggestions(reply, { handoff: false, manual: true })) };
     }
     return { status: 200, body: withDraft(withSuggestions(reply || "Who is your ideal client?", { handoff: false, manual: false })) };
@@ -654,7 +654,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   } catch {
     return {
       status: 200,
-      body: withSuggestions(`${withoutUnsavedClaims(stripForClient(extracted.visible), false)}\n\nScout could not save that sequence. You can fill in the form instead.`.trim(), {
+      body: withSuggestions(`${withoutUnsavedClaims(stripForClient(extracted.visible), false)}\n\nScout could not save that lead pipeline. You can fill in the form instead.`.trim(), {
         handoff: false,
         manual: true,
       }),

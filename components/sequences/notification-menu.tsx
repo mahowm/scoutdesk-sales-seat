@@ -63,7 +63,7 @@ export function NotificationMenu({
       void openClient(item.clientId);
       return;
     }
-    if (item.ref) router.push(`/sequences/${item.ref}`);
+    if (item.ref) router.push(`/lead-pipelines/${item.ref}`);
   }
 
   async function openClient(clientId: string) {

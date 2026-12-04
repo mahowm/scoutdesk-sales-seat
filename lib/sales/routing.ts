@@ -67,7 +67,7 @@ export function adminAccess(input: { isStaff: boolean; pathname: string }): Admi
 export const CLIENT_NAV = [
   { href: "/today", label: "Today" },
   { href: "/leads", label: "Leads" },
-  { href: "/sequences", label: "Sequences" },
+  { href: "/lead-pipelines", label: "Lead pipelines" },
   { href: "/queue", label: "LinkedIn messages" },
   { href: "/profile", label: "Profile" },
   { href: "/preferences", label: "Preferences" },

@@ -10,7 +10,7 @@ import { appendDraftFence } from "@/lib/scout/v2/draft";
 import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
 import { publicEnv } from "@/lib/supabase/env";
 
-export const BUILDING_DRAFT = "Building your draft sequence…";
+export const BUILDING_DRAFT = "Building your draft lead pipeline…";
 export const STALE_JOB_MS = 120_000;
 export const STALE_JOB_ERROR = "Scout could not reply just now. You can fill in the form instead.";
 

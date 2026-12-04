@@ -93,6 +93,7 @@ test("the service worker caches only hashed assets and icons", () => {
   assert.equal(cached("https://cwjfwoepwuqyusumwfqn.supabase.co/rest/v1/rpc/scout_get_messages"), false);
   assert.equal(cached(`${ORIGIN}/brand/scoutdesk-logo.svg`), false);
   assert.equal(cached(`${ORIGIN}/sequences`), false);
+  assert.equal(cached(`${ORIGIN}/lead-pipelines`), false);
 
   assert.equal(authRedirect({ path: "/manifest.webmanifest", aal: null }), null);
   assert.equal(authRedirect({ path: "/sw.js", aal: null }), null);

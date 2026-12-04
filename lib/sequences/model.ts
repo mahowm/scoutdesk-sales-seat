@@ -1,6 +1,6 @@
 /** Lead source sequences (0066). Client views never keep internal or vendor fields. */
 
-export const SEQUENCES_LATER = "Sequences arrive shortly";
+export const SEQUENCES_LATER = "Lead pipelines arrive shortly";
 export const SAVE_CONFLICT = "someone else edited this, reload";
 export const WRONG_STATE = "That action does not fit the current state.";
 export const LIVE_KEEPS_RUNNING = "The live version keeps running until this update is approved.";
@@ -159,10 +159,10 @@ export function sequenceErrorText(code?: string | null, message?: string | null,
   if (code === "55000") return WRONG_STATE;
   if (/read_only act-as/i.test(detail)) return "This session is read-only.";
   if (isMissingSequenceRpc(code, detail)) return SEQUENCES_LATER;
-  if (code === "P0002") return "That sequence could not be found.";
+  if (code === "P0002") return "That lead pipeline could not be found.";
   if (code === "22023") return detail || "That step, lane, or setting was not accepted.";
-  if (code === "42501") return "You cannot change this sequence.";
-  return detail || "The sequence could not be saved.";
+  if (code === "42501") return "You cannot change this lead pipeline.";
+  return detail || "The lead pipeline could not be saved.";
 }
 
 export function clientMayWrite(input: { role?: string | null; canEdit?: boolean; readOnly?: boolean }): boolean {
@@ -558,7 +558,7 @@ export function sequenceCountView(card: Pick<SequenceCard, "status" | "leads_las
 }
 
 export function displayTitle(card: Pick<SequenceCard, "name" | "client_label">): string {
-  return card.client_label || card.name || "Sequence";
+  return card.client_label || card.name || "Lead pipeline";
 }
 
 export function archiveAllowed(status: string): boolean {
@@ -582,7 +582,7 @@ function linkEnd(value: unknown): string {
   if (value == null) return "no link";
   const row = record(value);
   if (!row) return "no link";
-  const name = text(row.client_label) || text(row.name) || text(row.ref) || "a sequence";
+  const name = text(row.client_label) || text(row.name) || text(row.ref) || "a lead pipeline";
   const kind = text(row.kind);
   return kind ? `${name} (${linkKindLabel(kind)})` : name;
 }
@@ -594,7 +594,7 @@ export function parsePendingLink(value: unknown): PendingLink | null {
   const to = record(row.to);
   if (!to) return { toLabel: null, kind: "" };
   return {
-    toLabel: text(to.client_label) || text(to.name) || text(to.ref) || "Another sequence",
+    toLabel: text(to.client_label) || text(to.name) || text(to.ref) || "Another lead pipeline",
     kind: text(to.kind),
   };
 }
@@ -614,7 +614,7 @@ export function linkResultNotice(data: unknown): string {
   const waiting = row.pending_approval === true || status === "pending_approval";
   const parts = [waiting ? `${LINK_AWAITING}.` : "Link saved."];
   const back = link.link_back;
-  if (back === "set" || back === true) parts.push("The other sequence links back.");
+  if (back === "set" || back === true) parts.push("The other lead pipeline links back.");
   else if (back === "pending_approval") parts.push("The link back is awaiting approval.");
   else if (typeof back === "string" && /^skipped\b/i.test(back)) {
     const reason = back.replace(/^skipped:\s*/i, "").trim();

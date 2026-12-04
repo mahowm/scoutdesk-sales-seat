@@ -597,7 +597,7 @@ test("suggestion chips stay outside the draft panel", () => {
   const source = readFileSync(new URL("../../components/sequences/scout-chat.tsx", import.meta.url), "utf8");
   const messages = source.slice(source.indexOf("ref={scroller}"), source.indexOf("data-scout-messages-end"));
   assert.match(messages, /Suggested answers/);
-  assert.equal(messages.includes("Sequence draft"), false);
+  assert.equal(messages.includes("Lead pipeline draft"), false);
   assert.equal(messages.includes("sticky"), false);
-  assert.equal(source.includes('aria-label="Sequence draft"'), true);
+  assert.equal(source.includes('aria-label="Lead pipeline draft"'), true);
 });

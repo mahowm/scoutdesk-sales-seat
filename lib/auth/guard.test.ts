@@ -57,6 +57,8 @@ test("aal1 can use the client seat and must step up for the admin console", () =
   assert.equal(authRedirect({ path: "/today", aal: "aal1" }), null);
   assert.equal(authRedirect({ path: "/leads/abc", aal: "aal1" }), null);
   assert.equal(authRedirect({ path: "/sequences", aal: "aal1" }), null);
+  assert.equal(authRedirect({ path: "/lead-pipelines", aal: "aal1" }), null);
+  assert.equal(authRedirect({ path: "/lead-pipelines/SEQ-1", aal: "aal1" }), null);
   assert.equal(authRedirect({ path: "/preferences", aal: "aal1" }), null);
   assert.equal(authRedirect({ path: "/mfa", aal: "aal1" }), null);
   assert.equal(authRedirect({ path: "/login", aal: "aal1" }), "/");

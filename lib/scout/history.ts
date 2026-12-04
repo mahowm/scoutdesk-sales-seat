@@ -259,7 +259,7 @@ export function scoutHistoryFailure(input: { code?: string | null; message?: str
   if (code === "42501") return { message: "You can't use Scout on this account.", closed: false };
   if (code === "P0002") return { message: "That chat could not be found.", closed: false };
   if (code === "23505") return { message: "That message was already sent with different text.", closed: false };
-  if (code === "55000") return { message: "This chat is finished. Start a new sequence to continue.", closed: true };
+  if (code === "55000") return { message: "This chat is finished. Start a new lead pipeline to continue.", closed: true };
   if (code === "22023") {
     const lower = raw.toLowerCase();
     if (lower.includes("too long") || lower.includes("at most")) return { message: "That message is too long.", closed: false };

@@ -45,7 +45,7 @@ export function gettingStartedCards(input: { profileDone: boolean; toldScout: bo
       id: "scout",
       title: "Tell Scout what you sell",
       detail: `Scout is your ${BRAND_NAME} assistant. Tell it what you sell and it drafts how we find your leads.`,
-      href: "/sequences?scout=1",
+      href: "/lead-pipelines?scout=1",
       action: "Talk to Scout",
       done: input.toldScout,
     },

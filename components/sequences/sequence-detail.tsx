@@ -114,7 +114,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
         }
         setError(null);
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : "This sequence could not be opened."));
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : "This lead pipeline could not be opened."));
   }, [actAsSession, sequenceRef, supabase]);
 
   useEffect(() => {
@@ -214,7 +214,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
       });
       const row = result && typeof result === "object" ? (result as Record<string, unknown>) : {};
       const ref = typeof row.ref === "string" ? row.ref : "";
-      if (ref) router.push(`/sequences/${ref}`);
+      if (ref) router.push(`/lead-pipelines/${ref}`);
       else setNotice("Draft started.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "The draft was not started.");
@@ -240,18 +240,18 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
   if (!card && error) {
     return (
       <div className="grid gap-3">
-        <Link href="/sequences" className="text-sm text-muted">All sequences</Link>
+        <Link href="/lead-pipelines" className="text-sm text-muted">All lead pipelines</Link>
         <Notice tone="danger">{error}</Notice>
       </div>
     );
   }
-  if (!card) return <p className="text-sm text-muted">Loading this sequence…</p>;
+  if (!card) return <p className="text-sm text-muted">Loading this lead pipeline…</p>;
 
   const dirty = JSON.stringify(steps) !== JSON.stringify(savedSteps);
 
   return (
     <div className="grid gap-4">
-      <Link href="/sequences" className="text-sm text-muted">All sequences</Link>
+      <Link href="/lead-pipelines" className="text-sm text-muted">All lead pipelines</Link>
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-serif text-3xl">{displayTitle(card)}</h1>
@@ -301,7 +301,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
         </Field>
         <details className="grid gap-2">
           <summary className="cursor-pointer text-sm font-semibold">Advanced</summary>
-        <Field label="Linked sequence" hint="Most clients leave this blank.">
+        <Field label="Linked lead pipeline" hint="Most clients leave this blank.">
           <div className="flex flex-wrap gap-2">
             <select
               className="select"
@@ -352,7 +352,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
         </details>
         {suggestion ? (
           <div className="flex flex-wrap items-center gap-3 rounded-xl bg-moss px-3 py-2 text-sm text-pine">
-            <span>Suggested partner sequence: {suggestion.client_label}</span>
+            <span>Suggested partner lead pipeline: {suggestion.client_label}</span>
             {writable ? (
               <Button type="button" variant="secondary" disabled={busy || !clientId} onClick={() => void startSuggested()}>Start this draft</Button>
             ) : null}

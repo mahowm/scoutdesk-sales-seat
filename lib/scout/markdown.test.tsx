@@ -93,7 +93,7 @@ test("job recap and fixed confirmations stay readable sentences", () => {
     saved,
     both,
     again,
-    "Your sequence is with our team for a final check.",
+    "Your lead pipeline is with our team for a final check.",
     "The draft is saved. Open it and press Submit when you are ready.",
     BUILDING_DRAFT,
     STALE_JOB_ERROR,

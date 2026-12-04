@@ -73,7 +73,7 @@ export default function AdminDashboardPage() {
         <Metric label="Spend today" value={money(spend.today)} href={overviewMetricHref("spend_today")} />
         <Metric label="Spend this month" value={money(spend.this_month)} href={overviewMetricHref("spend_month")} />
         <Metric label="Clients" value={num(data?.clients)} href={overviewMetricHref("clients")} />
-        <Metric label="Sequences awaiting approval" value={sequenceQueue === null ? "—" : String(sequenceQueue)} href={overviewMetricHref("sequences")} />
+        <Metric label="Lead pipelines awaiting approval" value={sequenceQueue === null ? "—" : String(sequenceQueue)} href={overviewMetricHref("sequences")} />
       </ul>
       <section className="grid gap-3 lg:grid-cols-2">
         <div className="card p-4">
