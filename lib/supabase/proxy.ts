@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { type Assurance } from "@/lib/auth/guard";
-import { sessionRedirect } from "@/lib/routing/legacy-redirects";
+import { sessionRedirect } from "@/lib/routing/session-redirect";
 import { publicEnv } from "@/lib/supabase/env";
 
 const CACHE_HEADERS = ["cache-control", "expires", "pragma"];

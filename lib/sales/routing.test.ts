@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { authRedirect } from "@/lib/auth/guard";
-import { LEGACY_REDIRECTS, legacyLeadPipelinePath, sessionRedirect } from "@/lib/routing/legacy-redirects";
+import { LEGACY_REDIRECTS, legacyLeadPipelinePath } from "@/lib/routing/legacy-redirects";
+import { sessionRedirect } from "@/lib/routing/session-redirect";
 import {
   CLIENT_NAV,
   adminAccess,
