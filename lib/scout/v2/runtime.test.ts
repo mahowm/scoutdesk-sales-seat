@@ -229,7 +229,7 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.equal(alignHandoff({ settings: {}, steps: [{ type: "signal", client_label: "Hiring" }] }).error, null);
   assert.match(alignHandoff({ settings: { start_mode: "soon" }, steps: [] }).error || "", /start_mode/);
   assert.match(String(V2_TOOLS.find((tool) => tool.name === "submit_sequences")?.description), /watchlist/);
-  assert.deepEqual(V2_TOOLS.map((tool) => tool.name), ["search_signals", "update_draft", "submit_sequences", "propose_memory_update", "confirm_memory_update", "research_company"]);
+  assert.deepEqual(V2_TOOLS.map((tool) => tool.name), ["search_signals", "update_draft", "set_industry", "submit_sequences", "propose_memory_update", "confirm_memory_update", "research_company"]);
 });
 
 test("a typical v2 handoff coerces source notes and copies source refs before save", async () => {
@@ -559,6 +559,47 @@ test("update_draft shows client labels and does not save the sequence", async ()
   assert.deepEqual(result.body.draft?.steps, ["New contract won"]);
   assert.match(result.body.reply || "", /on screen/);
   assert.equal((result.body.reply || "").includes("secret"), false);
+});
+
+test("set_industry stamps an active key and sends it when research finishes", async () => {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  let round = 0;
+  await runScoutTurn({
+    supabase: {
+      schema: () => ({
+        rpc: async (name: string, args: Record<string, unknown>) => {
+          calls.push({ name, args });
+          if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+          if (name === "scout_get_context") return { data: { client: { website: null }, history: { messages: [{ message_id: 1, role: "user", content: "We clean care homes.", suggestions: null, client_msg_id: "22222222-2222-4222-8222-222222222222" }], has_more: false } }, error: null };
+          if (name === "scout_list_sessions") return { data: { sessions: [{ id: "11111111-1111-4111-8111-111111111111", industry_key: null }] }, error: null };
+          if (name === "scout_research_start") return { data: { research_id: "res-9", already_started: false, status: "running" }, error: null };
+          if (name === "scout_research_company") return { data: { facts: [{ fact_key: "trade", value: "Care home cleaning" }] }, error: null };
+          if (name === "scout_industry_shortlist") return { data: [], error: null };
+          if (name === "scout_session_set_industry") return { data: { applied: true, already_set: false }, error: null };
+          if (name === "scout_research_finish") return { data: { ok: true }, error: null };
+          return { data: null, error: null };
+        },
+      }),
+    } as never,
+    userId: "industry-user",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async () => {
+      round += 1;
+      if (round === 1) {
+        return new Response(JSON.stringify({
+          content: [{ type: "tool_use", id: "toolu_ind", name: "set_industry", input: { industry_key: "facilities_management" } }],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "Have I got that right?" }] }), { headers: { "content-type": "application/json" } });
+    },
+    body: { messages: [], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
+  });
+  const stamp = calls.find((item) => item.name === "scout_session_set_industry");
+  const finish = calls.find((item) => item.name === "scout_research_finish");
+  assert.equal(stamp?.args.p_industry_key, "facilities_management");
+  assert.equal(finish?.args.p_industry_key, "facilities_management");
+  assert.equal(calls.some((item) => item.args?.p_industry_key === "generic"), false);
 });
 
 test("the eval harness passes its ten personas without a network call", () => {

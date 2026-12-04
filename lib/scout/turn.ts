@@ -31,7 +31,7 @@ import { guardClientText } from "@/lib/scout/v2/guard";
 import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
-import { classifiedIndustryKey, recordV2Research, sessionIndustryKey } from "@/lib/scout/v2/research-record";
+import { classifiedIndustryKey, recordV2Research, sessionIndustryKey, setSessionIndustry } from "@/lib/scout/v2/research-record";
 import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
 import { alignHandoff, applySignalResolution, clientVisibleStep, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
@@ -334,6 +334,8 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const promptContextForScout = classifiedSession
     ? { ...(asRecord(promptContext) ?? {}), client: { ...(asRecord(asRecord(promptContext)?.client) ?? {}), industry_key: classifiedSession } }
     : promptContext;
+  const industryState = { key: null as string | null, set: sessionIndustry.trim().length > 0 };
+  let closeResearch: (industryKey: string | null, alreadySet?: boolean) => Promise<void> = async () => undefined;
   let shortlist: unknown[] = [];
   let websiteSummary = preRead.startsWith("No website") ? "" : preRead;
   let searches = 0;
@@ -371,8 +373,9 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           error: null,
         }),
       });
-      shortlist = recorded?.listed ?? [];
-      facts = recorded?.facts ?? [];
+      closeResearch = recorded.close;
+      shortlist = recorded.value?.listed ?? [];
+      facts = recorded.value?.facts ?? [];
     }
     const lines = researchFactLines(facts);
     if (lines.length > 0) websiteSummary = [websiteSummary, ...lines].filter(Boolean).join("\n");
@@ -409,6 +412,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   if (ready.sessionId && ready.saveMemory && isBuildIntent(ready.latestUser)) {
     const prior = await ready.saveMemory.recallSession(ready.userId, ready.sessionId);
     if (prior && prior.length > 0) {
+      await closeResearch(industryState.key, industryState.set);
       return {
         status: 200,
         body: withSuggestions(alreadyWithTeam(prior), {
@@ -457,12 +461,32 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             searches = next;
             return outcome.forModel;
           }
+          if (playbook === "v2" && (tool.name === "set_industry" || (tool.name === "update_draft" && asRecord(tool.input)?.industry_key))) {
+            const key = classifiedIndustryKey(asRecord(tool.input)?.industry_key);
+            if (tool.name === "set_industry" && !key) {
+              return { ok: false, note: "Leave the industry unset unless it is one of the active keys." };
+            }
+            if (key) {
+              industryState.key = key;
+              if (!industryState.set && historyOn && isScoutSessionId(ready.sessionId)) {
+                await setSessionIndustry({
+                  supabase,
+                  sessionId: ready.sessionId,
+                  actAs,
+                  industryKey: key,
+                  alreadySet: false,
+                });
+                industryState.set = true;
+              }
+            }
+            if (tool.name === "set_industry") return key ? { ok: true, industry_key: key } : { ok: false };
+          }
           if (playbook === "v2" && tool.name === "update_draft") {
             const parsed = visibleDraft(tool.input);
             if (!parsed.draft) return { ok: false, shown: false, error: parsed.error };
             liveDraft = parsed.draft;
             hooks?.onDraft?.(parsed.draft);
-            return { ok: true, shown: true, draft: parsed.draft };
+            return { ok: true, shown: true, draft: parsed.draft, ...(industryState.key ? { industry_key: industryState.key } : {}) };
           }
           if (playbook === "v2" && (tool.name === "propose_memory_update" || tool.name === "confirm_memory_update")) {
             const row = asRecord(tool.input);
@@ -578,6 +602,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         },
       });
   } catch {
+    await closeResearch(industryState.key, industryState.set);
     const done = savedBox.current;
     if (done && done.saved.length > 0) {
       return {
@@ -593,6 +618,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     }
     return { status: 502, body: { error: "Scout could not reply just now. You can fill in the form instead.", manual: true } };
   }
+  await closeResearch(industryState.key, industryState.set);
 
   if (!llm.stub) {
     const done = savedBox.current;

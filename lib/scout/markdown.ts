@@ -191,12 +191,8 @@ export function parseScoutMarkdown(source: string): MarkdownBlock[] {
       blocks.push({ type: "list", ordered, items: items.map((item) => parseInlines(item)) });
       continue;
     }
-    const paragraph: string[] = [];
-    while (index < lines.length && lines[index].trim() && !listMarker(lines[index])) {
-      paragraph.push(lines[index]);
-      index += 1;
-    }
-    const children = parseInlines(paragraph.join("\n"));
+    const children = parseInlines(lines[index]);
+    index += 1;
     if (children.length) blocks.push({ type: "paragraph", children });
   }
   return blocks;

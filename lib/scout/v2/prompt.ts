@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { callRequestGuidance } from "@/lib/scout/call-request";
+import { CLASSIFIED_INDUSTRY_KEYS } from "@/lib/scout/v2/research-record";
 import { industryShortlist, type SignalHit } from "@/lib/scout/v2/signals";
 
 const TEMPLATE = readFileSync(join(process.cwd(), "lib/scout/v2/system-prompt.md"), "utf8");
@@ -64,6 +65,7 @@ export function buildV2SystemPrompt(input: {
     .replaceAll("{{client_profile}}", clientProfileBlock(input.context))
     .replaceAll("{{website_summary}}", text(input.websiteSummary) || "")
     .replaceAll("{{industry_guide}}", text(input.industryGuide) || "none yet")
+    .replaceAll("{{industry_keys}}", CLASSIFIED_INDUSTRY_KEYS.join(", "))
     .replaceAll("{{industry_shortlist}}", shortlistBlock(input.shortlist ?? []))
     .replaceAll("{{client_memory}}", text(input.memory) || "none yet")
     .replaceAll("{{current_draft}}", draft || "none yet")

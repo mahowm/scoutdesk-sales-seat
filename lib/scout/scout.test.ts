@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import sample from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
 import { clientStepLabels, extractHandoff, handoffPayloads } from "@/lib/scout/handoff";
@@ -590,4 +591,13 @@ test("build it again returns the saved sequence without calling the model", asyn
   assert.equal(job?.status, "done");
   assert.equal(job?.reply, "Roof owners is already with our team for review.");
   assert.equal((job?.reply || "").includes("suggestions"), false);
+});
+
+test("suggestion chips stay outside the draft panel", () => {
+  const source = readFileSync(new URL("../../components/sequences/scout-chat.tsx", import.meta.url), "utf8");
+  const messages = source.slice(source.indexOf("ref={scroller}"), source.indexOf("data-scout-messages-end"));
+  assert.match(messages, /Suggested answers/);
+  assert.equal(messages.includes("Sequence draft"), false);
+  assert.equal(messages.includes("sticky"), false);
+  assert.equal(source.includes('aria-label="Sequence draft"'), true);
 });

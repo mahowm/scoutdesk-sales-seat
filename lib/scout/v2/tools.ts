@@ -1,4 +1,5 @@
 import { SUBMIT_SEQUENCES_TOOL } from "@/lib/scout/tool";
+import { CLASSIFIED_INDUSTRY_KEYS } from "@/lib/scout/v2/research-record";
 import { V2_STEP_TYPES } from "@/lib/scout/v2/submit";
 
 const internalSettingsSchema = {
@@ -99,6 +100,19 @@ export const V2_TOOLS = [
           },
         },
         sequences: { type: "array", items: { type: "object", additionalProperties: true } },
+        industry_key: { type: "string", enum: [...CLASSIFIED_INDUSTRY_KEYS] },
+      },
+    },
+  },
+  {
+    name: "set_industry",
+    description: "Record the industry when you are confident it is one of the active keys. Omit the call if you are not sure. Never send generic.",
+    input_schema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["industry_key"],
+      properties: {
+        industry_key: { type: "string", enum: [...CLASSIFIED_INDUSTRY_KEYS] },
       },
     },
   },

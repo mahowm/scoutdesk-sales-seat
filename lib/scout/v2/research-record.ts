@@ -219,7 +219,7 @@ export async function recordV2Research<T>(input: {
   work: () => Promise<T>;
   results: (value: T) => ResearchResults;
   timeoutMs?: number;
-}): Promise<T | null> {
+}): Promise<{ value: T | null; close: (industryKey: string | null, alreadySet?: boolean) => Promise<void> }> {
   const job = input.enabled
     ? await startScoutResearch(input)
     : { researchId: null, shouldFinish: false };
@@ -235,24 +235,31 @@ export async function recordV2Research<T>(input: {
       results,
     });
   };
+  const stamp = async (industryKey: string | null, alreadySet: boolean) => {
+    if (!input.enabled) return;
+    await setSessionIndustry({
+      supabase: input.supabase,
+      sessionId: input.sessionId,
+      actAs: input.actAs,
+      industryKey,
+      alreadySet,
+    });
+  };
   try {
     const value = await withTimeout(input.work(), input.timeoutMs ?? RESEARCH_TIMEOUT_MS);
     const results = input.results(value);
-    await finish("done", results);
-    if (input.enabled) {
-      await setSessionIndustry({
-        supabase: input.supabase,
-        sessionId: input.sessionId,
-        actAs: input.actAs,
-        industryKey: results.industryKey,
-        alreadySet: input.alreadyHasIndustry === true,
-      });
-    }
-    return value;
+    return {
+      value,
+      close: async (industryKey, alreadySet = input.alreadyHasIndustry === true) => {
+        const key = classifiedIndustryKey(industryKey) || classifiedIndustryKey(results.industryKey);
+        await finish("done", { ...results, industryKey: key });
+        await stamp(key, alreadySet);
+      },
+    };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Research failed.";
     await finish("failed", { brief: null, internal: null, hypothesis: null, pagesRead: null, industryKey: null, error: message });
     logResearch("finish", message);
-    return null;
+    return { value: null, close: async () => undefined };
   }
 }

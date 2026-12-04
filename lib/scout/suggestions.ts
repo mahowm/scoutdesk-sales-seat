@@ -17,6 +17,21 @@ export function isBuildIntent(text: string): boolean {
 
 const FIXED_CHIPS = new Set([SOMETHING_ELSE, TELL_ME_MORE, LEGACY_ADD_MORE, NOT_SURE, SKIP]);
 
+/** These answers are the whole set. The screen does not add Anything else. */
+const EXACT_CHIP_SETS = [
+  ["Yes, that's us", "Close, but…", "Not really"],
+  ["I'll paste the website", "I'll describe it", "We don't have a site"],
+  ["Yes, let's go", "What will we cover?", "Not just now"],
+  ["Yes, let's go", "Not just now"],
+];
+
+function exactChipSet(options: string[]): string[] | null {
+  for (const set of EXACT_CHIP_SETS) {
+    if (options.length === set.length && options.every((item, index) => item === set[index])) return [...set];
+  }
+  return null;
+}
+
 function openQuestionChips(reply: string): string[] {
   return /\?\s*$/.test(reply) ? [NOT_SURE, SKIP, SOMETHING_ELSE, TELL_ME_MORE] : [];
 }
@@ -54,6 +69,8 @@ export function splitSuggestions(text: string): { reply: string; suggestions: st
   }
   options = options.filter((item) => !FIXED_CHIPS.has(item)).slice(0, 5);
   const reply = text.replace(match[0], "").trim();
+  const exact = exactChipSet(options);
+  if (exact) return { reply, suggestions: exact };
   if (options.length === 0) return { reply, suggestions: openQuestionChips(reply) };
   return { reply, suggestions: [...options, SOMETHING_ELSE, TELL_ME_MORE] };
 }

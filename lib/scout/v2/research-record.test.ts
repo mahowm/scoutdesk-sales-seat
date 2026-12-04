@@ -55,7 +55,8 @@ test("v2 research starts with a null industry, finishes once, and a failed start
       error: null,
     }),
   });
-  assert.deepEqual(value?.facts, [{ fact_key: "trade", value: "Care" }]);
+  assert.deepEqual(value.value?.facts, [{ fact_key: "trade", value: "Care" }]);
+  await value.close(null);
   assert.equal(calls[0]?.name, "scout_research_start");
   assert.equal(calls[0]?.args.p_industry_key, null);
   assert.equal(calls.filter((item) => item.name === "scout_research_finish").length, 1);
@@ -83,7 +84,8 @@ test("v2 research starts with a null industry, finishes once, and a failed start
     work: async () => "looked up",
     results: () => ({ brief: null, internal: null, hypothesis: null, pagesRead: null, industryKey: null, error: null }),
   });
-  assert.equal(carried, "looked up");
+  assert.equal(carried.value, "looked up");
+  await carried.close("generic");
 });
 
 test("a classified industry is stamped on the session, and a session that already has one is left alone", async () => {
@@ -99,7 +101,7 @@ test("a classified industry is stamped on the session, and a session that alread
       };
     },
   };
-  await recordV2Research({
+  const stamped = await recordV2Research({
     supabase: supabase as never,
     sessionId: "11111111-1111-4111-8111-111111111111",
     actAs: null,
@@ -107,13 +109,14 @@ test("a classified industry is stamped on the session, and a session that alread
     work: async () => "done",
     results: () => ({ brief: { facts: ["Roofs"] }, internal: null, hypothesis: null, pagesRead: null, industryKey: "solar_hvac_energy", error: null }),
   });
+  await stamped.close("solar_hvac_energy");
   const finish = calls.find((item) => item.name === "scout_research_finish");
   const stamp = calls.find((item) => item.name === "scout_session_set_industry");
   assert.equal(finish?.args.p_industry_key, "solar_hvac_energy");
   assert.equal(stamp?.args.p_industry_key, "solar_hvac_energy");
   assert.equal(stamp?.args.p_session_id, "11111111-1111-4111-8111-111111111111");
   calls.length = 0;
-  await recordV2Research({
+  const skipped = await recordV2Research({
     supabase: supabase as never,
     sessionId: "11111111-1111-4111-8111-111111111111",
     actAs: "act-1",
@@ -122,6 +125,7 @@ test("a classified industry is stamped on the session, and a session that alread
     work: async () => "done",
     results: () => ({ brief: null, internal: null, hypothesis: null, pagesRead: null, industryKey: "msp_it_cyber", error: null }),
   });
+  await skipped.close("msp_it_cyber", true);
   assert.equal(calls.some((item) => item.name === "scout_session_set_industry"), false);
   assert.equal(calls.find((item) => item.name === "scout_research_finish")?.args.p_industry_key, "msp_it_cyber");
 });
@@ -156,7 +160,7 @@ test("a research lookup that throws is finished once as failed and the chat stil
     },
     results: () => ({ brief: { late: true }, internal: null, hypothesis: null, pagesRead: 3, industryKey: "solar_hvac_energy", error: null }),
   });
-  assert.equal(value, null);
+  assert.equal(value.value, null);
   assert.equal(finishes.length, 1);
   assert.equal(finishes[0]?.p_status, "failed");
   assert.equal(finishes[0]?.p_industry_key, null);

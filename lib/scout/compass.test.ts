@@ -41,6 +41,10 @@ test("suggestions are stripped from the reply and the two fixed chips are added"
   const open = splitSuggestions("Would anyone outside the company see that happen?");
   assert.deepEqual(open.suggestions, [NOT_SURE, SKIP, SOMETHING_ELSE, TELL_ME_MORE]);
   assert.deepEqual(splitSuggestions("Here is the draft.").suggestions, []);
+  const move1 = splitSuggestions("Have I got that right?\n```suggestions\n[\"Yes, that's us\",\"Close, but…\",\"Not really\"]\n```");
+  assert.deepEqual(move1.suggestions, ["Yes, that's us", "Close, but…", "Not really"]);
+  const noSite = splitSuggestions("What do you sell?\n```suggestions\n[\"I'll paste the website\",\"I'll describe it\",\"We don't have a site\"]\n```");
+  assert.deepEqual(noSite.suggestions, ["I'll paste the website", "I'll describe it", "We don't have a site"]);
 });
 
 test("a homepage yields up to two key pages and a short brief", () => {

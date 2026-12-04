@@ -149,6 +149,7 @@ export function ScoutChat({
   const [tryAgain, setTryAgain] = useState(false);
   const [steps, setSteps] = useState<string[]>([]);
   const [liveDraft, setLiveDraft] = useState<ScoutDraft | null>(null);
+  const [draftOpen, setDraftOpen] = useState(false);
   const [callEnabled, setCallEnabled] = useState(false);
   const [callOpen, setCallOpen] = useState(false);
   const [callPhone, setCallPhone] = useState(phone || "");
@@ -616,6 +617,10 @@ export function ScoutChat({
   }, [messages]);
 
   useEffect(() => {
+    if (window.matchMedia("(min-width: 768px)").matches) setDraftOpen(true);
+  }, []);
+
+  useEffect(() => {
     if (historyFlag !== false || edition !== "v2") return;
     if (messages.some((item) => item.role === "assistant" && item.content.includes(V2_LOCKED_INTRO))) return;
     const next = [{ role: "assistant" as const, content: v2OpeningMessage(), suggestions: [...V2_OPENING_CHIPS] }, ...messages];
@@ -888,7 +893,7 @@ export function ScoutChat({
 
   const panel = (
     <aside
-      className="fixed inset-0 z-[60] flex h-[100dvh] w-full max-w-none flex-col bg-paper md:inset-y-0 md:left-auto md:right-0 md:h-auto md:max-w-md md:border-l md:border-line md:shadow-xl"
+      className={`fixed inset-0 z-[60] flex h-[100dvh] w-full max-w-none flex-col bg-paper md:inset-y-0 md:left-auto md:right-0 md:h-auto md:border-l md:border-line md:shadow-xl ${liveDraft ? "md:max-w-3xl" : "md:max-w-md"}`}
       aria-label="Scout"
     >
       <div className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-line p-4">
@@ -902,6 +907,9 @@ export function ScoutChat({
           ) : null}
           {historyFlag ? (
             <button type="button" className="text-sm text-muted underline disabled:opacity-50" disabled={busy || booting} onClick={() => setConfirmNew(true)}>Start a new sequence</button>
+          ) : null}
+          {liveDraft && !draftOpen ? (
+            <button type="button" className="hidden text-sm text-muted underline md:inline" onClick={() => setDraftOpen(true)}>Show draft</button>
           ) : null}
           <Button type="button" variant="ghost" onClick={onClose}>Close</Button>
         </div>
@@ -927,18 +935,8 @@ export function ScoutChat({
           </div>
         </div>
       ) : null}
-      <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3" aria-live="polite">
-        {liveDraft && (liveDraft.name || liveDraft.audience || liveDraft.steps.length) ? (
-          <section className="sticky top-0 z-10 max-w-full rounded-xl border border-line bg-card p-3 shadow-sm" aria-label="Sequence draft">
-            <h3 className="text-sm font-semibold">{liveDraft.name || "Draft sequence"}</h3>
-            {liveDraft.audience ? <p className="mt-1 text-sm break-words text-muted">{liveDraft.audience}</p> : null}
-            {liveDraft.steps.length ? (
-              <ol className="mt-2 grid gap-1 text-sm">
-                {liveDraft.steps.map((step, index) => <li key={`${index}-${step}`} className="break-words">{step}</li>)}
-              </ol>
-            ) : null}
-          </section>
-        ) : null}
+      <div className="flex min-h-0 flex-1">
+      <div ref={scroller} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3" aria-live="polite">
         {intro === "loading" ? <p className="text-sm text-muted">Loading your chat…</p> : null}
         {intro === "v1" ? <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p> : null}
         {banner ? <p className="text-sm text-muted">{banner}</p> : null}
@@ -997,6 +995,47 @@ export function ScoutChat({
           </div>
         ) : null}
       </div>
+      <span className="hidden" data-scout-messages-end="" />
+      {liveDraft && draftOpen ? (
+        <section className="hidden w-64 shrink-0 flex-col border-l border-line md:flex" aria-label="Sequence draft">
+          <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2">
+            <h3 className="min-w-0 truncate text-sm font-semibold">{liveDraft.name || "Draft sequence"}</h3>
+            <button type="button" className="shrink-0 text-sm text-muted underline" onClick={() => setDraftOpen(false)}>Hide</button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+            {liveDraft.audience ? <p className="text-sm break-words text-muted">{liveDraft.audience}</p> : null}
+            {liveDraft.steps.length ? (
+              <ol className="mt-2 grid gap-1 text-sm">
+                {liveDraft.steps.map((step, index) => <li key={`${index}-${step}`} className="break-words">{step}</li>)}
+              </ol>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+      </div>
+      {liveDraft ? (
+        <section className="shrink-0 border-t border-line md:hidden" aria-label="Sequence draft">
+          <button
+            type="button"
+            className="flex w-full items-center justify-between gap-3 px-4 py-2 text-left"
+            aria-expanded={draftOpen}
+            onClick={() => setDraftOpen((open) => !open)}
+          >
+            <span className="min-w-0 truncate text-sm font-semibold">{liveDraft.name || "Draft sequence"}</span>
+            <span className="shrink-0 text-sm text-muted">{liveDraft.steps.length} {liveDraft.steps.length === 1 ? "step" : "steps"}</span>
+          </button>
+          {draftOpen ? (
+            <div className="max-h-36 overflow-y-auto px-4 pb-3">
+              {liveDraft.audience ? <p className="text-sm break-words text-muted">{liveDraft.audience}</p> : null}
+              {liveDraft.steps.length ? (
+                <ol className="mt-2 grid gap-1 text-sm">
+                  {liveDraft.steps.map((step, index) => <li key={`${index}-${step}`} className="break-words">{step}</li>)}
+                </ol>
+              ) : null}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
       <form onSubmit={send} className="grid shrink-0 gap-2 border-t border-line p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <label className="grid gap-1 text-sm">
           Message
