@@ -13,16 +13,16 @@ const LABELS: Record<GlanceKey, string> = {
   withheldPhones: "Phones withheld",
 };
 
-export function GlanceIcons({ counts, profiles }: { counts: GlanceCounts; profiles: LinkedInProfile[] }) {
+export function GlanceIcons({ counts, profiles, personal = true }: { counts: GlanceCounts; profiles: LinkedInProfile[]; personal?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="flex flex-wrap gap-1.5" role="group" aria-label="At a glance" onClick={(event) => event.stopPropagation()}>
-      <Stat kind="decisionMakers" count={counts.decisionMakers} />
-      <Stat kind="linkedin" count={counts.linkedin} onClick={counts.linkedin ? () => setOpen(true) : undefined} />
-      <Stat kind="verifiedEmails" count={counts.verifiedEmails} />
-      <Stat kind="callableMobiles" count={counts.callableMobiles} />
+      {personal ? <Stat kind="decisionMakers" count={counts.decisionMakers} /> : null}
+      {personal ? <Stat kind="linkedin" count={counts.linkedin} onClick={counts.linkedin ? () => setOpen(true) : undefined} /> : null}
+      {personal ? <Stat kind="verifiedEmails" count={counts.verifiedEmails} /> : null}
+      {personal ? <Stat kind="callableMobiles" count={counts.callableMobiles} /> : null}
       <Stat kind="switchboards" count={counts.switchboards} />
-      <Stat kind="withheldPhones" count={counts.withheldPhones} />
+      {personal ? <Stat kind="withheldPhones" count={counts.withheldPhones} /> : null}
       {open ? (
         <div className="fixed inset-0 z-50 grid place-items-end bg-ink/40 p-4 sm:place-items-center" role="presentation" onClick={() => setOpen(false)}>
           <div role="dialog" aria-label="LinkedIn profiles" className="card max-h-[70vh] w-full max-w-md overflow-auto p-4" onClick={(event) => event.stopPropagation()}>

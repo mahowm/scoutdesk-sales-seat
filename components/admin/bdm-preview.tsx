@@ -5,6 +5,7 @@ import { AdminApiError, adminGetLead, adminListUsers, adminPreviewLeadAs, type A
 import { readClientView, type LeadPreview } from "@/lib/admin/bdm-lead";
 import { useAdmin } from "@/components/admin/context";
 import { LeadBrief } from "@/components/lead-workspace";
+import { fetchFitStatus, type ContactState, type FitStatus } from "@/lib/sales/fit";
 import { Field, Notice } from "@/components/ui";
 import type { LeadDetail } from "@/lib/sales/types";
 
@@ -16,6 +17,7 @@ export function BdmPreview({ leadId, clientId }: { leadId: string; clientId?: st
   const [preview, setPreview] = useState<LeadPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [fit, setFit] = useState<FitStatus | "pending">("pending");
 
   useEffect(() => {
     if (!clientId) return;
@@ -60,6 +62,7 @@ export function BdmPreview({ leadId, clientId }: { leadId: string; clientId?: st
         }
         setLead(view.lead);
         setPreview(view.preview);
+        setFit("pending");
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -74,6 +77,20 @@ export function BdmPreview({ leadId, clientId }: { leadId: string; clientId?: st
       cancelled = true;
     };
   }, [supabase, leadId, userId]);
+
+  useEffect(() => {
+    if (!lead?.lead_id) return;
+    let cancelled = false;
+    setFit("pending");
+    void fetchFitStatus(supabase, lead.lead_id, null).then((status) => {
+      if (!cancelled) setFit(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, lead?.lead_id]);
+
+  const contacts: ContactState = fit === "fit" ? "open" : fit === "pending" ? "pending" : "held";
 
   const viewer = preview?.viewer;
   const who = [viewer?.email, viewer?.role, viewer?.all_branches ? "all branches" : viewer?.branch_name].filter(Boolean).join(" · ");
@@ -95,7 +112,7 @@ export function BdmPreview({ leadId, clientId }: { leadId: string; clientId?: st
       </p>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {loading && !lead ? <p className="text-muted">Loading the client view…</p> : null}
-      {lead ? <LeadBrief lead={lead} showStaffNotes /> : null}
+      {lead ? <LeadBrief lead={lead} contacts={contacts} showStaffNotes /> : null}
     </div>
   );
 }

@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
-import { GlanceIcons } from "@/components/admin/glance-icons";
+import { FitGlance } from "@/components/contact-held";
 import { CareerMark } from "@/components/linkedin-background";
 import { LeadBoard } from "@/components/lead-board";
 import { hasCareerHistory, listLeadGlance } from "@/lib/sales/list-glance";
+import { contactState } from "@/lib/sales/fit";
+import { useLeadFit } from "@/lib/sales/use-fit";
 import { formatDay, stageLabel } from "@/lib/format";
 import { pickerReasons, type FeedbackReasonLoad } from "@/lib/sales/feedback-reasons";
 import { useFeedbackReasons } from "@/lib/sales/use-feedback-reasons";
@@ -50,7 +52,7 @@ type PendingMove = {
 };
 
 export function LeadList() {
-  const { sales, readOnly, profile, supabase } = useDesk();
+  const { sales, readOnly, profile, supabase, actAsSession } = useDesk();
   const reasonLoad = useFeedbackReasons(supabase);
   const [leads, setLeads] = useState<LeadSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -109,6 +111,8 @@ export function LeadList() {
     setView(next);
     sessionStorage.setItem(VIEW_KEY, next);
   }
+
+  const fit = useLeadFit(supabase, (leads ?? []).map((lead) => lead.lead_id), actAsSession);
 
   const visible = useMemo(
     () => (leads ?? []).filter((lead) => stages.includes(lead.lead_state)),
@@ -237,6 +241,7 @@ export function LeadList() {
         <LeadBoard
           stages={stages}
           leads={visible}
+          fit={fit}
           readOnly={readOnly}
           allowed={dragFrom ? dragAllowed : null}
           onDragLead={beginDrag}
@@ -275,7 +280,7 @@ export function LeadList() {
                       <Link href={`/leads/${lead.published_lead_id}`} className="font-semibold underline-offset-2 hover:underline">
                         {lead.company_name || "Unnamed company"}
                       </Link>
-                      <CareerMark show={hasCareerHistory(lead as unknown as Record<string, unknown>)} />
+                      <CareerMark show={contactState(fit, lead.lead_id) === "open" && hasCareerHistory(lead as unknown as Record<string, unknown>)} />
                     </span>
                     {lead.headline ? <p className="mt-1 max-w-md text-muted">{lead.headline}</p> : null}
                   </td>
@@ -284,7 +289,7 @@ export function LeadList() {
                     <AllocationBadge lead={lead} />
                   </td>
                   <td className="px-3 py-3">
-                    <GlanceIcons counts={listLeadGlance(lead as unknown as Record<string, unknown>).counts} profiles={[]} />
+                    <FitGlance state={contactState(fit, lead.lead_id)} counts={listLeadGlance(lead as unknown as Record<string, unknown>).counts} />
                   </td>
                   <td className="px-3 py-3">{formatDay(lead.published_at)}</td>
                 </tr>

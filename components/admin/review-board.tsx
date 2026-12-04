@@ -8,9 +8,11 @@ import { adminPublishLead, adminReviewQueue, adminSignoffLead } from "@/lib/admi
 import { cardContract, glanceFromRow } from "@/lib/admin/bdm-lead";
 import { signoffNoteError, signoffResultLabel, type SignoffDecision } from "@/lib/admin/signoff";
 import { useAdmin } from "@/components/admin/context";
-import { GlanceIcons } from "@/components/admin/glance-icons";
+import { FitGlance } from "@/components/contact-held";
 import { CareerMark } from "@/components/linkedin-background";
+import { contactState } from "@/lib/sales/fit";
 import { hasCareerHistory } from "@/lib/sales/list-glance";
+import { useLeadFit } from "@/lib/sales/use-fit";
 import { BdmPreview } from "@/components/admin/bdm-preview";
 import { LeadActions } from "@/components/admin/lead-actions";
 import { useActionConfirm } from "@/components/admin/confirm";
@@ -94,6 +96,7 @@ export function ReviewBoard() {
     [rows, state],
   );
   const ids = useMemo(() => visible.map((row) => String(row.lead_id ?? "")).filter(Boolean), [visible]);
+  const fit = useLeadFit(supabase, ids, null);
   const openIndex = openId ? ids.indexOf(openId) : -1;
   const allSelected = ids.length > 0 && ids.every((id) => selected.includes(id));
 
@@ -241,7 +244,7 @@ export function ReviewBoard() {
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <h2 className="flex items-center gap-2 font-semibold">
                     {asText(row.company_name) ?? "Unnamed company"}
-                    <CareerMark show={hasCareerHistory(row)} />
+                    <CareerMark show={contactState(fit, leadId) === "open" && hasCareerHistory(row)} />
                   </h2>
                     <Button variant="secondary" onClick={() => setOpenId(leadId)}>Open</Button>
                   </div>
@@ -258,7 +261,7 @@ export function ReviewBoard() {
                     <Fact label="Matched" value={matched(row)} />
                   </dl>
                   <div className="mt-3">
-                    <GlanceIcons counts={counts} profiles={[]} />
+                    <FitGlance state={contactState(fit, leadId)} counts={counts} />
                   </div>
                   <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {signoff ? (

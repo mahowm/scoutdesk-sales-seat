@@ -16,9 +16,10 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { GlanceIcons } from "@/components/admin/glance-icons";
+import { FitGlance } from "@/components/contact-held";
 import { CareerMark } from "@/components/linkedin-background";
 import { stageLabel } from "@/lib/format";
+import { contactState, type FitStatus } from "@/lib/sales/fit";
 import { hasCareerHistory, listLeadGlance } from "@/lib/sales/list-glance";
 import { allocationHint, allocationLabel, allocationTone } from "@/lib/sales/present";
 import type { LeadSummary } from "@/lib/sales/types";
@@ -43,6 +44,7 @@ function toneClass(tone: ReturnType<typeof allocationTone>) {
 export function LeadBoard({
   stages,
   leads,
+  fit,
   readOnly,
   allowed,
   onDragLead,
@@ -50,6 +52,7 @@ export function LeadBoard({
 }: {
   stages: string[];
   leads: LeadSummary[];
+  fit: Map<string, FitStatus> | null;
   readOnly: boolean;
   allowed: readonly string[] | null;
   onDragLead: (lead: LeadSummary | null) => void;
@@ -99,6 +102,7 @@ export function LeadBoard({
             key={stage}
             stage={stage}
             leads={leads.filter((lead) => lead.lead_state === stage)}
+            fit={fit}
             readOnly={readOnly}
             dimmed={active != null && stage !== active.lead_state && allowed != null && !allowed.includes(stage)}
           />
@@ -118,11 +122,13 @@ export function LeadBoard({
 function StageColumn({
   stage,
   leads,
+  fit,
   readOnly,
   dimmed,
 }: {
   stage: string;
   leads: LeadSummary[];
+  fit: Map<string, FitStatus> | null;
   readOnly: boolean;
   dimmed: boolean;
 }) {
@@ -140,19 +146,20 @@ function StageColumn({
       </h2>
       <div className="grid gap-2">
         {leads.map((lead) => (
-          <LeadCard key={lead.published_lead_id} lead={lead} readOnly={readOnly} />
+          <LeadCard key={lead.published_lead_id} lead={lead} fit={fit} readOnly={readOnly} />
         ))}
       </div>
     </section>
   );
 }
 
-function LeadCard({ lead, readOnly }: { lead: LeadSummary; readOnly: boolean }) {
+function LeadCard({ lead, fit, readOnly }: { lead: LeadSummary; fit: Map<string, FitStatus> | null; readOnly: boolean }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: lead.published_lead_id,
     disabled: readOnly,
   });
   const glance = listLeadGlance(lead as unknown as Record<string, unknown>);
+  const contacts = contactState(fit, lead.lead_id);
   const tone = allocationTone(lead.allocation_days_left, Boolean(lead.allocation_released_at));
   const hint = allocationHint(tone);
   return (
@@ -171,7 +178,7 @@ function LeadCard({ lead, readOnly }: { lead: LeadSummary; readOnly: boolean }) 
         >
           {lead.company_name || "Unnamed company"}
         </Link>
-        <CareerMark show={hasCareerHistory(lead as unknown as Record<string, unknown>)} />
+        <CareerMark show={contacts === "open" && hasCareerHistory(lead as unknown as Record<string, unknown>)} />
       </p>
       {lead.headline ? <p className="mt-1 line-clamp-3 text-sm text-ink-soft">{lead.headline}</p> : null}
       <div className="mt-3">
@@ -181,7 +188,7 @@ function LeadCard({ lead, readOnly }: { lead: LeadSummary; readOnly: boolean }) 
         </span>
       </div>
       <div className="mt-2">
-        <GlanceIcons counts={glance.counts} profiles={[]} />
+        <FitGlance state={contacts} counts={glance.counts} />
       </div>
       {readOnly ? null : (
         <p className="mt-2 text-xs text-muted">Move · {stageLabel(lead.lead_state)}</p>
