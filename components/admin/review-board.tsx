@@ -15,6 +15,7 @@ import { hasCareerHistory } from "@/lib/sales/list-glance";
 import { useLeadFit } from "@/lib/sales/use-fit";
 import { BdmPreview } from "@/components/admin/bdm-preview";
 import { HeldLeadPanel } from "@/components/admin/held-research";
+import { HeldDrawerActions } from "@/components/admin/held-decisions";
 import { LeadActions } from "@/components/admin/lead-actions";
 import { useActionConfirm } from "@/components/admin/confirm";
 import { Button, Field, Notice } from "@/components/ui";
@@ -47,6 +48,8 @@ export function ReviewBoard() {
   const [results, setResults] = useState<Result[]>([]);
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
+  const [toast, setToast] = useState<{ tone: "good" | "danger"; text: string } | null>(null);
+  const [heldRpcMissing, setHeldRpcMissing] = useState(false);
   const [state, setState] = useState("");
   const [stateReady, setStateReady] = useState(false);
 
@@ -84,6 +87,12 @@ export function ReviewBoard() {
   }
 
   useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
     if (!openId) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -119,6 +128,7 @@ export function ReviewBoard() {
     setPrompt(null);
     setReason("");
     setReasonError(null);
+    setToast(null);
     setBusy(true);
     setResults([]);
     const next: Result[] = [];
@@ -127,7 +137,9 @@ export function ReviewBoard() {
         await adminSignoffLead(supabase, { leadId: id, decision, note: note.trim() || undefined });
         next.push({ id, company: companyOf(id), ok: true, message: signoffResultLabel(decision) });
       } catch (err) {
-        next.push({ id, company: companyOf(id), ok: false, message: err instanceof Error ? err.message : "Not saved." });
+        const message = err instanceof Error ? err.message : "Not saved.";
+        next.push({ id, company: companyOf(id), ok: false, message });
+        setToast({ tone: "danger", text: message });
       }
     }
     setResults(next);
@@ -175,6 +187,11 @@ export function ReviewBoard() {
   return (
     <div className="grid gap-4">
       {dialog}
+      {toast ? (
+        <div className="fixed inset-x-4 top-4 z-[60] mx-auto max-w-md">
+          <Notice tone={toast.tone === "good" ? "good" : "danger"}>{toast.text}</Notice>
+        </div>
+      ) : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {results.length > 0 ? (
         <ul className="card grid gap-1 p-3 text-sm">
@@ -207,7 +224,9 @@ export function ReviewBoard() {
           <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
             {signoff ? (
               <>
-                <Button disabled={busy || selected.length === 0} onClick={() => askSignoff("approve", selected)}>Approve selected ({selected.length})</Button>
+                {state === "on_hold" ? null : (
+                  <Button disabled={busy || selected.length === 0} onClick={() => askSignoff("approve", selected)}>Approve selected ({selected.length})</Button>
+                )}
                 <Button variant="secondary" disabled={busy || selected.length === 0} onClick={() => askSignoff("revise", selected)}>Send back selected ({selected.length})</Button>
                 <Button variant="danger" disabled={busy || selected.length === 0} onClick={() => askSignoff("reject", selected)}>Reject selected ({selected.length})</Button>
               </>
@@ -271,7 +290,9 @@ export function ReviewBoard() {
                   <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {signoff ? (
                       <>
-                        <Button disabled={busy} onClick={() => askSignoff("approve", [leadId])}>Approve</Button>
+                        {asText(row.queue) === "on_hold" ? null : (
+                          <Button disabled={busy} onClick={() => askSignoff("approve", [leadId])}>Approve</Button>
+                        )}
                         <Button variant="secondary" disabled={busy} onClick={() => askSignoff("revise", [leadId])}>Send back</Button>
                         <Button variant="danger" disabled={busy} onClick={() => askSignoff("reject", [leadId])}>Reject</Button>
                       </>
@@ -317,6 +338,13 @@ export function ReviewBoard() {
           onReject={() => askSignoff("reject", [openId])}
           onPublish={() => askPublish([openId])}
           held={asText(openRow.queue) === "on_hold"}
+          heldRpcMissing={heldRpcMissing}
+          onHeldRpcMissing={() => setHeldRpcMissing(true)}
+          onDecided={() => {
+            setOpenId(null);
+            setTick((value) => value + 1);
+          }}
+          onToast={(tone, text) => setToast({ tone, text })}
         />
       ) : null}
       {prompt ? (
@@ -367,6 +395,10 @@ function BdmSheet({
   onReject,
   onPublish,
   held,
+  heldRpcMissing,
+  onHeldRpcMissing,
+  onDecided,
+  onToast,
 }: {
   leadId: string;
   clientId: string | null;
@@ -384,6 +416,10 @@ function BdmSheet({
   onReject: () => void;
   onPublish: () => void;
   held: boolean;
+  heldRpcMissing: boolean;
+  onHeldRpcMissing: () => void;
+  onDecided: () => void;
+  onToast: (tone: "good" | "danger", text: string) => void;
 }) {
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-paper">
@@ -396,10 +432,30 @@ function BdmSheet({
         <Button variant="secondary" disabled={index <= 0} onClick={onPrevious}>Previous</Button>
         <Button variant="secondary" disabled={index < 0 || index >= total - 1} onClick={onNext}>Next</Button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-40">
-        {held ? <HeldLeadPanel leadId={leadId} /> : null}
+      <div className={`min-h-0 flex-1 overflow-y-auto px-4 py-4 ${held ? "pb-8" : "pb-40"}`}>
+        {held ? (
+          <HeldLeadPanel
+            leadId={leadId}
+            afterSummary={(research) => (
+              <HeldDrawerActions
+                leadId={leadId}
+                company={title}
+                decision={research.decision}
+                signoff={signoff}
+                busy={busy}
+                rpcMissing={heldRpcMissing}
+                onRpcMissing={onHeldRpcMissing}
+                onSendBack={onRevise}
+                onReject={onReject}
+                onDecided={onDecided}
+                onToast={onToast}
+              />
+            )}
+          />
+        ) : null}
         <BdmPreview leadId={leadId} clientId={clientId} />
       </div>
+      {held ? null : (
       <footer className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-card px-4 py-3">
         <div className="mx-auto grid max-w-3xl grid-cols-2 gap-2">
           {signoff ? (
@@ -412,6 +468,7 @@ function BdmSheet({
           {publish ? <Button variant="secondary" disabled={busy} onClick={onPublish}>Publish</Button> : null}
         </div>
       </footer>
+      )}
     </div>
   );
 }

@@ -14,7 +14,7 @@ export function HeldLeadPanel({
 }: {
   leadId: string;
   payload?: Record<string, unknown> | null;
-  afterSummary?: ReactNode;
+  afterSummary?: ReactNode | ((research: HeldResearch) => ReactNode);
 }) {
   const { supabase } = useAdmin();
   const [loaded, setLoaded] = useState<Record<string, unknown> | null>(payload ?? null);
@@ -46,7 +46,12 @@ export function HeldLeadPanel({
       <h3 className="font-serif text-xl">Research</h3>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {!loaded && !error ? <p className="text-sm text-muted">Loading research…</p> : null}
-      {loaded ? <HeldFacts research={research} afterSummary={afterSummary} /> : null}
+      {loaded ? (
+        <HeldFacts
+          research={research}
+          afterSummary={typeof afterSummary === "function" ? afterSummary(research) : afterSummary}
+        />
+      ) : null}
     </section>
   );
 }

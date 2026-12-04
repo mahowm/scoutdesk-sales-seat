@@ -255,6 +255,20 @@ export function adminSignoffLead(
   );
 }
 
+/** Does not send p_act_as_session. The server message is kept as written. */
+export async function adminDecideHeldLead(
+  supabase: SupabaseClient,
+  input: { leadId: string; decision: "fit" | "redraft"; note: string },
+) {
+  const { data, error } = await supabase.schema("sales").rpc("admin_decide_held_lead", {
+    p_lead_id: input.leadId,
+    p_decision: input.decision,
+    p_note: input.note.trim(),
+  });
+  if (error) throw new AdminApiError(error.message || "That was not saved.", error.code);
+  return data as Record<string, unknown>;
+}
+
 export function adminPublishLead(supabase: SupabaseClient, leadId: string) {
   return call<Record<string, unknown>>(supabase, "admin_publish_lead", { p_lead_id: leadId });
 }
