@@ -264,7 +264,7 @@ export function botsClientHref(clientId: string | null | undefined): string | nu
 }
 
 export function botsAlertOpensPage(kind: string | null | undefined): boolean {
-  return kind === "client_bots_connect" || kind === "client_bots_ready";
+  return kind === "client_bots_connect" || kind === "client_bots_ready" || kind === "client_bots_failed";
 }
 
 /** The link is only for a staff admin while the page is switched on. */

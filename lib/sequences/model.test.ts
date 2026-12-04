@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { notificationHref } from "@/lib/sequences/notifications";
 import {
   SAVE_CONFLICT,
   WRONG_STATE,
@@ -19,7 +20,6 @@ import {
   newStepKey,
   parseCard,
   parseComments,
-  notificationHref,
   parseNotifications,
   parseSteps,
   pendingLabel,
@@ -205,13 +205,19 @@ test("link back sits on the link call, and a suggested partner is a chip", () =>
     version_id: "ver-4",
   }])[0];
   assert.equal(notificationHref(pipeline, "staff"), "/admin/lead-pipelines/ver-4");
-  assert.equal(notificationHref({ ...pipeline, versionId: null }, "staff"), "/admin/lead-pipelines");
+  assert.equal(notificationHref({ ...pipeline, versionId: null }, "staff"), null);
   assert.equal(notificationHref(pipeline, "client"), "/lead-pipelines/SEQ-QUAL-0004");
   assert.equal(notificationHref(signup, "staff"), "/admin/clients/client-1");
-  assert.equal(notificationHref(withoutClient, "staff"), "/admin/users");
-  assert.equal(notificationHref({ ...pipeline, kind: "client_bots_connect", versionId: null, ref: null, sequenceId: null, clientId: "client-1" }, "staff", { bots: true }), "/admin/bots?client=client-1");
-  assert.equal(notificationHref({ ...pipeline, kind: "client_bots_connect", versionId: null, ref: null, sequenceId: null, clientId: "client-1" }, "staff"), "/admin/clients/client-1");
-  assert.equal(notificationHref({ ...pipeline, kind: "mystery", versionId: null, ref: null, sequenceId: null, clientId: null }, "staff"), null);
+  assert.equal(notificationHref(withoutClient, "staff"), null);
+  const botsId = "11111111-1111-4111-8111-111111111111";
+  const previousBots = process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;
+  process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = "true";
+  assert.equal(notificationHref({ ...pipeline, kind: "client_bots_connect", versionId: null, ref: null, clientId: botsId }, "staff", "admin"), `/admin/bots?client=${botsId}`);
+  process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = "false";
+  assert.equal(notificationHref({ ...pipeline, kind: "client_bots_connect", versionId: null, ref: null, clientId: botsId }, "staff", "admin"), null);
+  if (previousBots === undefined) delete process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;
+  else process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = previousBots;
+  assert.equal(notificationHref({ ...pipeline, kind: "mystery", versionId: null, ref: null, clientId: null }, "staff"), null);
   assert.equal(withoutClient.bookingRef, null);
   assert.equal(linkResultNotice({ applied: true, pending_approval: true, link: { status: "pending_approval", link_back: "skipped: already linked" } }), "Link change awaiting approval. Link back was skipped: already linked.");
   assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "set" } }), "Link saved. The other lead pipeline links back.");

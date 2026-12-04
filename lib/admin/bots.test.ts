@@ -124,17 +124,17 @@ test("bot errors stay plain and a missing function is not available yet", () => 
   assert.equal(botCallError("55000", "Missing url_research, key_qa", "switch"), "Missing url_research, key_qa");
 });
 
-test("connect and ready alerts open the bots page with only the client id", () => {
+test("provisioning alerts open the bots page with only the client id", () => {
   const id = "11111111-1111-4111-8111-111111111111";
   assert.equal(botsAlertOpensPage("client_bots_connect"), true);
   assert.equal(botsAlertOpensPage("client_bots_ready"), true);
-  assert.equal(botsAlertOpensPage("client_bots_failed"), false);
+  assert.equal(botsAlertOpensPage("client_bots_failed"), true);
   const previous = process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;
   process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = "true";
   assert.equal(botsAlertHrefFor("admin", "client_bots_connect", id), `/admin/bots?client=${id}`);
   assert.equal(botsAlertHrefFor("admin", "client_bots_ready", id), `/admin/bots?client=${id}`);
+  assert.equal(botsAlertHrefFor("admin", "client_bots_failed", id), `/admin/bots?client=${id}`);
   assert.equal(botsAlertHrefFor("operator", "client_bots_connect", id), null);
-  assert.equal(botsAlertHrefFor("admin", "client_bots_failed", id), null);
   process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = "false";
   assert.equal(botsAlertHrefFor("admin", "client_bots_connect", id), null);
   if (previous === undefined) delete process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;

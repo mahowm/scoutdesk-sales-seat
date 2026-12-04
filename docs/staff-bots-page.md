@@ -14,4 +14,4 @@ The page calls these sales RPCs from the browser, on the staff member's own sess
 
 Webhook URLs and keys are password fields. They are cleared as soon as Save is pressed, are not put in the address bar, and are not written to the console. After a save the page shows only "URL saved" and "Key saved".
 
-`client_bots_connect` and `client_bots_ready` open `/admin/bots?client=<id>`. The query string is the client id only.
+`client_bots_connect`, `client_bots_ready` and `client_bots_failed` open `/admin/bots?client=<id>` for a staff admin while the page is on. The query string is the client id only.

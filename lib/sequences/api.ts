@@ -203,12 +203,16 @@ export function notificationCounts(supabase: SupabaseClient, session: string | n
 export function listNotifications(supabase: SupabaseClient, session: string | null, unreadOnly = true) {
   return clientCall(supabase, SEQUENCE_RPC.listNotifications, {
     p_unread_only: unreadOnly,
-    p_limit: 20,
+    p_limit: 50,
   }, session);
 }
 
-export function markNotificationsRead(supabase: SupabaseClient, session: string | null, ids: string[] | null) {
-  return clientCall(supabase, SEQUENCE_RPC.markNotificationsRead, { p_ids: ids }, session);
+/**
+ * Null ids mark every unread notification for the signed-in caller.
+ * Act-as is refused by the function, so this never sends p_act_as_session.
+ */
+export function markNotificationsRead(supabase: SupabaseClient, ids: string[] | null) {
+  return staffCall(supabase, SEQUENCE_RPC.markNotificationsRead, { p_ids: ids });
 }
 
 export function adminSequenceCounts(supabase: SupabaseClient) {

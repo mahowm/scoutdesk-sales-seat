@@ -412,12 +412,13 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
               );
               if (item.href === "/lead-pipelines") {
                 return (
-                  <div key={item.href} className="relative flex items-center">
-                    <Link href={item.href} className={cx(className, "flex-1")}>{item.label}</Link>
+                  <div key={item.href} className="relative flex min-w-0 items-center">
+                    <Link href={item.href} className={cx(className, "min-w-0 flex-1 [overflow-wrap:anywhere]")}>{item.label}</Link>
                     <NotificationMenu
                       supabase={supabase}
                       session={actAsSession}
                       unread={sequenceUnread}
+                      place="client"
                       onRead={() => {
                         void notificationCounts(supabase, actAsSession)
                           .then((counts) => setSequenceUnread(unreadCount(counts)))

@@ -66,7 +66,7 @@ export default function AdminDashboardPage() {
       {error ? <Notice tone="danger">{error}</Notice> : null}
       <ProvisioningAlerts />
       {!data && !error ? <p className="text-muted">Loading the overview…</p> : null}
-      <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <ul className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric label="Leads today" value={num(created.today)} href={overviewMetricHref("leads_today")} />
         <Metric label="Leads this month" value={num(created.this_month)} href={overviewMetricHref("leads_month")} />
         <Metric label="Awaiting sign-off" value={num(review.awaiting_signoff)} href={overviewMetricHref("awaiting_signoff")} />
@@ -77,8 +77,8 @@ export default function AdminDashboardPage() {
         <Metric label="Clients" value={num(data?.clients)} href={overviewMetricHref("clients")} />
         <Metric label="Lead pipelines awaiting approval" value={sequenceQueue === null ? "—" : String(sequenceQueue)} href={overviewMetricHref("sequences")} />
       </ul>
-      <section className="grid gap-3 lg:grid-cols-2">
-        <div className="card p-4">
+      <section className="grid min-w-0 gap-3 lg:grid-cols-2">
+        <div className="card min-w-0 p-4">
           <h2 className="font-serif text-2xl">Leads by state</h2>
           <ul className="mt-3 grid gap-1 text-sm">
             {Object.entries(states).map(([state, count]) => (
@@ -86,7 +86,7 @@ export default function AdminDashboardPage() {
             ))}
           </ul>
         </div>
-        <div className="card p-4">
+        <div className="card min-w-0 p-4">
           <h2 className="font-serif text-2xl">Failures in 24 hours</h2>
           <ul className="mt-3 grid gap-1 text-sm">
             {Object.entries(failures).map(([key, count]) => (
@@ -96,7 +96,7 @@ export default function AdminDashboardPage() {
           <h3 className="mt-4 text-sm font-semibold">Switches</h3>
           <ul className="mt-2 grid gap-1 text-sm">
             {Object.entries(switches).map(([key, value]) => (
-              <li key={key}>
+              <li key={key} className="min-w-0 [overflow-wrap:anywhere]">
                 {key.replaceAll("_", " ")}: {typeof value === "boolean" ? (value ? "on" : "off") : String(value)}
               </li>
             ))}
@@ -109,10 +109,10 @@ export default function AdminDashboardPage() {
 
 function Metric({ label, value, href }: { label: string; value: string; href: string | null }) {
   return (
-    <li>
-      <OverviewTarget href={href} className="card flex min-h-28 flex-col p-4 transition hover:border-copper">
-        <span className="flex items-start justify-between gap-2">
-          <span className="text-sm text-muted">{label}</span>
+    <li className="min-w-0">
+      <OverviewTarget href={href} className="card flex min-h-28 min-w-0 flex-col p-4 transition hover:border-copper">
+        <span className="flex min-w-0 items-start justify-between gap-2">
+          <span className="min-w-0 text-sm text-muted [overflow-wrap:anywhere]">{label}</span>
           {href ? <Chevron /> : null}
         </span>
         <span className="mt-2 font-serif text-3xl">{value}</span>
@@ -123,12 +123,12 @@ function Metric({ label, value, href }: { label: string; value: string; href: st
 
 function CountRow({ label, value, href }: { label: string; value: string; href: string | null }) {
   return (
-    <li>
+    <li className="min-w-0">
       <OverviewTarget
         href={href}
-        className="flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-2 hover:bg-paper"
+        className="flex min-h-11 min-w-0 items-center justify-between gap-3 rounded-lg px-2 py-2 hover:bg-paper"
       >
-        <span>{label}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
         <span className="flex items-center gap-2">
           {value}
           {href ? <Chevron /> : null}

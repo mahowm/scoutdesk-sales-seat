@@ -471,6 +471,7 @@ export type SeatNotification = {
   bookingRef: string | null;
   callRequestId: string | null;
   at: string | null;
+  readAt: string | null;
 };
 
 export function parseNotifications(value: unknown): SeatNotification[] {
@@ -493,40 +494,10 @@ export function parseNotifications(value: unknown): SeatNotification[] {
       bookingRef: text(row.booking_ref) || null,
       callRequestId: text(row.call_request_id) || null,
       at: text(row.created_at) || null,
+      readAt: text(row.read_at) || null,
     });
   }
   return notes;
-}
-
-const SIGNUP_KINDS = new Set(["new_signup", "signup_existing_account", "signup_failed", "signup_code_failed"]);
-
-/** Where a notification opens. Staff pipeline approval uses the version page. Never the site home. */
-export function notificationHref(
-  item: Pick<SeatNotification, "kind" | "ref" | "versionId" | "sequenceId" | "clientId">,
-  audience: "staff" | "client",
-  options?: { bots?: boolean },
-): string | null {
-  const kind = item.kind || "";
-  if (SIGNUP_KINDS.has(kind)) {
-    if (audience !== "staff") return null;
-    return item.clientId ? `/admin/clients/${item.clientId}` : "/admin/users";
-  }
-  if (kind === "call_request") {
-    if (audience !== "staff") return null;
-    return item.clientId ? `/admin/clients/${item.clientId}` : "/admin/call-requests";
-  }
-  if (kind.startsWith("client_bots")) {
-    if (audience !== "staff") return null;
-    if (options?.bots && (kind === "client_bots_connect" || kind === "client_bots_ready") && item.clientId) {
-      return `/admin/bots?client=${item.clientId}`;
-    }
-    return item.clientId ? `/admin/clients/${item.clientId}` : "/admin/clients";
-  }
-  if (kind.startsWith("sequence_") || item.versionId || item.sequenceId || item.ref) {
-    if (audience === "staff") return item.versionId ? `/admin/lead-pipelines/${item.versionId}` : "/admin/lead-pipelines";
-    return item.ref ? `/lead-pipelines/${encodeURIComponent(item.ref)}` : "/lead-pipelines";
-  }
-  return null;
 }
 
 export function statusLabel(status: string): string {

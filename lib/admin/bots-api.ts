@@ -55,6 +55,7 @@ export function loadProvisioningAlerts(supabase: SupabaseClient): Promise<Provis
   return rpc(supabase, "admin_list_provisioning_alerts", { p_include_cleared: false, p_limit: 50 }, "load").then(parseProvisioningAlerts);
 }
 
-export function ackProvisioningAlert(supabase: SupabaseClient, notificationId: string): Promise<unknown> {
+/** Null marks every open provisioning alert for the signed-in staff member. */
+export function ackProvisioningAlert(supabase: SupabaseClient, notificationId: string | null): Promise<unknown> {
   return rpc(supabase, "admin_ack_provisioning_alert", { p_notification_id: notificationId }, "load");
 }

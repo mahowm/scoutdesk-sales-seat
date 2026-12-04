@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { BRAND_WORDMARK } from "@/lib/brand";
 
-const HEIGHT = "h-6 w-auto md:h-[29px]";
+const HEIGHT = "h-6 w-auto max-w-full md:h-[29px]";
 
 export function BrandLogo({
   tone,
@@ -16,7 +16,7 @@ export function BrandLogo({
   );
   if (!href) return image;
   return (
-    <Link href={href} aria-label={BRAND_WORDMARK} className="inline-flex shrink-0">
+    <Link href={href} aria-label={BRAND_WORDMARK} className="inline-flex min-w-0 max-w-full">
       {image}
     </Link>
   );

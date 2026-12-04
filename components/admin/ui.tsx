@@ -10,10 +10,10 @@ export function AdminPage({
   children: ReactNode;
 }) {
   return (
-    <div className="grid gap-5">
-      <header>
-        <h1 className="font-serif text-4xl">{title}</h1>
-        <p className="mt-2 max-w-2xl text-muted">{description}</p>
+    <div className="grid min-w-0 gap-5">
+      <header className="min-w-0">
+        <h1 className="font-serif text-4xl [overflow-wrap:anywhere]">{title}</h1>
+        <p className="mt-2 max-w-2xl min-w-0 text-muted [overflow-wrap:anywhere]">{description}</p>
       </header>
       {children}
     </div>

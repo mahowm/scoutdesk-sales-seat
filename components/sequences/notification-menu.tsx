@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { adminDisableSignup, adminGetClient } from "@/lib/admin/api";
+import { adminDisableSignup } from "@/lib/admin/api";
 import { listNotifications, markNotificationsRead } from "@/lib/sequences/api";
-import { notificationHref, parseNotifications, type SeatNotification } from "@/lib/sequences/model";
-import { showBotsNav } from "@/lib/admin/bots";
+import { parseNotifications, type SeatNotification } from "@/lib/sequences/model";
+import { canMarkNotifications, notificationHref, NOTIFICATIONS_CHANGED, notifyNotificationsChanged } from "@/lib/sequences/notifications";
 import { banChecklist, signupAlertClient, suspensionNoteError, type BanRow } from "@/lib/signup/flow";
 import { formatWhen } from "@/lib/format";
 import { Button, Field, Notice } from "@/components/ui";
@@ -16,17 +16,16 @@ export function NotificationMenu({
   session,
   unread,
   onRead,
-  audience = "client",
-  role,
+  place,
+  staffRole,
 }: {
   supabase: SupabaseClient;
   session: string | null;
   unread: number;
   onRead: () => void;
-  audience?: "staff" | "client";
-  role?: string | null;
+  place: "staff" | "client";
+  staffRole?: string | null;
 }) {
-  const router = useRouter();
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<SeatNotification[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -35,11 +34,17 @@ export function NotificationMenu({
   const [busy, setBusy] = useState(false);
   const [bans, setBans] = useState<BanRow[]>([]);
   const [done, setDone] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const canMark = canMarkNotifications(session);
+
+  const reload = useCallback(() => {
+    setReloadKey((value) => value + 1);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    void listNotifications(supabase, session, true)
+    void listNotifications(supabase, session, false)
       .then((result) => {
         if (!cancelled) {
           setItems(parseNotifications(result));
@@ -52,50 +57,39 @@ export function NotificationMenu({
     return () => {
       cancelled = true;
     };
-  }, [open, session, supabase]);
+  }, [open, reloadKey, session, supabase]);
+
+  useEffect(() => {
+    const onChange = () => {
+      if (open) reload();
+    };
+    window.addEventListener(NOTIFICATIONS_CHANGED, onChange);
+    return () => window.removeEventListener(NOTIFICATIONS_CHANGED, onChange);
+  }, [open, reload]);
 
   if (unread < 1 && !open) return null;
 
-  function targetOf(item: SeatNotification): string | null {
-    return notificationHref(item, audience, { bots: audience === "staff" && showBotsNav(role) });
+  function hrefFor(item: SeatNotification): string | null {
+    return notificationHref(item, place, staffRole);
   }
 
-  async function markIds(ids: string[]) {
-    if (ids.length === 0) return;
-    await markNotificationsRead(supabase, session, ids);
-    setItems((current) => current.filter((item) => !ids.includes(item.id)));
-    onRead();
-  }
-
-  async function follow(item: SeatNotification) {
-    const href = targetOf(item);
-    try {
-      await markIds([item.id]);
-    } catch {
-      // The page still opens if marking read is refused.
-    }
-    setOpen(false);
-    if (href) router.push(href);
-  }
-
-  async function openClient(item: SeatNotification) {
-    setBusy(true);
+  async function mark(ids: string[] | null) {
+    if (!canMark) return;
     setError(null);
     try {
-      const clientId = item.clientId || "";
-      await adminGetClient(supabase, clientId);
-      try {
-        await markIds([item.id]);
-      } catch {
-        // The client still opens if marking read is refused.
-      }
-      setOpen(false);
-      router.push(`/admin/clients/${clientId}`);
+      await markNotificationsRead(supabase, ids);
+      onRead();
+      notifyNotificationsChanged();
+      reload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not open that client.");
-    } finally {
-      setBusy(false);
+      setError(err instanceof Error ? err.message : "Those notifications were not marked as read.");
     }
+  }
+
+  function openItem(item: SeatNotification) {
+    setOpen(false);
+    if (!canMark || item.readAt) return;
+    void mark([item.id]);
   }
 
   async function disable(clientId: string) {
@@ -117,29 +111,13 @@ export function NotificationMenu({
     }
   }
 
-  async function markAll() {
-    try {
-      await markIds(items.map((item) => item.id));
-      setOpen(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Those notifications were not marked read.");
-    }
-  }
-
-  async function markOne(item: SeatNotification) {
-    setError(null);
-    try {
-      await markIds([item.id]);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "That notification was not marked read.");
-    }
-  }
+  const unreadHere = items.some((item) => !item.readAt);
 
   return (
-    <span className="relative">
+    <div className="relative min-w-0">
       <button
         type="button"
-        className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white"
+        className="ml-2 min-h-11 min-w-11 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white"
         aria-expanded={open}
         aria-label={`${unread} unread notifications`}
         onClick={(event) => {
@@ -151,72 +129,78 @@ export function NotificationMenu({
         {unread}
       </button>
       {open ? (
-        <span className="absolute right-0 z-30 mt-2 grid w-96 max-w-[min(24rem,calc(100vw-2rem))] gap-2 rounded-xl bg-paper p-3 text-left text-ink shadow-lg" role="menu">
-          {error ? <span className="text-sm text-danger">{error}</span> : null}
-          {items.length === 0 && !error ? <span className="text-sm text-muted">No unread notifications.</span> : null}
+        <div
+          className="fixed inset-x-4 z-30 mt-2 grid max-h-[70vh] min-w-0 max-w-full gap-2 overflow-x-clip overflow-y-auto rounded-xl bg-paper p-3 text-left text-ink shadow-lg [&>*]:min-w-0 sm:absolute sm:inset-x-auto sm:right-0 sm:max-h-[32rem] sm:w-96"
+          role="region"
+          aria-label="Notifications"
+        >
+          {error ? <span className="text-sm text-danger [overflow-wrap:anywhere]">{error}</span> : null}
+          {items.length === 0 && !error ? <span className="text-sm text-muted">No notifications.</span> : null}
           {done ? <Notice tone="good">{done}</Notice> : null}
           {bans.length > 0 ? (
-            <span className="grid gap-1 text-sm">
+            <span className="grid min-w-0 gap-1 text-sm">
               <span className="font-semibold">Ban in Supabase</span>
               {bans.map((ban) => (
-                <span key={ban.user_id || ban.email}>{ban.email || ban.user_id} · {ban.ban_status === "banned" ? "Banned" : "Ban in Supabase Auth"}</span>
+                <span key={ban.user_id || ban.email} className="min-w-0 [overflow-wrap:anywhere]">{ban.email || ban.user_id} · {ban.ban_status === "banned" ? "Banned" : "Ban in Supabase Auth"}</span>
               ))}
             </span>
           ) : null}
-          {items.map((item) => {
-            const clientId = signupAlertClient(item);
-            const href = targetOf(item);
-            return (
-              <span
-                key={item.id}
-                role={href ? "link" : undefined}
-                tabIndex={href ? 0 : undefined}
-                className={`grid gap-2 rounded-lg px-2 py-2 text-sm ${href ? "cursor-pointer hover:bg-sky" : ""}`}
-                onClick={() => { if (href) void follow(item); }}
-                onKeyDown={(event) => {
-                  if (!href || (event.key !== "Enter" && event.key !== " ")) return;
-                  event.preventDefault();
-                  void follow(item);
-                }}
-              >
-                <span className="min-w-0 text-left">
-                  <span className="block font-semibold break-words">{item.title}</span>
-                  {item.bookingRef ? <span className="block text-xs font-semibold">{item.bookingRef}</span> : null}
-                  {item.body ? <span className="block whitespace-normal break-words text-muted">{item.body}</span> : null}
-                  {item.at ? <span className="block text-xs text-muted">{formatWhen(item.at)}</span> : null}
-                </span>
-                <span
-                  className="flex flex-wrap gap-2"
-                  onClick={(event) => event.stopPropagation()}
-                  onKeyDown={(event) => event.stopPropagation()}
-                >
-                  <Button type="button" variant="secondary" disabled={busy} onClick={() => void markOne(item)}>Mark as read</Button>
-                  {item.kind === "call_request" && item.clientId ? (
-                    <Button type="button" disabled={busy} onClick={() => void openClient(item)}>Open client</Button>
+          {canMark && (unreadHere || unread > 0) ? (
+            <button type="button" className="min-h-11 text-left text-sm text-copper" onClick={() => void mark(null)}>
+              Mark all as read
+            </button>
+          ) : null}
+          <ul className="grid min-w-0 gap-2">
+            {items.map((item) => {
+              const href = hrefFor(item);
+              const clientId = place === "staff" ? signupAlertClient(item) : null;
+              const read = Boolean(item.readAt);
+              const text = (
+                <>
+                  <span className={read ? "block font-medium text-muted [overflow-wrap:anywhere]" : "block font-semibold [overflow-wrap:anywhere]"}>{item.title}</span>
+                  {item.bookingRef ? <span className="block text-xs font-semibold [overflow-wrap:anywhere]">{item.bookingRef}</span> : null}
+                  {item.body ? <span className="mt-1 block text-muted [overflow-wrap:anywhere]">{item.body}</span> : null}
+                  <span className="mt-1 block text-xs text-muted">
+                    {item.at ? formatWhen(item.at) : "Notification"}
+                    {read ? " · Read" : ""}
+                  </span>
+                </>
+              );
+              return (
+                <li key={item.id} className={read ? "min-w-0 rounded-lg border border-line bg-paper" : "min-w-0 rounded-lg border border-copper/40 bg-card"}>
+                  {href ? (
+                    <Link href={href} className="block min-h-11 min-w-0 rounded-lg px-3 py-3 hover:bg-sky" onClick={() => openItem(item)}>
+                      {text}
+                    </Link>
+                  ) : (
+                    <div className="min-w-0 px-3 py-3">{text}</div>
+                  )}
+                  {canMark && !read ? (
+                    <div className="px-3 pb-3">
+                      <button type="button" className="btn btn-secondary min-h-11" onClick={() => void mark([item.id])}>
+                        Mark as read
+                      </button>
+                    </div>
                   ) : null}
                   {clientId ? (
-                    <>
-                      <Button type="button" disabled={busy} onClick={() => void openClient(item)}>Open client</Button>
-                      <Button type="button" variant="secondary" disabled={busy} onClick={() => { setError(null); setDisabling(clientId); }}>Disable sign-up</Button>
-                    </>
+                    <div className="grid min-w-0 gap-2 px-3 pb-3">
+                      <Button type="button" className="min-h-11" variant="secondary" disabled={busy} onClick={() => { setError(null); setDisabling(clientId); }}>Disable sign-up</Button>
+                      {disabling === clientId ? (
+                        <div className="grid min-w-0 gap-2">
+                          <Field label="Note" hint="At least 3 characters.">
+                            <textarea className="textarea max-w-full" value={note} onChange={(event) => setNote(event.target.value)} />
+                          </Field>
+                          <Button type="button" disabled={busy} onClick={() => void disable(disabling)}>{busy ? "Disabling…" : "Disable sign-up"}</Button>
+                        </div>
+                      ) : null}
+                    </div>
                   ) : null}
-                </span>
-                {disabling && disabling === clientId ? (
-                  <span className="grid gap-2" onClick={(event) => event.stopPropagation()}>
-                    <Field label="Note" hint="At least 3 characters.">
-                      <textarea className="textarea" value={note} onChange={(event) => setNote(event.target.value)} />
-                    </Field>
-                    <Button type="button" disabled={busy} onClick={() => void disable(disabling)}>{busy ? "Disabling…" : "Disable sign-up"}</Button>
-                  </span>
-                ) : null}
-              </span>
-            );
-          })}
-          {items.length > 0 ? (
-            <button type="button" className="text-left text-sm text-copper" onClick={() => void markAll()}>Mark all as read</button>
-          ) : null}
-        </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       ) : null}
-    </span>
+    </div>
   );
 }
