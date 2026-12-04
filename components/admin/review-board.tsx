@@ -14,6 +14,7 @@ import { contactState } from "@/lib/sales/fit";
 import { hasCareerHistory } from "@/lib/sales/list-glance";
 import { useLeadFit } from "@/lib/sales/use-fit";
 import { BdmPreview } from "@/components/admin/bdm-preview";
+import { HeldLeadPanel } from "@/components/admin/held-research";
 import { LeadActions } from "@/components/admin/lead-actions";
 import { useActionConfirm } from "@/components/admin/confirm";
 import { Button, Field, Notice } from "@/components/ui";
@@ -251,15 +252,19 @@ export function ReviewBoard() {
                   <p className="text-sm text-muted">
                     {asText(row.client_name) ?? "Client"} · {queueLabel(asText(row.queue))}
                   </p>
-                  <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
-                    <Fact label="Buyer" value={contract.buyer} />
-                    <Fact label="Contract" value={contract.contract} />
-                    <Fact label="Value" value={contract.value} />
-                    <Fact label="Start date" value={contract.startDate} />
-                    <Fact label="Duration" value={contract.duration} />
-                    <Fact label="Location" value={contract.location} />
-                    <Fact label="Matched" value={matched(row)} />
-                  </dl>
+                  {asText(row.queue) === "on_hold" ? (
+                    <HeldLeadPanel leadId={leadId} />
+                  ) : (
+                    <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+                      <Fact label="Buyer" value={contract.buyer} />
+                      <Fact label="Contract" value={contract.contract} />
+                      <Fact label="Value" value={contract.value} />
+                      <Fact label="Start date" value={contract.startDate} />
+                      <Fact label="Duration" value={contract.duration} />
+                      <Fact label="Location" value={contract.location} />
+                      <Fact label="Matched" value={matched(row)} />
+                    </dl>
+                  )}
                   <div className="mt-3">
                     <FitGlance state={contactState(fit, leadId)} counts={counts} />
                   </div>
@@ -280,7 +285,12 @@ export function ReviewBoard() {
                   </button>
                   {actionsId === leadId ? (
                     <div className="mt-2">
-                      <LeadActions leadId={leadId} includeSignoff={false} includePublish={false} onDone={() => setTick((value) => value + 1)} />
+                      <LeadActions
+                        leadId={leadId}
+                        includeSignoff={false}
+                        includePublish={false}
+                        onDone={() => setTick((value) => value + 1)}
+                      />
                     </div>
                   ) : null}
                 </div>
@@ -306,6 +316,7 @@ export function ReviewBoard() {
           onRevise={() => askSignoff("revise", [openId])}
           onReject={() => askSignoff("reject", [openId])}
           onPublish={() => askPublish([openId])}
+          held={asText(openRow.queue) === "on_hold"}
         />
       ) : null}
       {prompt ? (
@@ -355,6 +366,7 @@ function BdmSheet({
   onRevise,
   onReject,
   onPublish,
+  held,
 }: {
   leadId: string;
   clientId: string | null;
@@ -371,6 +383,7 @@ function BdmSheet({
   onRevise: () => void;
   onReject: () => void;
   onPublish: () => void;
+  held: boolean;
 }) {
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-paper">
@@ -384,6 +397,7 @@ function BdmSheet({
         <Button variant="secondary" disabled={index < 0 || index >= total - 1} onClick={onNext}>Next</Button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-40">
+        {held ? <HeldLeadPanel leadId={leadId} /> : null}
         <BdmPreview leadId={leadId} clientId={clientId} />
       </div>
       <footer className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-card px-4 py-3">
