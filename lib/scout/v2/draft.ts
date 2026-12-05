@@ -1,5 +1,5 @@
 import { clientVisibleStep } from "@/lib/scout/v2/submit";
-import { stepIsSuppressor, withSuppressorRole } from "@/lib/scout/v2/suppressor";
+import { readsAsExclusion, withSuppressorRole } from "@/lib/scout/v2/suppressor";
 
 export type ScoutDraftStep = {
   label: string;
@@ -41,8 +41,11 @@ export function draftStepLabel(step: string | ScoutDraftStep): string {
 }
 
 export function draftStepIsExclusion(step: string | ScoutDraftStep): boolean {
-  if (typeof step === "string") return stepIsSuppressor(step);
-  return step.role === "suppressor" || stepIsSuppressor(step.label);
+  if (typeof step === "string") return readsAsExclusion(step);
+  const role = (step.role || "").trim().toLowerCase();
+  if (role === "suppressor") return true;
+  if (role) return false;
+  return readsAsExclusion(step.label);
 }
 
 export function displayDraftStep(step: string | ScoutDraftStep): string {
@@ -66,14 +69,15 @@ function storedStep(step: unknown, sequence: Record<string, unknown> | null): Sc
   if (typeof step === "string") {
     const label = step.trim().slice(0, 300);
     if (!label) return null;
-    return { label, role: stepIsSuppressor(label) ? "suppressor" : null };
+    return { label, role: null };
   }
   const marked = withSuppressorRole(step, sequence);
   const row = asRecord(marked);
   if (!row) return null;
   const label = (clientVisibleStep(marked).trim() || text(row.label)).slice(0, 300);
   if (!label) return null;
-  return { label, role: stepIsSuppressor(marked, sequence) || stepIsSuppressor(label) ? "suppressor" : null };
+  const role = text(row.role);
+  return { label, role: role.toLowerCase() === "suppressor" ? "suppressor" : (role || null) };
 }
 
 /** The client-visible draft. Internal fields are dropped. An empty payload is not shown. */

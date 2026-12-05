@@ -311,29 +311,38 @@ test("a streamed tool call is saved once and unsaved claims stay off the page", 
       { client_label: "Cyber certificate" },
       { client_label: "Company in insolvency" },
       { client_label: "Check the company" },
+      { client_label: "Companies entering administration" },
+      { client_label: "Insolvency practitioners" },
+      { client_label: "Recently went into administration" },
+      { client_label: "Buying from administrators" },
+      { client_label: "Company in insolvency", role: "trigger" },
     ],
   });
-  assert.deepEqual(plain.draft?.steps, [
-    { label: "Cyber certificate", role: null },
-    { label: "Company in insolvency", role: "suppressor" },
-    { label: "Check the company", role: null },
-  ]);
+  assert.deepEqual(plain.draft?.steps.map((step) => step.role), [null, null, null, null, null, null, null, "trigger"]);
   assert.equal(plain.draft?.steps[1].label, "Company in insolvency");
   assert.deepEqual(splitDraftSteps(plain.draft?.steps || []), {
-    targets: ["Cyber certificate", "Check the company"],
+    targets: [
+      "Cyber certificate",
+      "Check the company",
+      "Companies entering administration",
+      "Insolvency practitioners",
+      "Recently went into administration",
+      "Buying from administrators",
+      "Company in insolvency",
+    ],
     exclusions: ["Leaves out companies in insolvency"],
   });
   const older = parseStoredDraft({
     name: "Cyber firms",
     audience: "UK firms",
-    steps: ["Cyber certificate", "Company in insolvency", "Check the company", "Dissolved"],
+    steps: ["Cyber certificate", "Company in insolvency", "Check the company", "Dissolved", "Companies entering administration"],
   });
-  assert.equal(older?.steps[1].role, "suppressor");
+  assert.equal(older?.steps[1].role, null);
   assert.equal(older?.steps[1].label, "Company in insolvency");
-  assert.deepEqual(splitDraftSteps(older?.steps || []).exclusions, [
-    "Leaves out companies in insolvency",
-    "Leaves out dissolved companies",
-  ]);
+  assert.deepEqual(splitDraftSteps(older?.steps || []), {
+    targets: ["Cyber certificate", "Check the company", "Companies entering administration"],
+    exclusions: ["Leaves out companies in insolvency", "Leaves out dissolved companies"],
+  });
   assert.equal(exclusionLabel("Company in insolvency"), "Leaves out companies in insolvency");
   assert.equal(exclusionLabel("Dissolved"), "Leaves out dissolved companies");
   assert.equal(visibleDraft({}).draft, null);
