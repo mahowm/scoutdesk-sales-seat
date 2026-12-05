@@ -40,7 +40,7 @@ import { mirrorEmptyProfileFields } from "@/lib/scout/v2/profile-mirror";
 import { readExplicitPipelineSettings } from "@/lib/scout/v2/pipeline-settings";
 import { buildV2SystemPrompt, withClientProfile } from "@/lib/scout/v2/prompt";
 import { buildV2Tools } from "@/lib/scout/v2/tools";
-import { getSeqVocabulary } from "@/lib/scout/v2/vocabulary";
+import { getServerSeqVocabulary } from "@/lib/scout/v2/provider-fallback";
 import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { classifiedIndustryKey, recordV2Research, sessionIndustryKey, setSessionIndustry, toolIndustryKey } from "@/lib/scout/v2/research-record";
 import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
@@ -494,7 +494,11 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       shortlist = cached.shortlist;
     } else {
       hooks?.onPhase?.("homework");
-      const recorded = await recordV2Research({
+      hooks?.onHeartbeat?.();
+      const homeworkBeat = setInterval(() => hooks?.onHeartbeat?.(), 15_000);
+      let recorded: { value: { listed: unknown[]; facts: unknown[] } | null; close: (industryKey: string | null, alreadySet?: boolean) => Promise<void> };
+      try {
+      recorded = await recordV2Research({
         supabase,
         sessionId: ready.sessionId,
         actAs,
@@ -519,6 +523,9 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       closeResearch = recorded.close;
       shortlist = recorded.value?.listed ?? [];
       facts = recorded.value?.facts ?? [];
+      } finally {
+        clearInterval(homeworkBeat);
+      }
     }
     const lines = researchFactLines(facts);
     if (lines.length > 0) websiteSummary = [websiteSummary, ...lines].filter(Boolean).join("\n");
@@ -576,7 +583,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     }
   }
 
-  const vocabulary = playbook === "v2" ? await getSeqVocabulary(supabase) : null;
+  const vocabulary = playbook === "v2" ? await getServerSeqVocabulary(supabase) : null;
   const explicitSettings = readExplicitPipelineSettings(promptContextForScout);
   const storeProfileFact = async (factKey: unknown, value: unknown, updateId: unknown) => {
     const key = typeof factKey === "string" ? factKey.trim() : "";

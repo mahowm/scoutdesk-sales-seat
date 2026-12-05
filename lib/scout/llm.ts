@@ -381,7 +381,7 @@ async function runBoundedTool(
   onHeartbeat?: () => void,
 ): Promise<unknown> {
   const child = new AbortController();
-  const wait = Math.max(0, deadlineAt - MIN_CALL_MS - now());
+  const wait = Math.max(0, deadlineAt - WORDS_ROUND_MS - now());
   let timer: ReturnType<typeof setTimeout> | undefined;
   let finished = false;
   const timed = new Promise<{ ok: false; error: "timed_out" }>((resolve) => {
@@ -470,6 +470,11 @@ export function roomForWordsRound(now: number, deadlineAt: number): boolean {
  * a tool call must leave the words round, and neither may start with under eight seconds left.
  * The whole turn, including homework before this deadline, stays under the 120s stale limit.
  */
+/** A tool round stops 25 seconds before the deadline so the words round still fits. */
+export function toolRoundCap(remaining: number, budget: number, wordsMs = WORDS_ROUND_MS): number {
+  return Math.min(budget, Math.max(0, remaining - wordsMs));
+}
+
 export function modelCallBudget(now: number, deadlineAt: number, wordsOnly: boolean, wordsMs = WORDS_ROUND_MS): number | null {
   const remaining = deadlineAt - now;
   const allowance = wordsOnly ? remaining : remaining - wordsMs;
@@ -533,10 +538,12 @@ export async function completeScout(input: {
       const stopForTurn = () => controller.abort();
       input.signal?.addEventListener("abort", stopForTurn, { once: true });
       if (input.signal?.aborted) controller.abort();
-      const hardMs = wordsOnly ? budget : (input.limits?.toolMs ?? Math.min(Math.max(budget, remaining - MIN_CALL_MS), TOOL_HARD_MS));
+      const hardMs = wordsOnly ? budget : (input.limits?.toolMs ?? Math.min(TOOL_HARD_MS, toolRoundCap(remaining, budget)));
       const idleMs = wordsOnly ? hardMs : (input.limits?.idleMs ?? TOOL_IDLE_MS);
       const watchdog = watchAbort(controller, hardMs, idleMs);
       const startedAt = Date.now();
+      input.onHeartbeat?.();
+      const beat = setInterval(() => input.onHeartbeat?.(), 15_000);
       let turn: { blocks: Block[]; tools: ToolUse[]; text: string; meta: AnthropicRoundMeta };
       try {
         turn = await readAnthropicMessage(await postAnthropic({
@@ -570,6 +577,7 @@ export async function completeScout(input: {
         finish = "time_budget";
         break;
       } finally {
+        clearInterval(beat);
         watchdog.stop();
         input.signal?.removeEventListener("abort", stopForTurn);
       }

@@ -172,7 +172,8 @@ export function staffPlainReason(reason: string): string | null {
   const text = reason.trim();
   if (!text) return null;
   if (/\b[a-z]+_[a-z0-9_]+\b/.test(text)) return null;
-  if (/\b(apollo|lusha|hunter|brightdata|directory:|provider:|source_key)\b/i.test(text)) return null;
+  if (/\b(directory|provider|source_key):/i.test(text)) return null;
+  if (/\b[a-z]{4,} is not connected\b/i.test(text)) return null;
   if (/no engine step|engine step runs|carries it out/i.test(text)) return null;
   return text;
 }

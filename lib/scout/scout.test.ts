@@ -4,9 +4,10 @@ import test from "node:test";
 import sample from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
 import { clientStepLabels, extractHandoff, handoffPayloads } from "@/lib/scout/handoff";
 import { scoutHttpError } from "@/lib/scout/http";
-import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
+import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic, toolRoundCap, WORDS_ROUND_MS } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
+import { turnClock, TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
 import { backgroundFunctionUrl, backgroundHostAllowed, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { appendDraftFence, exclusionLabel, latestStoredDraft, parseStoredDraft, splitDraftSteps, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
@@ -551,6 +552,7 @@ test("a saved sequence does not call the model again", async () => {
     URL: "https://app.scoutdesk.co.uk",
   }, { origin: "https://evil.netlify.app", host: "evil.netlify.app" }), "https://app.scoutdesk.co.uk/.netlify/functions/scout-turn-background");
   assert.equal(newScoutJob("user-1", 1_700_000_000_000).updatedAt, 1_700_000_000_000);
+  assert.equal(newScoutJob("user-1", 1_700_000_000_000).createdAt, 1_700_000_000_000);
   const now = 1_700_000_000_000;
   assert.equal(scoutJobResponse({
     userId: "user-1",
@@ -673,4 +675,20 @@ test("suggestion chips stay outside the draft panel", () => {
   assert.equal(messages.includes("Lead pipeline draft"), false);
   assert.equal(messages.includes("sticky"), false);
   assert.equal(source.includes('aria-label="Lead pipeline draft"'), true);
+});
+
+test("a late function start still ends inside the stale window", () => {
+  const created = 1_000_000;
+  const late = created + 40_000;
+  const clock = turnClock(created, late);
+  assert.equal(clock.deadlineAt, created + TURN_BUDGET_MS);
+  assert.equal(clock.watchdogMs, TURN_WATCHDOG_MS - 40_000);
+  assert.ok(late + clock.watchdogMs - created <= STALE_JOB_MS);
+  assert.ok(clock.deadlineAt - created <= STALE_JOB_MS);
+});
+
+test("a tool round keeps the 25 second words reserve", () => {
+  assert.equal(toolRoundCap(40_000, 45_000), 40_000 - WORDS_ROUND_MS);
+  assert.equal(toolRoundCap(40_000, 10_000), 10_000);
+  assert.equal(toolRoundCap(20_000, 45_000), 0);
 });

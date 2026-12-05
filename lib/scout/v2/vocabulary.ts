@@ -72,15 +72,7 @@ export function fallbackVocabulary(): SeqVocabulary {
     watchlist_actions: ["wait_for_signal", "enrich_now"],
     link_kinds: [],
     insolvency_sources_active: false,
-    providers: [
-      { code: "lusha", engine_ready: false },
-      { code: "apollo", engine_ready: false },
-      { code: "hunter", engine_ready: false },
-      { code: "tpscheck", engine_ready: true },
-      { code: "brightdata", engine_ready: true },
-      { code: "fullenrich", engine_ready: true },
-      { code: "companies_house", engine_ready: true },
-    ],
+    providers: [],
   };
 }
 

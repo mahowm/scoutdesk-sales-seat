@@ -4,7 +4,7 @@ export type ScoutHttpError = {
 };
 
 /** Friendly failures. `manual` tells the panel to offer the form. */
-export function scoutHttpError(kind: "missing_key" | "rate" | "too_long" | "unauthorized"): ScoutHttpError {
+export function scoutHttpError(kind: "missing_key" | "rate" | "too_long" | "unauthorized" | "unauthorized_plain"): ScoutHttpError {
   if (kind === "missing_key") {
     return {
       status: 503,
@@ -32,5 +32,6 @@ export function scoutHttpError(kind: "missing_key" | "rate" | "too_long" | "unau
       },
     };
   }
+  if (kind === "unauthorized_plain") return { status: 401, body: { error: "Please sign in again." } };
   return { status: 401, body: { error: "Sign in again, then talk to Scout." } };
 }

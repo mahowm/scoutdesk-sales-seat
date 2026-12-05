@@ -1,7 +1,7 @@
 import { getStore } from "@netlify/blobs";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { supabaseWithSignal } from "@/lib/scout/abort";
-import { TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
+import { turnClock, TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
 import { saveMemoryFrom, websiteMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
 import { TIME_CAP_REPLY } from "@/lib/scout/llm";
 import { stripForClient } from "@/lib/scout/vendor-redact";
@@ -21,6 +21,45 @@ export function storedAssistantContent(reply: string, draft: Parameters<typeof a
 export const BUILDING_DRAFT = "Building your draft lead pipeline…";
 export { TURN_BUDGET_MS, TURN_WATCHDOG_MS };
 export const STALE_JOB_MS = 120_000;
+const IO_TIMEOUT_MS = 8_000;
+
+export function withIoTimeout<T>(work: Promise<T>, ms = IO_TIMEOUT_MS, signal?: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(new Error("timed out"));
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    work.then((value) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      resolve(value);
+    }, (err) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      reject(err);
+    });
+  });
+}
+
+function storeWithTimeout(store: ScoutStore, signal?: AbortSignal): ScoutStore {
+  return {
+    async get(key) {
+      return withIoTimeout(Promise.resolve().then(() => store.get(key)), IO_TIMEOUT_MS, signal);
+    },
+    async set(key, value) {
+      await withIoTimeout(Promise.resolve().then(() => store.set(key, value)), IO_TIMEOUT_MS, signal);
+    },
+  };
+}
 export const STALE_JOB_ERROR = "Scout could not reply just now. You can fill in the form instead.";
 
 export type ScoutJob = {
@@ -29,6 +68,8 @@ export type ScoutJob = {
   phase: "thinking" | "building" | "homework" | "done";
   playbook?: "v1" | "v2";
   reply: string;
+  /** When the job record was first written. The deadline is measured from here. */
+  createdAt?: number;
   updatedAt?: number;
   error?: string;
   manual?: boolean;
@@ -99,11 +140,11 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string) 
         await store.set(key, { ...blank(), ...current, ...patch, userId, updatedAt: Date.now() });
       });
     },
-    /** The 110s watchdog. Later progress and terminal writes do not land. */
+    /** The watchdog. Writes immediately so a stuck progress call cannot hold it. */
     async seal(patch: Partial<ScoutJob> = {}) {
       sealed = true;
       finished = true;
-      await enqueue(async () => {
+      try {
         const current = (await store.get(key) as ScoutJob | null) ?? blank();
         if (current.cancelled || current.status === "done" || current.status === "error") return;
         await store.set(key, {
@@ -118,7 +159,10 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string) 
           reply: TIME_CAP_REPLY,
           updatedAt: Date.now(),
         });
-      });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "timed out";
+        console.error(`scout job seal failed: ${message.slice(0, 40)}`);
+      }
     },
   };
 }
@@ -132,7 +176,6 @@ export async function executeScoutJob(input: {
   fetchImpl?: typeof fetch;
   supabase?: SupabaseClient;
 }): Promise<void> {
-  const startedAt = Date.now();
   const controller = new AbortController();
   const env = input.env ?? process.env;
   const url = env.NEXT_PUBLIC_SUPABASE_URL?.trim() || publicEnv()?.url || "";
@@ -142,18 +185,30 @@ export async function executeScoutJob(input: {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const supabase = supabaseWithSignal(rawSupabase, controller.signal);
+  const store = storeWithTimeout(input.store, controller.signal);
   let writer: ReturnType<typeof createJobWriter> | null = null;
-  const watchdog = setTimeout(() => {
+  const expire = () => {
     controller.abort();
     if (writer) void writer.seal();
-  }, TURN_WATCHDOG_MS);
+  };
+  let watchdog = setTimeout(expire, TURN_WATCHDOG_MS);
   try {
-  const userCall = await supabase.auth.getUser(input.accessToken);
+  let userCall: Awaited<ReturnType<typeof supabase.auth.getUser>>;
+  try {
+    userCall = await withIoTimeout(supabase.auth.getUser(input.accessToken), IO_TIMEOUT_MS, controller.signal);
+  } catch {
+    return;
+  }
   const userId = userCall.data.user?.id;
   if (userCall.error || !userId) return;
 
   const key = jobKey(userId, input.jobId);
-  writer = createJobWriter(input.store, key, userId);
+  const existing = await store.get(key).catch(() => null) as ScoutJob | null;
+  const createdAt = existing?.createdAt ?? existing?.updatedAt ?? Date.now();
+  const clock = turnClock(createdAt, Date.now());
+  clearTimeout(watchdog);
+  watchdog = setTimeout(expire, clock.watchdogMs);
+  writer = createJobWriter(store, key, userId);
   const jobWriter = writer;
 
   const opened = await openScoutTurn({
@@ -178,7 +233,7 @@ export async function executeScoutJob(input: {
     return;
   }
   opened.jobId = input.jobId;
-  opened.deadlineAt = startedAt + TURN_BUDGET_MS;
+  opened.deadlineAt = clock.deadlineAt;
   opened.signal = controller.signal;
 
   await writer.progress({ status: "running", phase: "thinking", reply: "" });
@@ -228,7 +283,7 @@ export async function executeScoutJob(input: {
     const stored = loaded.error ? null : parseMessagePage(loaded.data).messages;
     const mayStore = stored ? shouldPersistAssistantReply(stored, storedReply) : true;
     if (mayStore) {
-      const latest = await input.store.get(key) as ScoutJob | null;
+      const latest = await store.get(key) as ScoutJob | null;
       if (latest?.cancelled || writer.sealed) return;
       const recorded = await recordAssistantTurn({
         supabase,
@@ -276,14 +331,14 @@ export async function cancelScoutJob(store: ScoutStore, userId: string, jobId: s
 
 export function netlifyBlobStore(): ScoutStore {
   const store = getStore({ name: "scout-turns", consistency: "strong" });
-  return {
+  return storeWithTimeout({
     async get(key) {
       return store.get(key, { type: "json" });
     },
     async set(key, value) {
       await store.setJSON(key, value);
     },
-  };
+  });
 }
 
 const BACKGROUND_PATH = "/.netlify/functions/scout-turn-background";
@@ -342,7 +397,7 @@ export async function readBackgroundPayload(req: { json: () => Promise<unknown> 
 }
 
 export function newScoutJob(userId: string, now = Date.now()): ScoutJob {
-  return { userId, status: "running", phase: "thinking", reply: "", updatedAt: now };
+  return { userId, status: "running", phase: "thinking", reply: "", createdAt: now, updatedAt: now };
 }
 
 export async function startBackgroundJob(

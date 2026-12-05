@@ -20,7 +20,7 @@ export async function POST(request: Request) {
     : await createCookieClient();
   if (!supabase) return Response.json(scoutHttpError("missing_key").body, { status: 503 });
   const userCall = bearer ? await supabase.auth.getUser(bearer) : await supabase.auth.getUser();
-  if (userCall.error || !userCall.data.user) return Response.json(scoutHttpError("unauthorized").body, { status: 401 });
+  if (userCall.error || !userCall.data.user) return Response.json(scoutHttpError("unauthorized_plain").body, { status: 401 });
   const body = await request.json().catch(() => null) as { clientId?: unknown; note?: unknown } | null;
   const clientId = typeof body?.clientId === "string" ? body.clientId.trim() : "";
   const note = typeof body?.note === "string" ? body.note : "";
