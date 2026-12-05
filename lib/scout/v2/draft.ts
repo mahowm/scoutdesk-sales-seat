@@ -1,9 +1,15 @@
 import { clientVisibleStep } from "@/lib/scout/v2/submit";
+import { stepIsSuppressor, withSuppressorRole } from "@/lib/scout/v2/suppressor";
+
+export type ScoutDraftStep = {
+  label: string;
+  role: string | null;
+};
 
 export type ScoutDraft = {
   name: string;
   audience: string;
-  steps: string[];
+  steps: ScoutDraftStep[];
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -14,46 +20,60 @@ function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-/** A suppressor, from the step role or the signal chain. Nothing else is invented. */
-export function stepIsSuppressor(step: unknown, sequence: Record<string, unknown> | null): boolean {
-  const row = asRecord(step);
-  if (!row) return false;
-  const internal = asRecord(row.internal);
-  const role = (text(row.role) || text(internal?.role)).toLowerCase();
-  if (role === "suppressor") return true;
-  const key = text(row.key);
-  const settings = asRecord(sequence?.settings);
-  const triggers = asRecord(settings?.signal_chain)?.triggers;
-  if (!key || !Array.isArray(triggers)) return false;
-  return triggers.some((item) => {
-    const trigger = asRecord(item);
-    return text(trigger?.step_key) === key && text(trigger?.role).toLowerCase() === "suppressor";
-  });
-}
-
-/** Plain British English for a step that rules a company out. */
+/** Plain British English for a step that rules a company out. The stored label stays as it was. */
 export function exclusionLabel(label: string): string {
   const raw = label.trim().replace(/\.+$/, "");
   if (/^leaves out\b/i.test(raw)) return raw.charAt(0).toUpperCase() + raw.slice(1);
-  let body = raw;
-  if (/^company in /i.test(body)) body = `companies in ${body.slice("company in ".length)}`;
-  else if (/^dissolved$/i.test(body)) body = "dissolved companies";
-  else body = body.charAt(0).toLowerCase() + body.slice(1);
+  const lower = raw.toLowerCase();
+  if (/\binsolvenc/.test(lower)) return "Leaves out companies in insolvency";
+  if (/\bdissolv/.test(lower)) return "Leaves out dissolved companies";
+  if (/\bliquidat/.test(lower)) return "Leaves out companies in liquidation";
+  if (/\b(?:in|under) administration\b|\badministration order\b/.test(lower)) return "Leaves out companies in administration";
+  if (/struck[-\s]?off|strike[-\s]?off/.test(lower)) return "Leaves out struck-off companies";
+  if (/winding[-\s]?up|wound up/.test(lower)) return "Leaves out companies being wound up";
+  if (/\breceivership\b|\bbankrupt/.test(lower)) return "Leaves out companies in insolvency";
+  const body = raw.charAt(0).toLowerCase() + raw.slice(1);
   return `Leaves out ${body}`;
 }
 
-export function isExclusionLabel(label: string): boolean {
-  return /^leaves out\b/i.test(label.trim());
+export function draftStepLabel(step: string | ScoutDraftStep): string {
+  return typeof step === "string" ? step.trim() : step.label;
 }
 
-export function splitDraftSteps(steps: string[]): { targets: string[]; exclusions: string[] } {
+export function draftStepIsExclusion(step: string | ScoutDraftStep): boolean {
+  if (typeof step === "string") return stepIsSuppressor(step);
+  return step.role === "suppressor" || stepIsSuppressor(step.label);
+}
+
+export function displayDraftStep(step: string | ScoutDraftStep): string {
+  const label = draftStepLabel(step);
+  return draftStepIsExclusion(step) ? exclusionLabel(label) : label;
+}
+
+export function splitDraftSteps(steps: Array<string | ScoutDraftStep>): { targets: string[]; exclusions: string[] } {
   const targets: string[] = [];
   const exclusions: string[] = [];
   for (const step of steps) {
-    if (isExclusionLabel(step)) exclusions.push(step);
-    else targets.push(step);
+    const shown = displayDraftStep(step);
+    if (!shown) continue;
+    if (draftStepIsExclusion(step)) exclusions.push(shown);
+    else targets.push(shown);
   }
   return { targets, exclusions };
+}
+
+function storedStep(step: unknown, sequence: Record<string, unknown> | null): ScoutDraftStep | null {
+  if (typeof step === "string") {
+    const label = step.trim().slice(0, 300);
+    if (!label) return null;
+    return { label, role: stepIsSuppressor(label) ? "suppressor" : null };
+  }
+  const marked = withSuppressorRole(step, sequence);
+  const row = asRecord(marked);
+  if (!row) return null;
+  const label = (clientVisibleStep(marked).trim() || text(row.label)).slice(0, 300);
+  if (!label) return null;
+  return { label, role: stepIsSuppressor(marked, sequence) || stepIsSuppressor(label) ? "suppressor" : null };
 }
 
 /** The client-visible draft. Internal fields are dropped. An empty payload is not shown. */
@@ -65,12 +85,10 @@ export function visibleDraft(input: unknown): { draft: ScoutDraft | null; error:
   const name = (text(sequence.client_label) || text(sequence.name)).slice(0, 200);
   const audience = (text(sequence.audience_summary) || text(sequence.audience)).slice(0, 800);
   const steps = (Array.isArray(sequence.steps) ? sequence.steps : [])
-    .map((step) => {
-      const label = clientVisibleStep(step).trim();
-      if (!label) return "";
-      return stepIsSuppressor(step, sequence) ? exclusionLabel(label) : label;
+    .flatMap((step) => {
+      const stored = storedStep(step, sequence);
+      return stored ? [stored] : [];
     })
-    .filter(Boolean)
     .slice(0, 40);
   if (!name && !audience && steps.length === 0) {
     return { draft: null, error: "The draft needs a name, an audience, or a step." };
@@ -84,7 +102,10 @@ export function parseStoredDraft(value: unknown): ScoutDraft | null {
   const name = text(row.name).slice(0, 200);
   const audience = text(row.audience).slice(0, 800);
   const steps = Array.isArray(row.steps)
-    ? row.steps.flatMap((step) => (typeof step === "string" && step.trim() ? [step.trim().slice(0, 300)] : [])).slice(0, 40)
+    ? row.steps.flatMap((step) => {
+      const stored = storedStep(step, null);
+      return stored ? [stored] : [];
+    }).slice(0, 40)
     : [];
   if (!name && !audience && steps.length === 0) return null;
   return { name, audience, steps };

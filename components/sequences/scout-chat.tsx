@@ -37,7 +37,7 @@ import {
 } from "@/lib/scout/recover";
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, staticIntro } from "@/lib/scout/suggestions";
-import { appendDraftFence, latestStoredDraft, splitDraftSteps, splitStoredDraft, type ScoutDraft } from "@/lib/scout/v2/draft";
+import { appendDraftFence, displayDraftStep, draftStepIsExclusion, latestStoredDraft, splitStoredDraft, type ScoutDraft, type ScoutDraftStep } from "@/lib/scout/v2/draft";
 import { HOMEWORK_LINE, homeworkVisible, openingHold, scoutJobReply, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, v2OpeningMessage } from "@/lib/scout/v2/playbook";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[]; id?: string };
@@ -88,18 +88,20 @@ type SpeechRec = {
 };
 type SavedSequence = { ref: string; label: string; steps: string[] };
 
-function DraftSteps({ steps }: { steps: string[] }) {
-  const { targets, exclusions } = splitDraftSteps(steps);
+function DraftSteps({ steps }: { steps: Array<string | ScoutDraftStep> }) {
+  const rows = steps.map((step, index) => ({ index, text: displayDraftStep(step), exclusion: draftStepIsExclusion(step) }));
+  const targets = rows.filter((step) => step.text && !step.exclusion);
+  const exclusions = rows.filter((step) => step.text && step.exclusion);
   return (
     <>
       {targets.length ? (
         <ol className="mt-2 grid gap-1 text-sm">
-          {targets.map((step, index) => <li key={`${index}-${step}`} className="break-words">{step}</li>)}
+          {targets.map((step) => <li key={`${step.index}-${step.text}`} className="break-words">{step.text}</li>)}
         </ol>
       ) : null}
       {exclusions.length ? (
         <ul className="mt-3 grid gap-1 border-t border-line pt-2 text-sm text-muted" aria-label="Exclusions">
-          {exclusions.map((step, index) => <li key={`${index}-${step}`} className="break-words">{step}</li>)}
+          {exclusions.map((step) => <li key={`${step.index}-${step.text}`} className="break-words">{step.text}</li>)}
         </ul>
       ) : null}
     </>

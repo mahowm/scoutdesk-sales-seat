@@ -1,6 +1,7 @@
 import type { HandoffSequence } from "@/lib/scout/handoff";
 import { clientSetupLine } from "@/lib/scout/v2/setup";
 import type { ResolvedSignals } from "@/lib/scout/v2/signals";
+import { withSuppressorRole } from "@/lib/scout/v2/suppressor";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -48,8 +49,9 @@ export function alignHandoff(sequence: HandoffSequence): { sequence: HandoffSequ
     return { sequence, error: "watchlist_action is only for an audience-led lead pipeline." };
   }
   const steps = Array.isArray(sequence.steps) ? sequence.steps.map((step) => {
-    const row = asRecord(step);
-    if (!row || row.type !== "watchlist") return step;
+    const marked = withSuppressorRole(step, sequence);
+    const row = asRecord(marked);
+    if (!row || row.type !== "watchlist") return marked;
     return { ...row, lane: "buying_moments" };
   }) : sequence.steps;
   if (Array.isArray(steps)) {
