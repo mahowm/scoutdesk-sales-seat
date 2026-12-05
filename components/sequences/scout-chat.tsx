@@ -330,7 +330,19 @@ export function ScoutChat({
 
   function pageLeft(error?: unknown): boolean {
     const name = error instanceof DOMException ? error.name : error instanceof Error ? error.name : "";
+    if (name === "TimeoutError") return false;
     return hiddenFetchIsPending({ hidden: document.hidden, leftPage: leftPage.current, errorName: name });
+  }
+
+  async function jobForMessage(clientMsgId: string, token: string): Promise<string | null> {
+    try {
+      const response = await fetch(`/api/scout/msg/${clientMsgId}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!response.ok) return null;
+      const body = await response.json() as { jobId?: string };
+      return typeof body.jobId === "string" && body.jobId ? body.jobId : null;
+    } catch {
+      return null;
+    }
   }
 
   async function readHistory(sessionId: string, before?: string | null) {
@@ -452,6 +464,8 @@ export function ScoutChat({
       const { data } = await supabase.auth.getSession();
       if (!mine()) return "superseded";
       const token = data.session?.access_token;
+      const pendingTurn = readPending(sessionStorage, turnSessionId());
+      const clientMsgId = pendingTurn?.clientMsgId || "";
       let response: Response;
       try {
         response = await fetch("/api/scout", {
@@ -460,12 +474,14 @@ export function ScoutChat({
             "content-type": "application/json",
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
+          signal: AbortSignal.timeout(20_000),
           body: JSON.stringify({
             messages: historyMode.current ? [] : history,
             clientId,
             actAsSession,
             sessionId: turnSessionId(),
             playbook: edition,
+            ...(clientMsgId ? { clientMsgId } : {}),
           }),
         });
       } catch (error) {
@@ -473,6 +489,11 @@ export function ScoutChat({
         if (pageLeft(error)) {
           paused = true;
           return "paused";
+        }
+        const found = clientMsgId ? await jobForMessage(clientMsgId, token || "") : null;
+        if (found) {
+          if (pendingTurn) rememberTurn({ ...pendingTurn, jobId: found });
+          return pollJob(found, history, token || "", ticket);
         }
         return "failed";
       }
@@ -977,6 +998,17 @@ export function ScoutChat({
         return;
       }
       const clientMsgId = pending?.clientMsgId || crypto.randomUUID();
+      const { data } = await supabase.auth.getSession();
+      const found = pending?.clientMsgId ? await jobForMessage(pending.clientMsgId, data.session?.access_token || "") : null;
+      if (found) {
+        rememberTurn({ clientMsgId, content, jobId: found, retried: true });
+        flightGen.current += 1;
+        inFlight.current = false;
+        waitingSince.current = Date.now();
+        const outcome = await pollJob(found, transcript, data.session?.access_token || "", flightGen.current);
+        if (outcome === "failed") setTryAgain(true);
+        return;
+      }
       flightGen.current += 1;
       inFlight.current = false;
       waitingSince.current = Date.now();

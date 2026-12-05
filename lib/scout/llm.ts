@@ -66,9 +66,7 @@ export function anthropicBody(input: {
    * and the model may only speak. Required once the history holds tool blocks.
    * https://platform.claude.com/docs/en/api/messages
    */
-  toolChoice?: "none" | { type: "tool"; name: string } | null;
-  /** Words rounds must not spend the token budget on a thinking block. */
-  thinking?: "disabled";
+  toolChoice?: "none" | null;
 }): Record<string, unknown> {
   const tools = input.tools === null ? undefined : (input.tools ?? [SUBMIT_SEQUENCES_TOOL]);
   const body: Record<string, unknown> = {
@@ -80,14 +78,9 @@ export function anthropicBody(input: {
       cache_control: { type: "ephemeral" },
     }],
     ...(tools ? { tools } : {}),
-    ...(input.toolChoice === "none"
-      ? { tool_choice: { type: "none" } }
-      : input.toolChoice && typeof input.toolChoice === "object"
-        ? { tool_choice: input.toolChoice }
-        : {}),
+    ...(input.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
     messages: input.messages,
     stream: input.stream !== false,
-    ...(input.thinking === "disabled" ? { thinking: { type: "disabled" } } : {}),
   };
   if (input.effort) body.output_config = { effort: input.effort };
   return body;
@@ -307,8 +300,7 @@ async function postAnthropic(input: {
   effort?: ScoutEffort | null;
   fetchImpl: FetchImpl;
   tools?: readonly unknown[] | null;
-  toolChoice?: "none" | { type: "tool"; name: string } | null;
-  thinking?: "disabled";
+  toolChoice?: "none" | null;
   maxTokens?: number;
   signal?: AbortSignal;
 }): Promise<Response> {
@@ -327,13 +319,15 @@ async function postAnthropic(input: {
       maxTokens: input.maxTokens,
       tools: input.tools,
       toolChoice: input.toolChoice,
-      thinking: input.thinking,
     })),
     signal: input.signal,
   });
   if (!response.ok) {
     await logModelFailure(response);
-    throw new Error("Scout could not reply just now.");
+    const failure = new Error("Scout could not reply just now.") as Error & { status?: number };
+    failure.name = "ModelRoundError";
+    failure.status = response.status;
+    throw failure;
   }
   return response;
 }
@@ -368,10 +362,9 @@ function withoutThinking(blocks: Block[]): Block[] {
   return blocks.filter((block) => block.type !== "thinking" && block.type !== "redacted_thinking");
 }
 
-/** A words retry must not send the thinking-only reply back to the model. */
+/** Append a note. Thinking blocks are passed back whole, signatures included, in their original order. */
 function withUserNote(conversation: unknown[], note: string, assistant?: Block[]): unknown[] {
-  const spoken = assistant ? withoutThinking(assistant) : [];
-  const next = spoken.length > 0 ? [...conversation, { role: "assistant", content: spoken }] : conversation;
+  const next = assistant && assistant.length > 0 ? [...conversation, { role: "assistant", content: assistant }] : conversation;
   const last = next[next.length - 1] as { role?: string; content?: unknown } | undefined;
   if (last?.role === "user" && typeof last.content === "string") {
     return [...next.slice(0, -1), { role: "user", content: `${last.content}\n\n${note}` }];
@@ -384,6 +377,7 @@ function withUserNote(conversation: unknown[], note: string, assistant?: Block[]
 const SPEAK_AFTER_ISSUES = "Reply to the client in plain words in this message, such as what you kept or changed. Do not quote issue codes. Do not say that two records disagree or that something is still flagged.";
 const SPEAK_NOW = "Reply to the client in plain words in this message. If there is no draft yet, continue the conversation. Do not quote issue codes.";
 const WORDS_RETRY = "Reply to the client in two or three sentences.";
+const DRAFT_NUDGE = "The client asked for the draft and there is no draft yet. Call update_draft in this turn before you reply. Do not say the draft is coming.";
 const FIX_THEN_SPEAK = "Fix the draft before saving, then reply to the client in plain words. Put the contact lookup after the fit step. Do not quote issue codes.";
 /** Shown when a turn runs out of time. It is not stored as Scout's reply. */
 export const TIME_CAP_REPLY = TIME_CAP_LINE;
@@ -513,15 +507,6 @@ export function modelCallBudget(now: number, deadlineAt: number, wordsOnly: bool
   return Math.min(wordsOnly ? remaining : TOOL_CALL_CAP_MS, allowance);
 }
 
-function roundTools(tools: readonly unknown[] | undefined, omit?: readonly string[]): readonly unknown[] | undefined {
-  if (!tools || !omit || omit.length === 0) return tools;
-  const drop = new Set(omit);
-  return tools.filter((tool) => {
-    const name = tool && typeof tool === "object" ? (tool as { name?: string }).name : "";
-    return !name || !drop.has(name);
-  });
-}
-
 function emptyWordsReason(blocks: Block[], stopReason: string | null | undefined): string {
   if (stopReason === "max_tokens") return "max_tokens";
   if (blocks.length > 0 && withoutThinking(blocks).length === 0) return "thinking_only";
@@ -548,10 +533,8 @@ export async function completeScout(input: {
   deadlineAt?: number;
   /** Aborted when the job watchdog fires, or when the client cancels. Stops the model call and any tool still running. */
   signal?: AbortSignal;
-  /** When set, a tool round must call this tool until it has. Used when the client asks for a draft and none exists. */
+  /** When set, a text-only round is nudged to call this tool. The request stays on tool_choice auto. */
   requireTool?: string;
-  /** Names to leave out of the next request, such as a search that has hit its cap. */
-  omitTools?: () => readonly string[];
   /** Hashed job id for the model log. */
   jobLogId?: string;
   /** The job was cancelled. Do not start another tool. */
@@ -569,8 +552,7 @@ export async function completeScout(input: {
     let pendingWords = false;
     let emptyWordsRetried = false;
     let wordsPrompt = SPEAK_NOW;
-    let draftForced = false;
-    let forceRetried = false;
+    let draftNudged = false;
     const deadlineAt = input.deadlineAt ?? Number.POSITIVE_INFINITY;
     const now = () => input.clock?.() ?? Date.now();
     const outOfTime = () => input.signal?.aborted === true || deadlineAt - now() < MIN_CALL_MS;
@@ -596,7 +578,6 @@ export async function completeScout(input: {
         finish = outOfTime() ? "time_budget" : "empty_reply";
         break;
       }
-      const forceName = !wordsOnly && input.requireTool && !draftForced ? input.requireTool : "";
       const controller = new AbortController();
       const stopForTurn = () => controller.abort();
       input.signal?.addEventListener("abort", stopForTurn, { once: true });
@@ -613,21 +594,27 @@ export async function completeScout(input: {
           ...input,
           messages: conversation,
           fetchImpl,
-          tools: roundTools(input.tools, input.omitTools?.()),
-          toolChoice: wordsOnly ? "none" : forceName ? { type: "tool", name: forceName } : null,
-          thinking: wordsOnly ? "disabled" : undefined,
-          effort: wordsOnly && emptyWordsRetried ? "low" : wordsOnly ? (input.effort ?? "low") : "low",
+          tools: input.tools,
+          toolChoice: wordsOnly ? "none" : null,
+          effort: wordsOnly ? "low" : "low",
           maxTokens: wordsOnly ? WORDS_MAX_TOKENS : TOOL_MAX_TOKENS,
           signal: controller.signal,
         }), input.onText, () => watchdog.touch());
       } catch (err) {
         if (!callWasAborted(err)) {
-          if (forceName && !forceRetried) {
-            forceRetried = true;
-            draftForced = true;
-            conversation = [...conversation, { role: "user", content: "Call update_draft now. The client asked for the draft. Do not say it is coming." }];
-            continue;
-          }
+          const status = typeof (err as { status?: unknown }).status === "number" ? (err as { status: number }).status : 0;
+          const errorType = err instanceof Error ? err.name : "Error";
+          console.info(JSON.stringify({
+            event: "scout_model",
+            ...(input.jobLogId ? { job: input.jobLogId } : {}),
+            finish: "model_error",
+            status,
+            error: errorType,
+            round,
+            rounds: roundLog.length,
+            tools: roundLog.map((item) => item.tools),
+            text_lens: roundLog.map((item) => item.text_len),
+          }));
           throw err;
         }
         roundLog.push({ tools: [], text_len: 0, words_only: wordsOnly, aborted: true, elapsed: Date.now() - startedAt });
@@ -683,14 +670,13 @@ export async function completeScout(input: {
         finish = !lastText.trim() || lastText === EMPTY_REPLY ? "words_round_empty" : lastText === TIME_CAP_REPLY ? "time_budget" : "text";
         break;
       }
-      if (forceName && !turn.tools.some((tool) => tool.name === forceName)) {
-        draftForced = true;
+      if (input.requireTool && !draftNudged && !turn.tools.some((tool) => tool.name === input.requireTool)) {
+        draftNudged = true;
         lastText = "";
-        const spoken = turn.blocks.length ? turn.blocks : [{ type: "text", text: " " }];
-        conversation = [...conversation, { role: "assistant", content: spoken }, { role: "user", content: "Call update_draft now. The client asked for the draft. Do not say it is coming." }];
+        const spoken = turn.blocks.length > 0 ? turn.blocks : [{ type: "text", text: turn.text || " " }];
+        conversation = [...conversation, { role: "assistant", content: spoken }, { role: "user", content: DRAFT_NUDGE }];
         continue;
       }
-      if (turn.tools.some((tool) => tool.name === input.requireTool)) draftForced = true;
       if (turn.tools.length === 0 || !input.onTool) {
         if (!lastText.trim() && deadlineAt - now() >= MIN_CALL_MS) {
           pendingWords = true;

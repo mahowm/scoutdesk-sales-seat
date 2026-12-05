@@ -9,7 +9,7 @@ import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
 import { signalWithTimeout } from "@/lib/scout/abort";
 import { turnClock, TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
-import { backgroundFunctionUrl, backgroundHostAllowed, beginScoutJob, cancelScoutJob, claimSessionJob, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
+import { backgroundFunctionUrl, backgroundHostAllowed, beginScoutJob, cancelKey, cancelScoutJob, claimSessionJob, createJobWriter, executeScoutJob, jobKey, jobWasCancelled, newScoutJob, readBackgroundPayload, readScoutJob, releaseSessionJob, scoutJobResponse, sessionJobKey, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { appendDraftFence, exclusionLabel, latestStoredDraft, parseStoredDraft, splitDraftSteps, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { runScoutTurn } from "@/lib/scout/turn";
@@ -678,6 +678,19 @@ test("suggestion chips stay outside the draft panel", () => {
   assert.equal(source.includes('aria-label="Lead pipeline draft"'), true);
 });
 
+test("a cancel key is visible to the other process and survives a progress write", async () => {
+  const store = memoryStore();
+  const key = jobKey("user-1", "job-1");
+  await store.set(key, { ...newScoutJob("user-1"), status: "running" });
+  assert.equal(await cancelScoutJob(store, "user-1", "job-1"), true);
+  assert.equal(await jobWasCancelled(store, "user-1", "job-1"), true);
+  let stopped = false;
+  const writer = createJobWriter(store, key, "user-1", () => { stopped = true; }, () => jobWasCancelled(store, "user-1", "job-1"));
+  await writer.progress({ reply: "still going", status: "running" });
+  assert.equal(stopped, true);
+  assert.equal((await store.get(cancelKey("user-1", "job-1")) as { cancelled?: boolean }).cancelled, true);
+});
+
 test("a cancelled write stops the turn", async () => {
   const store = memoryStore();
   let stopped = false;
@@ -693,6 +706,40 @@ test("a second turn is refused while the first is still running", async () => {
   await store.set("job/user-1/job-1", running);
   assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-1"), "claimed");
   assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-2"), "busy");
+  await releaseSessionJob(store, "user-1", "session-1", "job-1");
+  assert.equal(await store.get(sessionJobKey("user-1", "session-1")), null);
+  assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-3"), "claimed");
+  assert.equal(await claimSessionJob(store, "user-1", "session-2", "job-4"), "claimed");
+  assert.equal(await claimSessionJob(store, "user-1", "session-2", "job-5"), "busy");
+  let starts = 0;
+  const first = await beginScoutJob({
+    store,
+    userId: "user-1",
+    sessionId: "session-3",
+    jobId: "job-a",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-1",
+    start: async () => {
+      starts += 1;
+      return true;
+    },
+  });
+  const second = await beginScoutJob({
+    store,
+    userId: "user-1",
+    sessionId: "session-3",
+    jobId: "job-b",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-1",
+    start: async () => {
+      starts += 1;
+      return true;
+    },
+  });
+  assert.equal(first.status, 202);
+  assert.equal(second.status, 202);
+  assert.equal(second.jobId, "job-a");
+  assert.equal(starts, 1);
 });
 
 test("a hanging or failing session claim still starts the turn", async () => {

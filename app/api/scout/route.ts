@@ -54,9 +54,9 @@ export async function POST(request: Request) {
   if ("status" in opened) return json(opened.status, opened.body);
 
   const jobId = randomUUID();
-  const sessionId = body && typeof body === "object" && typeof (body as { sessionId?: unknown }).sessionId === "string"
-    ? (body as { sessionId: string }).sessionId
-    : "";
+  const record = body && typeof body === "object" ? body as { sessionId?: unknown; clientMsgId?: unknown } : {};
+  const sessionId = typeof record.sessionId === "string" ? record.sessionId : "";
+  const clientMsgId = typeof record.clientMsgId === "string" ? record.clientMsgId : "";
   const job = { ...newScoutJob(userId), ...(sessionId ? { sessionId } : {}) };
   const outcome = await beginScoutJob({
     store: netlifyBlobStore(),
@@ -64,6 +64,7 @@ export async function POST(request: Request) {
     sessionId,
     jobId,
     job,
+    ...(clientMsgId ? { clientMsgId } : {}),
     start: () => startBackgroundJob({ jobId, accessToken, body }, process.env, fetch, {
       origin: new URL(request.url).origin,
       host: request.headers.get("host"),

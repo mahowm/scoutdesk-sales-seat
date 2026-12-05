@@ -1015,14 +1015,17 @@ test("an update with only an invalid area keeps the rest of the draft and Yorksh
 test("draft it calls update_draft when no draft exists", async () => {
   resetSeqVocabularyCacheForTests();
   let forced = false;
+  let drafted = false;
   const result = await runScoutTurn({
     supabase: { schema: () => ({ rpc: salesRpc([], { runnability: "missing" }) }) } as never,
     userId: "draft-it",
     skipRateLimit: true,
     env: { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
     fetchImpl: async (_url, init) => {
-      const body = JSON.parse(String(init?.body)) as { tool_choice?: { type?: string; name?: string } };
-      if (body.tool_choice?.type === "tool" && body.tool_choice.name === "update_draft") {
+      const body = JSON.parse(String(init?.body)) as { tool_choice?: { type?: string; name?: string }; messages?: unknown };
+      assert.equal(body.tool_choice?.type === "tool" || body.tool_choice?.type === "any", false);
+      if (!drafted && JSON.stringify(body.messages ?? "").includes("Call update_draft")) {
+        drafted = true;
         forced = true;
         return new Response(JSON.stringify({
           content: [{
@@ -1053,8 +1056,8 @@ test("draft it calls update_draft when no draft exists", async () => {
 });
 
 test("an empty words round is not the time-cap line", async () => {
-  let thinkingOff = false;
-  let retryKeptThinking = false;
+  let sawWords = false;
+  let retryKeptSignature = false;
   const reply = await completeScout({
     provider: "anthropic",
     apiKey: "test",
@@ -1067,22 +1070,28 @@ test("an empty words round is not the time-cap line", async () => {
       const body = JSON.parse(String(init?.body)) as {
         tool_choice?: { type?: string };
         thinking?: { type?: string };
+        output_config?: { effort?: string };
         messages?: unknown;
       };
       if (body.tool_choice?.type === "none") {
-        if (body.thinking?.type === "disabled") thinkingOff = true;
+        sawWords = true;
+        assert.equal("thinking" in body, false);
+        assert.equal(body.tool_choice?.type, "none");
+        assert.equal(body.output_config?.effort, "low");
+        assert.equal(JSON.stringify(body).includes("\"type\":\"tool\""), false);
+        assert.equal(JSON.stringify(body).includes("\"type\":\"any\""), false);
         const encoded = JSON.stringify(body.messages ?? []);
-        if (encoded.includes("two or three sentences") && encoded.includes("\"type\":\"thinking\"")) retryKeptThinking = true;
         if (encoded.includes("two or three sentences")) {
+          retryKeptSignature = encoded.includes("sig-words");
           return new Response(JSON.stringify({ content: [{ type: "text", text: "" }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
         }
-        return new Response(JSON.stringify({ content: [{ type: "thinking", thinking: "still thinking" }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify({ content: [{ type: "thinking", thinking: "still thinking", signature: "sig-words" }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
       }
       return new Response(JSON.stringify({ content: [{ type: "text", text: "" }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
     },
   });
-  assert.equal(thinkingOff, true);
-  assert.equal(retryKeptThinking, false);
+  assert.equal(sawWords, true);
+  assert.equal(retryKeptSignature, true);
   assert.equal(reply, EMPTY_REPLY);
 });
 
@@ -1135,6 +1144,51 @@ test("a text-less tool round can call another tool while time remains", async ()
   });
   assert.equal(secondChoice, undefined);
   assert.equal(reply, "Here is the draft.");
+});
+
+test("a search cap keeps the same tools and returns the thinking block unchanged", async () => {
+  const lists: string[][] = [];
+  let signature = "";
+  await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-fable-5-2",
+    system: "sys",
+    messages: [{ role: "user", content: "Find roofs" }],
+    deadlineAt: Date.now() + 100_000,
+    tools: [
+      { name: "search_signals", input_schema: { type: "object" } },
+      { name: "update_draft", input_schema: { type: "object" } },
+    ],
+    onTool: async () => ({ ok: false, error: "search limit reached" }),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        tools?: Array<{ name?: string }>;
+        tool_choice?: { type?: string };
+        messages?: Array<{ role?: string; content?: Array<{ type?: string; signature?: string }> }>;
+      };
+      lists.push((body.tools ?? []).map((tool) => tool.name || ""));
+      const assistant = (body.messages ?? []).find((item) => item.role === "assistant");
+      const thinking = assistant?.content?.find((block) => block.type === "thinking");
+      if (thinking?.signature) signature = thinking.signature;
+      if (lists.length === 1) {
+        return new Response(JSON.stringify({
+          content: [
+            { type: "thinking", thinking: "look up roofs", signature: "sig-keep" },
+            { type: "tool_use", id: "toolu_search", name: "search_signals", input: { query: "roofs" } },
+          ],
+          stop_reason: "tool_use",
+        }), { headers: { "content-type": "application/json" } });
+      }
+      if (body.tool_choice?.type === "none") {
+        return new Response(JSON.stringify({ content: [{ type: "text", text: "I can carry on from here." }] }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "I can carry on from here." }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.deepEqual(lists[0], ["search_signals", "update_draft"]);
+  assert.deepEqual(lists[1], lists[0]);
+  assert.equal(signature, "sig-keep");
 });
 
 test("a cancelled job does not start the next tool", async () => {

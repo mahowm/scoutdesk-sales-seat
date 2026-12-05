@@ -150,6 +150,8 @@ export async function searchSignals(input: SalesCall & {
     return {
       calledRpc: false,
       forModel: {
+        ok: false,
+        error: "search limit reached",
         results: [],
         total_matches: 0,
         note: "Search cap reached (4). Do not call search_signals again in this conversation.",

@@ -111,6 +111,25 @@ export function sessionJobKey(userId: string, sessionId: string): string {
   return `session-job/${userId}/${sessionId}`;
 }
 
+export function cancelKey(userId: string, jobId: string): string {
+  return `cancel/${userId}/${jobId}`;
+}
+
+export function messageJobKey(userId: string, clientMsgId: string): string {
+  return `msg/${userId}/${clientMsgId}`;
+}
+
+export async function jobWasCancelled(store: ScoutStore, userId: string, jobId: string): Promise<boolean> {
+  const mark = await store.get(cancelKey(userId, jobId));
+  const row = mark && typeof mark === "object" ? mark as { cancelled?: boolean } : null;
+  return row?.cancelled === true;
+}
+
+export async function readJobForMessage(store: ScoutStore, userId: string, clientMsgId: string): Promise<string | null> {
+  const value = await store.get(messageJobKey(userId, clientMsgId));
+  return typeof value === "string" && value ? value : null;
+}
+
 /**
  * One running turn per chat. A missing key is created with set-if-new, never read first.
  * A store error or a timeout fails open so the send can continue. "busy" is the only refusal.
@@ -134,18 +153,18 @@ export async function claimSessionJob(
     return "open";
   }
   if (created === "created") return "claimed";
+  if (!store.getWithEtag || !store.setIfMatch) return "busy";
   try {
-    const currentId = await withIoTimeout(Promise.resolve(store.get(key)), timeoutMs, AbortSignal.timeout(timeoutMs));
-    if (typeof currentId !== "string" || !currentId || currentId === jobId) {
-      await store.set(key, jobId);
-      return "claimed";
-    }
+    const found = await withIoTimeout(store.getWithEtag(key), timeoutMs, AbortSignal.timeout(timeoutMs));
+    const currentId = typeof found.value === "string" ? found.value : "";
+    if (!found.etag || !currentId || currentId === jobId) return currentId === jobId ? "claimed" : "busy";
     const existing = await withIoTimeout(Promise.resolve(store.get(jobKey(userId, currentId))), timeoutMs, AbortSignal.timeout(timeoutMs)) as ScoutJob | null;
-    const fresh = typeof existing?.updatedAt === "number" && now - existing.updatedAt <= CLAIM_STALE_MS;
-    const running = existing?.status === "running" && existing.cancelled !== true && fresh;
+    if (!existing) return "busy";
+    const fresh = typeof existing.updatedAt === "number" && now - existing.updatedAt <= CLAIM_STALE_MS;
+    const running = existing.status === "running" && existing.cancelled !== true && fresh;
     if (running) return "busy";
-    await store.set(key, jobId);
-    return "claimed";
+    const won = await withIoTimeout(store.setIfMatch(key, jobId, found.etag), timeoutMs, AbortSignal.timeout(timeoutMs));
+    return won ? "claimed" : "busy";
   } catch (err) {
     logStartFailure("claim_get", err);
     return "open";
@@ -158,12 +177,20 @@ export async function beginScoutJob(input: {
   sessionId: string;
   jobId: string;
   job: ScoutJob;
+  clientMsgId?: string;
   start: () => Promise<boolean>;
   now?: number;
   claimTimeoutMs?: number;
 }): Promise<{ status: 202 | 409 | 503; jobId?: string }> {
   let stage: StartStage = "claim_set";
   try {
+    if (input.clientMsgId && input.store.setIfNew) {
+      const placed = await input.store.setIfNew(messageJobKey(input.userId, input.clientMsgId), input.jobId);
+      if (placed === "exists") {
+        const existing = await readJobForMessage(input.store, input.userId, input.clientMsgId);
+        if (existing) return { status: 202, jobId: existing };
+      }
+    }
     if (input.sessionId) {
       const claim = await claimSessionJob(input.store, input.userId, input.sessionId, input.jobId, input.now, input.claimTimeoutMs);
       if (claim === "busy") return { status: 409 };
@@ -193,7 +220,8 @@ export async function beginScoutJob(input: {
 
 export async function releaseSessionJob(store: ScoutStore, userId: string, sessionId: string, jobId: string): Promise<void> {
   const key = sessionJobKey(userId, sessionId);
-  if ((await store.get(key)) === jobId) await store.set(key, "");
+  if ((await store.get(key)) !== jobId) return;
+  if (store.delete) await store.delete(key);
 }
 
 export async function readScoutJob(store: ScoutStore, userId: string, jobId: string): Promise<ScoutJob | null> {
@@ -215,7 +243,7 @@ export function scoutJobResponse(job: ScoutJob, now = Date.now()): Omit<ScoutJob
 const liveTurns = new Map<string, AbortController>();
 
 /** Progress writes share one chain. A finished or sealed job drops anything that arrives later. */
-export function createJobWriter(store: ScoutStore, key: string, userId: string, onCancel?: () => void) {
+export function createJobWriter(store: ScoutStore, key: string, userId: string, onCancel?: () => void, isCancelled?: () => Promise<boolean>) {
   let chain = Promise.resolve();
   let finished = false;
   let sealed = false;
@@ -239,7 +267,15 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string, 
     progress(patch: Partial<ScoutJob>) {
       return enqueue(async () => {
         if (sealed || finished) return;
+        if (await isCancelled?.()) {
+          onCancel?.();
+          return;
+        }
         const current = (await store.get(key) as ScoutJob | null) ?? blank();
+        if (await isCancelled?.()) {
+          onCancel?.();
+          return;
+        }
         if (closed(current)) {
           finished = true;
           noteCancel(current);
@@ -363,12 +399,13 @@ export async function executeScoutJob(input: {
   clearTimeout(watchdog);
   watchdog = setTimeout(expire, watchdogDelay);
   sessionForJob = typeof existing?.sessionId === "string" ? existing.sessionId : "";
+  const seeCancel = () => jobWasCancelled(input.store, userId, input.jobId);
   cancelTimer = setInterval(() => {
-    void input.store.get(key).then((row) => {
-      if ((row as ScoutJob | null)?.cancelled) noteCancel();
+    void seeCancel().then((cancelled) => {
+      if (cancelled) noteCancel();
     }).catch(() => undefined);
   }, 1_000);
-  writer = createJobWriter(store, key, userId, noteCancel);
+  writer = createJobWriter(store, key, userId, noteCancel, seeCancel);
   const jobWriter = writer;
 
   const opened = await openScoutTurn({
@@ -396,8 +433,7 @@ export async function executeScoutJob(input: {
   opened.deadlineAt = clock.deadlineAt;
   opened.signal = controller.signal;
   opened.cancelled = async () => {
-    const row = await input.store.get(key) as ScoutJob | null;
-    if (!row?.cancelled) return false;
+    if (!(await seeCancel())) return false;
     noteCancel();
     return true;
   };
@@ -423,8 +459,8 @@ export async function executeScoutJob(input: {
         void jobWriter.progress({ status: "running", phase: "thinking", reply: stripForClient(reply), draft });
       },
       onHeartbeat: () => {
-        void input.store.get(key).then((row) => {
-          if ((row as ScoutJob | null)?.cancelled) {
+        void seeCancel().then((cancelled) => {
+          if (cancelled) {
             noteCancel();
             return;
           }
@@ -493,8 +529,9 @@ export async function executeScoutJob(input: {
 export async function cancelScoutJob(store: ScoutStore, userId: string, jobId: string): Promise<boolean> {
   const current = await store.get(jobKey(userId, jobId)) as ScoutJob | null;
   if (!current || current.userId !== userId) return false;
-  if (current.cancelled || current.status !== "running") return true;
+  await store.set(cancelKey(userId, jobId), { cancelled: true });
   liveTurns.get(jobId)?.abort();
+  if (current.cancelled || current.status !== "running") return true;
   await store.set(jobKey(userId, jobId), {
     ...current,
     cancelled: true,
@@ -529,6 +566,21 @@ export function netlifyBlobStore(): ScoutStore {
       const { store, signal } = openBlobStore(CLAIM_TIMEOUT_MS);
       const result = await withIoTimeout(store.setJSON(key, value, { onlyIfNew: true }), CLAIM_TIMEOUT_MS, signal);
       return result.modified ? "created" : "exists";
+    },
+    async getWithEtag(key) {
+      const { store, signal } = openBlobStore(BLOB_TIMEOUT_MS);
+      const found = await withIoTimeout(store.getWithMetadata(key, { type: "json" }), BLOB_TIMEOUT_MS, signal);
+      if (!found) return { value: null, etag: null };
+      return { value: found.data ?? null, etag: found.etag ?? null };
+    },
+    async setIfMatch(key, value, etag) {
+      const { store, signal } = openBlobStore(BLOB_TIMEOUT_MS);
+      const result = await withIoTimeout(store.setJSON(key, value, { onlyIfMatch: etag }), BLOB_TIMEOUT_MS, signal);
+      return result.modified;
+    },
+    async delete(key) {
+      const { store, signal } = openBlobStore(BLOB_TIMEOUT_MS);
+      await withIoTimeout(store.delete(key), BLOB_TIMEOUT_MS, signal);
     },
   };
 }

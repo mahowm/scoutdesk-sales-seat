@@ -45,7 +45,7 @@ import { buildV2Tools } from "@/lib/scout/v2/tools";
 import { getServerSeqVocabulary } from "@/lib/scout/v2/provider-fallback";
 import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { classifiedIndustryKey, recordV2Research, sessionIndustryKey, setSessionIndustry, toolIndustryKey } from "@/lib/scout/v2/research-record";
-import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
+import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
 import { applySignalResolution, clientVisibleStep, contactOrderRejected, ensureInsolvencySources, placeContactsAfterQualify, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
 const CONFIRMATION = "Your lead pipeline is with our team for a final check.";
@@ -670,10 +670,6 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         jobLogId: hashJobId(ready.jobId || ""),
         requireTool: playbook === "v2" && clientWantsDraft(ready.latestUser) && !storedDraft && !lastDefinition ? "update_draft" : undefined,
         cancelled: ready.cancelled,
-        omitTools: () => [
-          ...(searchCapReached(searches) ? ["search_signals"] : []),
-          ...(researchCapped ? ["research_company"] : []),
-        ],
         tools: vocabulary ? buildV2Tools(vocabulary) : undefined,
         onText: hooks?.onText,
         onHeartbeat: hooks?.onHeartbeat,
@@ -720,6 +716,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             if (tool.name === "set_industry") return key ? { ok: true, industry_key: key } : { ok: false };
           }
           if (playbook === "v2" && tool.name === "update_draft") {
+            if (await ready.cancelled?.()) return { ok: false, shown: false, error: "cancelled" };
             const prior = lastDefinition;
             const sequence = mergeDraftPatch(prior, draftSequence(tool.input));
             const priorRules = asRecord(asRecord(prior?.settings)?.qualification_rules);
@@ -756,6 +753,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             if (aligned.error) return { ok: false, shown: false, error: aligned.error, issues, ...info, ...runnability, ...(keptSpec ? { list_spec: keptSpec } : {}) };
             const parsed = visibleDraft(aligned.sequence);
             if (!parsed.draft) return { ok: false, shown: false, error: parsed.error, issues, ...info, ...runnability };
+            if (await ready.cancelled?.()) return { ok: false, shown: false, error: "cancelled" };
             lastDefinition = aligned.sequence;
             if (homework && ready.sessionId && ready.homeworkMemory) {
               homework = { ...homework, sequence: aligned.sequence, ...(keptSpec ? { listSpec: keptSpec } : {}) };
@@ -802,6 +800,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             return confirmed;
           }
           if (playbook === "v2" && tool.name === "research_company") {
+            if (researchCapped) return { ok: false, note: "Research cap reached. Do not call research_company again in this conversation." };
             const row = asRecord(tool.input);
             const research = await researchCompany({
               ...salesCallNow,
