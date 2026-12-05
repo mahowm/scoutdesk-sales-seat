@@ -227,6 +227,22 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.equal(audience.error, null);
   assert.equal((audience.sequence.steps as Array<{ lane: string }>)[0].lane, "buying_moments");
   assert.equal(alignHandoff({ settings: {}, steps: [{ type: "signal", client_label: "Hiring" }] }).error, null);
+  const marked = alignHandoff({
+    settings: { start_mode: "event_led" },
+    steps: [
+      { key: "b_cert", type: "signal", lane: "buying_moments", client_label: "Cyber certificate" },
+      { type: "signal", lane: "buying_moments", client_label: "Company in insolvency" },
+      { key: "g_co", type: "company_check", lane: "get_to_know_them", client_label: "Check the company" },
+      { key: "x_dissolved", type: "signal", lane: "buying_moments", client_label: "Skip" },
+    ],
+  });
+  const markedSteps = marked.sequence.steps as Array<{ role?: string; client_label?: string; key?: string }>;
+  assert.equal(markedSteps[0].role, undefined);
+  assert.equal(markedSteps[1].role, "suppressor");
+  assert.equal(markedSteps[1].client_label, "Company in insolvency");
+  assert.equal(markedSteps[2].role, undefined);
+  assert.equal(markedSteps[3].role, "suppressor");
+  assert.equal(markedSteps[3].client_label, "Skip");
   assert.match(alignHandoff({ settings: { start_mode: "soon" }, steps: [] }).error || "", /start_mode/);
   assert.match(String(V2_TOOLS.find((tool) => tool.name === "submit_sequences")?.description), /watchlist/);
   assert.deepEqual(V2_TOOLS.map((tool) => tool.name), ["search_signals", "update_draft", "set_industry", "submit_sequences", "propose_memory_update", "confirm_memory_update", "research_company"]);
@@ -556,7 +572,10 @@ test("update_draft shows client labels and does not save the sequence", async ()
   assert.equal(calls.includes("scout_create_sequence"), false);
   assert.equal(calls.includes("scout_session_mark"), false);
   assert.equal(result.body.draft?.name, "Roof owners");
-  assert.deepEqual(result.body.draft?.steps, ["New contract won", "Leaves out companies in insolvency"]);
+  assert.deepEqual(result.body.draft?.steps, [
+    { label: "New contract won", role: null },
+    { label: "Leave out companies in insolvency", role: "suppressor" },
+  ]);
   assert.equal(JSON.stringify(result.body.draft).includes("the_gazette"), false);
   assert.equal(JSON.stringify(result.body.draft).includes("secret"), false);
   assert.match(result.body.reply || "", /on screen/);

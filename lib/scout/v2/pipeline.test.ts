@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { normaliseLinkedInPage } from "@/lib/compliance";
 import { profileMirrorArgs } from "@/lib/scout/v2/profile-mirror";
-import { clientProfileBlock, withClientProfile, buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
+import { clientProfileBlock, effectivePipelineNote, withClientProfile, buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { V2_LOCKED_INTRO } from "@/lib/scout/v2/playbook";
 import { visibleDraft } from "@/lib/scout/v2/draft";
 import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
 import { normaliseListSpec, validateListSpec } from "@/lib/scout/v2/list-spec";
 import {
   computeThinCoverage,
+  loadVersionSourceCoverage,
   queueCoverageBadge,
   staffCoverageBanner,
   withCoverageSnapshot,
@@ -23,6 +24,7 @@ import {
   getSeqVocabulary,
   resetSeqVocabularyCacheForTests,
   setSeqVocabularyLoaderForTests,
+  vocabularyFromPayload,
   V2_STEP_TYPES as VOCABULARY_TYPES,
 } from "@/lib/scout/v2/vocabulary";
 import { parseNotifications } from "@/lib/sequences/model";
@@ -62,9 +64,11 @@ test("alignHandoff fills defaults, rejects bad enums, and keeps staff strict", (
   const kept = alignHandoff({
     settings: { pipeline_settings: { refuse_insolvent: true, match_strictness: "events_only" } },
     steps: [signal("s1", "main", "Hiring")],
-  }, { storedMatchStrictness: "strict" });
+  }, { explicitSettings: { match_strictness: "strict", tier_rules: [{ tier: "A" }] } });
   assert.equal(kept.error, null);
-  assert.equal((kept.sequence.settings as { pipeline_settings: { match_strictness: string } }).pipeline_settings.match_strictness, "strict");
+  const keptSettings = (kept.sequence.settings as { pipeline_settings: { match_strictness: string; tier_rules?: unknown } }).pipeline_settings;
+  assert.equal(keptSettings.match_strictness, "strict");
+  assert.equal("tier_rules" in keptSettings, false);
   assert.equal((kept.sequence.internal_settings as { staff_strict_preserved: boolean }).staff_strict_preserved, true);
   assert.equal(((kept.sequence.internal_settings as { defaults_applied?: string[] }).defaults_applied || []).includes("match_strictness"), false);
 });
@@ -85,17 +89,23 @@ test("unknown step type, lane and role are rejected with the allowed values", ()
   assert.equal(visibleDraft(draft.sequence).draft?.name, "Roofs");
 });
 
-test("x_insolvency is added with both sources, and the signal cap still holds", () => {
+test("x_insolvency is added, with sources only when they are active, and the signal cap still holds", () => {
   const added = alignHandoff({
     settings: { pipeline_settings: { refuse_insolvent: true, match_strictness: "signals_only" } },
     steps: [1, 2, 3, 4].map((index) => signal(`s${index}`, "confirming", `Signal ${index}`)),
   });
   assert.equal(added.error, null);
-  const steps = added.sequence.steps as Array<{ key: string; type: string; internal: { role: string; directory_codes: string[] } }>;
+  const steps = added.sequence.steps as Array<{ key: string; type: string; internal: { role: string; directory_codes?: string[] } }>;
   const suppressor = steps.find((item) => item.key === "x_insolvency");
   assert.ok(suppressor);
-  assert.deepEqual(suppressor?.internal.directory_codes, ["the_gazette", "companies_house_streaming_api"]);
+  assert.equal(suppressor?.internal.directory_codes, undefined);
   assert.equal(suppressor?.internal.role, "suppressor");
+  const active = alignHandoff({
+    settings: { pipeline_settings: { refuse_insolvent: true, match_strictness: "signals_only" } },
+    steps: [signal("s1", "main", "Hiring")],
+  }, { attachInsolvencySources: true });
+  const live = (active.sequence.steps as Array<{ key: string; internal: { directory_codes?: string[] } }>).find((item) => item.key === "x_insolvency");
+  assert.deepEqual(live?.internal.directory_codes, ["the_gazette", "companies_house_streaming_api"]);
   assert.equal(steps.filter((item) => item.type === "signal" && item.internal.role !== "suppressor").length, 4);
   const over = alignHandoff({
     settings: { pipeline_settings: { refuse_insolvent: true, match_strictness: "open" } },
@@ -106,7 +116,8 @@ test("x_insolvency is added with both sources, and the signal cap still holds", 
     settings: { pipeline_settings: { refuse_insolvent: true, match_strictness: "signals_only" } },
     steps: [signal("s_bought", "suppressor", "Just bought"), signal("s_award", "main", "New contract won")],
   });
-  assert.match(two.error || "", /four signals plus one suppressor/);
+  assert.equal(two.error, null);
+  assert.equal((two.sequence.steps as Array<{ key?: string; role?: string }>).filter((item) => item.role === "suppressor" || item.key === "x_insolvency").length >= 2, true);
   const removed = alignHandoff({
     settings: { pipeline_settings: { refuse_insolvent: false, match_strictness: "open" } },
     steps: [{ key: "x_insolvency", type: "signal", lane: "buying_moments", client_label: "Leave out companies in insolvency", internal: { role: "suppressor" } }],
@@ -487,4 +498,97 @@ test("three scripted chats settle the pipeline without a live model", async () =
     if (outcome.calledRpc) searches += 1;
   }
   assert.equal(searches, 4);
+});
+
+test("live wrappers: vocabulary, list spec, coverage and explicit settings", async () => {
+  const parsed = vocabularyFromPayload({
+    lanes: ["buying_moments", "get_to_know_them", "good_fit", "reach_out"],
+    step_types: ["signal", "watchlist"],
+    signal_roles: ["main", "suppressor"],
+    start_modes: ["event_led", "audience_led"],
+    watchlist_actions: ["wait_for_signal", "enrich_now"],
+    link_kinds: ["leads_sold_to"],
+    providers: [
+      { code: "the_gazette", engine_ready: false },
+      { code: "companies_house_streaming_api", engine_ready: false },
+    ],
+    insolvency_sources_active: false,
+    pipeline_settings: { refuse_insolvent: { type: "boolean", default: true } },
+  });
+  assert.equal(parsed?.insolvency_sources_active, false);
+  assert.equal(parsed?.providers.find((item) => item.code === "the_gazette")?.engine_ready, false);
+  assert.deepEqual(parsed?.link_kinds, ["leads_sold_to"]);
+
+  const coverage = await loadVersionSourceCoverage({
+    schema: () => ({
+      rpc: async (name: string, args?: Record<string, unknown>) => {
+        assert.equal(name, "version_source_coverage");
+        assert.equal(args?.p_version_id, "ver-1");
+        return {
+          data: {
+            version_id: "ver-1",
+            sequence_id: "seq-1",
+            version: 2,
+            status: "awaiting_approval",
+            level: "none",
+            list_spec_usable: true,
+            fallback: "none",
+            computed_at: NOW,
+            pipeline_settings: { refuse_insolvent: true, match_strictness: "signals_only" },
+            steps: [{
+              key: "s_care",
+              client_label: "New care location",
+              lane: "buying_moments",
+              type: "signal",
+              role: "main",
+              position: 0,
+              rating: "none",
+              sources: [{ source_kind: "directory", code: "cqc_api", connection_status: "not_connected", rating: "none" }],
+            }],
+          },
+          error: null,
+        };
+      },
+    }),
+  }, "ver-1");
+  assert.notEqual(coverage, "unknown");
+  if (coverage !== "unknown") {
+    assert.equal(coverage.level, "none");
+    assert.equal(coverage.uncovered_steps[0]?.reason, "not_connected");
+  }
+  const banner = staffCoverageBanner({
+    live: { thin: false, level: "good", list_spec_usable: true, fallback: "none", uncovered_steps: [], computed_at: NOW },
+    snapshot: null,
+    insolvencySourcesActive: false,
+  });
+  assert.match(banner?.note || "", /not yet active/);
+  assert.match(banner?.note || "", /not connected/);
+  assert.equal(banner?.text, "Coverage OK");
+
+  const kept = alignHandoff({
+    settings: { pipeline_settings: { refuse_insolvent: true, match_strictness: "open" } },
+    steps: [signal("s1", "main", "Hiring")],
+  }, { explicitSettings: { refuse_insolvent: false, match_strictness: "signals_only" } });
+  assert.equal(kept.error, null);
+  assert.equal((kept.sequence.settings as { pipeline_settings: { refuse_insolvent: boolean } }).pipeline_settings.refuse_insolvent, false);
+  assert.equal((kept.sequence.steps as Array<{ key?: string }>).some((item) => item.key === "x_insolvency"), false);
+
+  const note = effectivePipelineNote({
+    pipeline_settings: {
+      sequence_id: "seq",
+      version_id: "ver",
+      explicit: { match_strictness: "strict" },
+      effective: { refuse_insolvent: true, match_strictness: "strict" },
+    },
+  });
+  assert.match(note, /refuse_insolvent: true/);
+  assert.match(note, /match_strictness: strict/);
+  const prompt = buildV2SystemPrompt({
+    context: {
+      client: { name: "North" },
+      pipeline_settings: { effective: { refuse_insolvent: false, match_strictness: "events_only" } },
+    },
+  });
+  assert.match(prompt, /refuse_insolvent: false/);
+  assert.match(prompt, /match_strictness: events_only/);
 });

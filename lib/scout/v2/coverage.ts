@@ -262,24 +262,53 @@ export function readStoredCoverage(version: unknown): ThinCoverage | null {
   };
 }
 
+function weakReason(step: Record<string, unknown>): UncoveredStep["reason"] {
+  const sources = Array.isArray(step.sources) ? step.sources : [];
+  let custom = false;
+  let broken = false;
+  let building = false;
+  for (const item of sources) {
+    const source = record(item);
+    if (!source) continue;
+    const kind = text(source.source_kind).toLowerCase();
+    const status = text(source.connection_status).toLowerCase();
+    const rating = text(source.rating).toLowerCase();
+    if (kind === "custom") custom = true;
+    if (status === "broken" || rating === "broken") broken = true;
+    if (status === "building") building = true;
+  }
+  if (broken) return "broken";
+  if (building) return "building";
+  if (custom && sources.length === 1) return "custom_source";
+  if (!sources.length) return "no_source";
+  return "not_connected";
+}
+
+/** Uses the rating sales.version_source_coverage already computed. */
 function coverageFromRpc(data: unknown): ThinCoverage | null {
   const row = record(data);
   if (!row) return null;
-  if (Array.isArray(row.steps) && row.steps.length > 0) {
-    const computed = coverageFromSequence(
-      {
-        settings: {
-          start_mode: row.start_mode,
-          watchlist_action: row.watchlist_action,
-          qualification_rules: { list_spec: { sic_prefixes: row.list_spec_usable === false ? [] : ["00"] } },
-        },
-        steps: row.steps,
-      },
-      { listSpecUsable: row.list_spec_usable !== false, now: text(row.computed_at) || undefined },
-    );
-    if (computed) return computed;
-  }
-  return readStoredCoverage({ thin_coverage: row });
+  if (row.level !== "good" && row.level !== "thin" && row.level !== "none") return readStoredCoverage({ thin_coverage: row });
+  const uncovered = (Array.isArray(row.steps) ? row.steps : []).flatMap((item) => {
+    const step = record(item);
+    if (!step) return [];
+    const rating = text(step.rating).toLowerCase();
+    if (rating !== "thin" && rating !== "none") return [];
+    return [{
+      key: text(step.key) || text(step.step_key),
+      client_label: text(step.client_label) || text(step.key) || text(step.step_key),
+      reason: weakReason(step),
+    }];
+  });
+  const usable = row.list_spec_usable === true;
+  return {
+    thin: row.level !== "good",
+    level: row.level,
+    list_spec_usable: usable,
+    fallback: row.fallback === "target_list" || (row.fallback == null && usable) ? "target_list" : "none",
+    uncovered_steps: uncovered,
+    computed_at: text(row.computed_at),
+  };
 }
 
 /** Staff read. Unknown hides the banner. Never called with a service-role key. */
@@ -328,6 +357,7 @@ export function staffCoverageBanner(input: {
   live: ThinCoverage | "unknown" | null;
   snapshot: ThinCoverage | null;
   scoutNote?: string | null;
+  insolvencySourcesActive?: boolean;
 }): null | {
   tone: "good" | "warn" | "danger";
   text: string;
@@ -345,7 +375,8 @@ export function staffCoverageBanner(input: {
       : "the save";
     snapshotNote = `When this was saved (${when}) the figure was ${input.snapshot.level}.`;
   }
-  const note = text(input.scoutNote) || null;
+  const inactive = input.insolvencySourcesActive === false ? "Insolvency sources are not yet active. They are not connected." : "";
+  const note = [text(input.scoutNote), inactive].filter(Boolean).join(" ") || null;
   return { ...banner, note, snapshotNote };
 }
 

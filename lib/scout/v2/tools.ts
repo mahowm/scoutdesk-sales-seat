@@ -99,6 +99,7 @@ function stepSchema(vocabulary: SeqVocabulary) {
       key: { type: "string" },
       lane: { type: "string", enum: vocabulary.lanes },
       type: { type: "string", enum: vocabulary.step_types },
+      role: { type: "string", description: "Exclusion steps must carry role suppressor." },
       client_label: { type: "string" },
       client_settings: { type: "object" },
     },
@@ -109,12 +110,12 @@ export function buildV2Tools(vocabulary: SeqVocabulary = fallbackVocabulary()) {
   const sharedSettings = settingsSchema();
   const steps = {
     type: "array",
-    description: "Each source ref or directory code is listed once per step.",
+    description: "Each source ref or directory code is listed once per step. Exclusion steps must carry role suppressor.",
     items: stepSchema(vocabulary),
   };
   const submit = {
     ...SUBMIT_SEQUENCES_TOOL,
-    description: `Save the one lead pipeline the client has just confirmed. Step type is one of: ${vocabulary.step_types.join(", ")}. watchlist is the audience-led start and belongs in buying_moments, with internal.audience. settings.start_mode is event_led or audience_led. settings.watchlist_action is wait_for_signal or enrich_now, and only for audience_led. settings.pipeline_settings.refuse_insolvent is true or false. settings.pipeline_settings.match_strictness is events_only, signals_only or open. Never send strict. When refuse_insolvent is true, include a signal step with key x_insolvency, role suppressor and the client label for leaving out companies in insolvency. The portal attaches that step's sources. settings.qualification_rules.list_spec is the target list: sector codes, areas, company types, age, size and exclusions. Do not send tier keys. internal_settings.source_notes is an object { note } or an array of strings, never a bare string. internal_settings.coverage is the staff note { level, weak_steps, fallback, note }. List each source ref or directory code once per step. Call this once. Do not say anything is saved until this tool returns ok.`,
+    description: `Save the one lead pipeline the client has just confirmed. Step type is one of: ${vocabulary.step_types.join(", ")}. watchlist is the audience-led start and belongs in buying_moments, with internal.audience. Exclusion steps must carry role suppressor. settings.start_mode is event_led or audience_led. settings.watchlist_action is wait_for_signal or enrich_now, and only for audience_led. settings.pipeline_settings.refuse_insolvent is true or false. settings.pipeline_settings.match_strictness is events_only, signals_only or open. Never send strict. When refuse_insolvent is true, include a signal step with key x_insolvency, role suppressor and the client label for leaving out companies in insolvency. The portal attaches that step's sources only when they are active. settings.qualification_rules.list_spec is the target list: sector codes, areas, company types, age, size and exclusions. Do not send tier keys. internal_settings.source_notes is an object { note } or an array of strings, never a bare string. internal_settings.coverage is the staff note { level, weak_steps, fallback, note }. List each source ref or directory code once per step. Call this once. Do not say anything is saved until this tool returns ok.`,
     input_schema: {
       ...SUBMIT_SEQUENCES_TOOL.input_schema,
       properties: {
@@ -154,7 +155,7 @@ export function buildV2Tools(vocabulary: SeqVocabulary = fallbackVocabulary()) {
     },
     {
       name: "update_draft",
-      description: "Show the draft in the chat. Send client_label or name, audience_summary, steps with client_label, settings.pipeline_settings and settings.qualification_rules.list_spec. Put industry_key on this call, or on the sequence, when it is one of the active keys. A later call that omits it leaves the recorded key as it is. This does not save the lead pipeline. shown is true only when that draft will appear on screen. If shown is false, do not say a draft is on screen. You may say it is coming. issues lists problems for you, such as an unknown step type or a target-list problem. Do not read issues out to the client.",
+      description: "Show the draft in the chat. Send client_label or name, audience_summary, steps with client_label, settings.pipeline_settings and settings.qualification_rules.list_spec. Exclusion steps must carry role suppressor. Put industry_key on this call, or on the sequence, when it is one of the active keys. A later call that omits it leaves the recorded key as it is. This does not save the lead pipeline. shown is true only when that draft will appear on screen. If shown is false, do not say a draft is on screen. You may say it is coming. issues lists problems for you, such as an unknown step type or a target-list problem. Do not read issues out to the client.",
       input_schema: {
         type: "object",
         additionalProperties: true,

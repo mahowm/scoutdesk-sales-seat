@@ -9,7 +9,7 @@ import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
 import { backgroundFunctionUrl, backgroundHostAllowed, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
-import { appendDraftFence, exclusionLabel, latestStoredDraft, splitDraftSteps, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
+import { appendDraftFence, exclusionLabel, latestStoredDraft, parseStoredDraft, splitDraftSteps, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
 import { buildSystemPrompt, triggerReference } from "@/lib/scout/prompt";
@@ -283,7 +283,10 @@ test("a streamed tool call is saved once and unsaved claims stay off the page", 
   assert.deepEqual(shown.draft, {
     name: "Roof owners",
     audience: "Contractors who just won work",
-    steps: ["New contract won", "Yorkshire roofers"],
+    steps: [
+      { label: "New contract won", role: null },
+      { label: "Yorkshire roofers", role: null },
+    ],
   });
   assert.equal(JSON.stringify(shown.draft).includes("sig_1"), false);
   const exclusions = visibleDraft({
@@ -297,16 +300,43 @@ test("a streamed tool call is saved once and unsaved claims stay off the page", 
     settings: { signal_chain: { triggers: [{ step_key: "s_dissolved", role: "suppressor" }] } },
   });
   assert.deepEqual(exclusions.draft?.steps, [
-    "New contract won",
+    { label: "New contract won", role: null },
+    { label: "Company in insolvency", role: "suppressor" },
+    { label: "Dissolved", role: "suppressor" },
+  ]);
+  const plain = visibleDraft({
+    client_label: "Cyber firms",
+    audience_summary: "UK firms",
+    steps: [
+      { client_label: "Cyber certificate" },
+      { client_label: "Company in insolvency" },
+      { client_label: "Check the company" },
+    ],
+  });
+  assert.deepEqual(plain.draft?.steps, [
+    { label: "Cyber certificate", role: null },
+    { label: "Company in insolvency", role: "suppressor" },
+    { label: "Check the company", role: null },
+  ]);
+  assert.equal(plain.draft?.steps[1].label, "Company in insolvency");
+  assert.deepEqual(splitDraftSteps(plain.draft?.steps || []), {
+    targets: ["Cyber certificate", "Check the company"],
+    exclusions: ["Leaves out companies in insolvency"],
+  });
+  const older = parseStoredDraft({
+    name: "Cyber firms",
+    audience: "UK firms",
+    steps: ["Cyber certificate", "Company in insolvency", "Check the company", "Dissolved"],
+  });
+  assert.equal(older?.steps[1].role, "suppressor");
+  assert.equal(older?.steps[1].label, "Company in insolvency");
+  assert.deepEqual(splitDraftSteps(older?.steps || []).exclusions, [
     "Leaves out companies in insolvency",
     "Leaves out dissolved companies",
   ]);
   assert.equal(exclusionLabel("Company in insolvency"), "Leaves out companies in insolvency");
   assert.equal(exclusionLabel("Leave out companies in insolvency"), "Leaves out companies in insolvency");
-  assert.deepEqual(splitDraftSteps(exclusions.draft?.steps || []), {
-    targets: ["New contract won"],
-    exclusions: ["Leaves out companies in insolvency", "Leaves out dissolved companies"],
-  });
+  assert.equal(exclusionLabel("Dissolved"), "Leaves out dissolved companies");
   assert.equal(visibleDraft({}).draft, null);
   const fenced = appendDraftFence("Here is the shape.", shown.draft);
   const split = splitStoredDraft(fenced);

@@ -32,7 +32,7 @@ import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from
 import { finishAlignment } from "@/lib/scout/v2/align";
 import { withCoverageSnapshot } from "@/lib/scout/v2/coverage";
 import { mirrorEmptyProfileFields } from "@/lib/scout/v2/profile-mirror";
-import { readStoredMatchStrictness } from "@/lib/scout/v2/pipeline-settings";
+import { readExplicitPipelineSettings } from "@/lib/scout/v2/pipeline-settings";
 import { buildV2SystemPrompt, withClientProfile } from "@/lib/scout/v2/prompt";
 import { buildV2Tools } from "@/lib/scout/v2/tools";
 import { getSeqVocabulary } from "@/lib/scout/v2/vocabulary";
@@ -471,7 +471,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   }
 
   const vocabulary = playbook === "v2" ? await getSeqVocabulary(supabase) : null;
-  let staffStrict = readStoredMatchStrictness(promptContextForScout);
+  const explicitSettings = readExplicitPipelineSettings(promptContextForScout);
   const storeProfileFact = async (factKey: unknown, value: unknown, updateId: unknown) => {
     const key = typeof factKey === "string" ? factKey.trim() : "";
     const text = typeof value === "string" ? value.trim() : "";
@@ -559,11 +559,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             const aligned = await finishAlignment(draftSequence(tool.input), {
               supabase,
               vocabulary: vocabulary ?? undefined,
-              storedMatchStrictness: staffStrict,
+              explicitSettings,
               mode: "draft",
             });
             if (aligned.error) return { ok: false, shown: false, error: aligned.error, issues: [aligned.error] };
-            if (asRecord(asRecord(aligned.sequence.settings)?.pipeline_settings)?.match_strictness === "strict") staffStrict = "strict";
             const parsed = visibleDraft(aligned.sequence);
             if (!parsed.draft) return { ok: false, shown: false, error: parsed.error, issues: aligned.issues };
             liveDraft = parsed.draft;
@@ -631,7 +630,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             const aligned = await finishAlignment(sequences[0], {
               supabase,
               vocabulary: vocabulary ?? undefined,
-              storedMatchStrictness: staffStrict,
+              explicitSettings,
               mode: "save",
             });
             if (aligned.error) {
@@ -639,9 +638,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               return { ok: false, error: aligned.error };
             }
             const resolved = await resolveSignalIds(salesCall, signalIdsIn(aligned.sequence));
-            sequences[0] = withCoverageSnapshot(ensureInsolvencySources(applySignalResolution(aligned.sequence, resolved)), {
-              listSpecUsable: aligned.listSpecUsable,
-            });
+            sequences[0] = withCoverageSnapshot(
+              ensureInsolvencySources(applySignalResolution(aligned.sequence, resolved), vocabulary?.insolvency_sources_active === true),
+              { listSpecUsable: aligned.listSpecUsable },
+            );
           }
           if (sequences.length === 0) {
             toolFailed = true;

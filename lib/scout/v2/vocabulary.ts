@@ -26,7 +26,10 @@ export type SeqVocabulary = {
   signal_roles: string[];
   start_modes: string[];
   watchlist_actions: string[];
+  link_kinds: string[];
   providers: SeqProvider[];
+  /** True only when both insolvency feeds are engine-ready and connected. False today. */
+  insolvency_sources_active: boolean;
 };
 
 const TTL_MS = 10 * 60 * 1000;
@@ -44,9 +47,9 @@ export type RpcClient = {
 
 /**
  * Portal copy of the live vocabulary, used until sales.seq_vocabulary() answers.
- * TODO(SD): sales.seq_vocabulary() is the read. Authenticated, no arguments.
- * It should return lanes, step_types and signal_roles. Providers, start modes
- * and watchlist actions are kept from this fallback when the wrapper omits them.
+ * sales.seq_vocabulary() is the read, with the user's JWT. No arguments.
+ * A failed call keeps this fallback. insolvency_sources_active stays false,
+ * so the insolvency step is saved without directory codes.
  * core.seq_vocabulary() is not called from the portal.
  */
 export function fallbackVocabulary(): SeqVocabulary {
@@ -56,6 +59,8 @@ export function fallbackVocabulary(): SeqVocabulary {
     signal_roles: ["main", "confirming", "optional", "monitor", "suppressor"],
     start_modes: ["event_led", "audience_led"],
     watchlist_actions: ["wait_for_signal", "enrich_now"],
+    link_kinds: [],
+    insolvency_sources_active: false,
     providers: [
       { code: "lusha", engine_ready: false },
       { code: "apollo", engine_ready: false },
@@ -102,6 +107,15 @@ function stringList(value: unknown): string[] {
 }
 
 function providersFrom(value: unknown, fallback: SeqProvider[]): SeqProvider[] {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const out: SeqProvider[] = [];
+    for (const [code, meta] of Object.entries(value as Record<string, unknown>)) {
+      const row = meta && typeof meta === "object" && !Array.isArray(meta) ? meta as Record<string, unknown> : null;
+      const ready = row ? row.engine_ready === true : meta === true;
+      if (code.trim()) out.push({ code: code.trim().toLowerCase(), engine_ready: ready });
+    }
+    return out.length ? out : fallback;
+  }
   if (!Array.isArray(value)) return fallback;
   const out: SeqProvider[] = [];
   for (const item of value) {
@@ -114,7 +128,7 @@ function providersFrom(value: unknown, fallback: SeqProvider[]): SeqProvider[] {
     const row = item as Record<string, unknown>;
     const code = typeof row.code === "string" ? row.code.trim().toLowerCase() : "";
     if (!code) continue;
-    out.push({ code, engine_ready: row.engine_ready !== false });
+    out.push({ code, engine_ready: row.engine_ready === true });
   }
   return out.length ? out : fallback;
 }
@@ -130,13 +144,16 @@ export function vocabularyFromPayload(data: unknown): SeqVocabulary | null {
   const roles = stringList(row.signal_roles ?? row.signalRoles ?? row.roles);
   const startModes = stringList(row.start_modes ?? row.startModes);
   const actions = stringList(row.watchlist_actions ?? row.watchlistActions);
+  const links = stringList(row.link_kinds ?? row.linkKinds);
   return {
     lanes: lanes.length ? lanes : base.lanes,
     step_types: stepTypes,
     signal_roles: roles.length ? roles : base.signal_roles,
     start_modes: startModes.length ? startModes : base.start_modes,
     watchlist_actions: actions.length ? actions : base.watchlist_actions,
+    link_kinds: links.length ? links : base.link_kinds,
     providers: providersFrom(row.providers, base.providers),
+    insolvency_sources_active: row.insolvency_sources_active === true,
   };
 }
 

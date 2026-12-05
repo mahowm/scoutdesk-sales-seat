@@ -7,10 +7,12 @@ import {
   INSOLVENCY_DIRECTORY_CODES,
   INSOLVENCY_STEP_KEY,
   SCOUT_MATCH_STRICTNESS,
+  STAFF_LIST_SPEC_KEYS,
   strictFromScoutMessage,
 } from "@/lib/scout/v2/pipeline-settings";
 import { clientSetupLine } from "@/lib/scout/v2/setup";
 import type { ResolvedSignals } from "@/lib/scout/v2/signals";
+import { withSuppressorRole } from "@/lib/scout/v2/suppressor";
 import { fallbackVocabulary, laneError, roleError, stepTypeError, type SeqVocabulary } from "@/lib/scout/v2/vocabulary";
 
 export { V2_STEP_TYPES } from "@/lib/scout/v2/vocabulary";
@@ -37,7 +39,10 @@ export type AlignResult = {
 
 export type AlignOptions = {
   vocabulary?: SeqVocabulary;
-  storedMatchStrictness?: "strict" | null;
+  /** Keys already stored on the session pipeline. They win over Scout's values. */
+  explicitSettings?: Record<string, unknown> | null;
+  /** Write the Gazette and Companies House stream codes only when this is true. */
+  attachInsolvencySources?: boolean;
   /** Draft keeps a shown pipeline when a step type is unknown. Save rejects it. */
   mode?: "save" | "draft";
 };
@@ -46,9 +51,10 @@ function rejected(sequence: HandoffSequence, error: string): AlignResult {
   return { sequence, error, issues: [], listSpecUsable: false };
 }
 
-function normaliseStep(step: unknown): unknown {
-  const row = asRecord(step);
-  if (!row) return step;
+function normaliseStep(step: unknown, sequence: HandoffSequence): unknown {
+  const marked = withSuppressorRole(step, sequence);
+  const row = asRecord(marked);
+  if (!row) return marked;
   const next = { ...row };
   if (typeof next.type === "string") next.type = next.type.trim().toLowerCase();
   if (typeof next.lane === "string") next.lane = next.lane.trim().toLowerCase();
@@ -56,6 +62,33 @@ function normaliseStep(step: unknown): unknown {
   if (internal && typeof internal.role === "string") next.internal = { ...internal, role: internal.role.trim().toLowerCase() };
   if (next.type === "watchlist") next.lane = "buying_moments";
   return next;
+}
+
+const INSOLVENCY_SOURCE_SET = new Set<string>(INSOLVENCY_DIRECTORY_CODES);
+
+function insolvencyInternal(existing: Record<string, unknown> | null, attach: boolean): Record<string, unknown> {
+  const internal: Record<string, unknown> = { ...(existing ?? {}), role: "suppressor" };
+  const current = Array.isArray(internal.directory_codes)
+    ? internal.directory_codes.filter((item): item is string => typeof item === "string")
+    : [];
+  if (attach) {
+    internal.directory_codes = uniqueSourceList([...current, ...INSOLVENCY_DIRECTORY_CODES]);
+  } else {
+    const kept = current.filter((code) => !INSOLVENCY_SOURCE_SET.has(code));
+    if (kept.length) internal.directory_codes = kept;
+    else delete internal.directory_codes;
+  }
+  return internal;
+}
+
+function explicitRecord(value: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+  if (!value) return null;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if ((STAFF_LIST_SPEC_KEYS as readonly string[]).includes(key)) continue;
+    out[key] = item;
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 function stepRole(step: unknown): string {
@@ -97,12 +130,15 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
   if (start !== "audience_led" && action) {
     return rejected(sequence, "watchlist_action is only for an audience-led lead pipeline.");
   }
-
   const issues: string[] = [];
+  const explicit = explicitRecord(options.explicitSettings);
+  const kept = (key: string) => explicit != null && Object.prototype.hasOwnProperty.call(explicit, key);
   const pipelineIn = asRecord(settings.pipeline_settings) ?? {};
   const defaults: string[] = [];
   let refuse: boolean = DEFAULT_REFUSE_INSOLVENT;
-  if (pipelineIn.refuse_insolvent == null || pipelineIn.refuse_insolvent === "") {
+  if (kept("refuse_insolvent")) {
+    if (typeof explicit?.refuse_insolvent === "boolean") refuse = explicit.refuse_insolvent;
+  } else if (pipelineIn.refuse_insolvent == null || pipelineIn.refuse_insolvent === "") {
     defaults.push("refuse_insolvent");
   } else if (typeof pipelineIn.refuse_insolvent !== "boolean") {
     return rejected(sequence, "refuse_insolvent must be true or false.");
@@ -110,26 +146,26 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
     refuse = pipelineIn.refuse_insolvent;
   }
   let match: string = DEFAULT_MATCH_STRICTNESS;
-  const sentMatch = pipelineIn.match_strictness;
-  const matchMissing = sentMatch == null || sentMatch === "";
-  if (!matchMissing) {
-    const value = String(sentMatch).trim().toLowerCase();
-    if (value === "strict") return rejected(sequence, strictFromScoutMessage());
-    if (!SCOUT_MATCH.has(value)) return rejected(sequence, "match_strictness must be events_only, signals_only or open.");
-    match = value;
+  if (kept("match_strictness")) {
+    match = String(explicit?.match_strictness);
   } else {
-    defaults.push("match_strictness");
+    const sentMatch = pipelineIn.match_strictness;
+    const matchMissing = sentMatch == null || sentMatch === "";
+    if (!matchMissing) {
+      const value = String(sentMatch).trim().toLowerCase();
+      if (value === "strict") return rejected(sequence, strictFromScoutMessage());
+      if (!SCOUT_MATCH.has(value)) return rejected(sequence, "match_strictness must be events_only, signals_only or open.");
+      match = value;
+    } else {
+      defaults.push("match_strictness");
+    }
   }
-  let staffStrictPreserved = false;
-  if (options.storedMatchStrictness === "strict") {
-    match = "strict";
-    staffStrictPreserved = true;
-    const at = defaults.indexOf("match_strictness");
-    if (at >= 0) defaults.splice(at, 1);
-  }
-  settings.pipeline_settings = { refuse_insolvent: refuse, match_strictness: match };
+  const pipelineSettings: Record<string, unknown> = { refuse_insolvent: refuse, match_strictness: match, ...(explicit ?? {}) };
+  if (typeof pipelineSettings.refuse_insolvent === "boolean") refuse = pipelineSettings.refuse_insolvent;
+  settings.pipeline_settings = pipelineSettings;
+  const attachSources = options.attachInsolvencySources ?? vocabulary.insolvency_sources_active === true;
 
-  const steps = Array.isArray(sequence.steps) ? sequence.steps.map(normaliseStep) : [];
+  const steps = Array.isArray(sequence.steps) ? sequence.steps.map((step) => normaliseStep(step, sequence)) : [];
   const hard = mode !== "draft";
   for (const step of steps) {
     const row = asRecord(step);
@@ -178,22 +214,25 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
       key: INSOLVENCY_STEP_KEY,
       lane: "buying_moments",
       type: "signal",
+      role: "suppressor",
       client_label: INSOLVENCY_CLIENT_LABEL,
-      internal: { role: "suppressor", directory_codes: [...INSOLVENCY_DIRECTORY_CODES] },
+      internal: insolvencyInternal(null, attachSources),
     });
   }
   if (refuse && insolvencyAt >= 0) {
     const row = asRecord(steps[insolvencyAt]) ?? {};
-    const internal = { ...(asRecord(row.internal) ?? {}) };
-    internal.role = "suppressor";
-    internal.directory_codes = uniqueSourceList([...(Array.isArray(internal.directory_codes) ? internal.directory_codes : []), ...INSOLVENCY_DIRECTORY_CODES]);
-    steps[insolvencyAt] = { ...row, lane: "buying_moments", type: "signal", internal };
+    steps[insolvencyAt] = {
+      ...row,
+      role: "suppressor",
+      lane: "buying_moments",
+      type: "signal",
+      internal: insolvencyInternal(asRecord(row.internal), attachSources),
+    };
   }
 
   const signals = steps.filter(isSignal);
-  const suppressors = signals.filter(isSuppressor);
   const others = signals.filter((step) => !isSuppressor(step));
-  if (others.length > 4 || suppressors.length > 1) {
+  if (others.length > 4) {
     return rejected(sequence, "A lead pipeline can have at most four signals plus one suppressor.");
   }
 
@@ -215,7 +254,7 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
 
   const internal = { ...(asRecord(coerceInternalSettings(sequence.internal_settings)) ?? {}) };
   if (defaults.length) internal.defaults_applied = defaults;
-  if (staffStrictPreserved) internal.staff_strict_preserved = true;
+  if (kept("match_strictness") && explicit?.match_strictness === "strict") internal.staff_strict_preserved = true;
 
   return {
     sequence: placeContactsAfterQualify(dedupeStepSources({
@@ -230,20 +269,14 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
   };
 }
 
-/** Puts the two insolvency sources back if signal resolution replaced them. */
-export function ensureInsolvencySources(sequence: HandoffSequence): HandoffSequence {
+/** Writes or removes the insolvency sources after signal resolution. */
+export function ensureInsolvencySources(sequence: HandoffSequence, sourcesActive = false): HandoffSequence {
   const pipeline = asRecord(asRecord(sequence.settings)?.pipeline_settings);
   if (pipeline?.refuse_insolvent === false || !Array.isArray(sequence.steps)) return sequence;
   const steps = sequence.steps.map((step) => {
     const row = asRecord(step);
     if (!row || row.key !== INSOLVENCY_STEP_KEY) return step;
-    const internal = { ...(asRecord(row.internal) ?? {}) };
-    internal.role = "suppressor";
-    internal.directory_codes = uniqueSourceList([
-      ...(Array.isArray(internal.directory_codes) ? internal.directory_codes : []),
-      ...INSOLVENCY_DIRECTORY_CODES,
-    ]);
-    return { ...row, internal };
+    return { ...row, role: "suppressor", internal: insolvencyInternal(asRecord(row.internal), sourcesActive) };
   });
   return { ...sequence, steps };
 }

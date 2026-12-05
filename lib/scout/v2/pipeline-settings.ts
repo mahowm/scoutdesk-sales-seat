@@ -38,8 +38,10 @@ export const MATCH_CLIENT_LINE: Record<MatchStrictness, string> = {
 export const INSOLVENCY_STEP_KEY = "x_insolvency";
 export const INSOLVENCY_CLIENT_LABEL = "Leave out companies in insolvency";
 
-/** Always attached to the insolvency step. Dissolved and struck-off companies are always refused. */
+/** Written onto x_insolvency only when sales.seq_vocabulary().insolvency_sources_active is true. */
 export const INSOLVENCY_DIRECTORY_CODES = ["the_gazette", "companies_house_streaming_api"] as const;
+
+export const INSOLVENCY_INACTIVE_LINE = "Insolvency sources are not yet active. They are not connected.";
 
 export const DISSOLVED_ALWAYS_LEFT_OUT = "Dissolved and struck-off companies are always left out.";
 
@@ -60,9 +62,8 @@ export const STAFF_LIST_SPEC_KEYS = [
 ] as const;
 
 /**
- * Sales wrappers Senior Developer is adding on staging.
- * Set this to false to skip the calls and use the TypeScript fallbacks.
- * A missing function also falls back, even while this stays true.
+ * The sales wrappers from migration 0125 are on. Set this to false to skip
+ * the calls and use the TypeScript fallbacks. A failed call still falls back.
  * These are sales.* names. The portal never calls core.*.
  */
 export const SALES_PIPELINE_RPC_ENABLED = true;
@@ -104,24 +105,19 @@ export function profileQuestions(
   return { area: area.length === 0, linkedin: linkedin.length === 0 && drafted };
 }
 
-/** Staff strict, if a known settings path already holds it. Scout must not overwrite that. */
-export function readStoredMatchStrictness(value: unknown): "strict" | null {
-  const row = record(value);
-  const candidates = [
-    row?.pipeline_settings,
-    record(row?.settings)?.pipeline_settings,
-    record(record(row?.sequence)?.settings)?.pipeline_settings,
-    record(record(row?.current)?.settings)?.pipeline_settings,
-    record(record(row?.draft)?.settings)?.pipeline_settings,
-  ];
-  const sequences = Array.isArray(row?.sequences) ? row.sequences : [];
-  for (const item of sequences) {
-    candidates.push(record(record(item)?.settings)?.pipeline_settings);
+/**
+ * Exact stored settings from sales.scout_get_context pipeline_settings.explicit.
+ * Every key here is kept when Scout writes the next draft. Tier keys are dropped.
+ */
+export function readExplicitPipelineSettings(context: unknown): Record<string, unknown> | null {
+  const explicit = record(record(record(context)?.pipeline_settings)?.explicit);
+  if (!explicit) return null;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(explicit)) {
+    if ((STAFF_LIST_SPEC_KEYS as readonly string[]).includes(key)) continue;
+    out[key] = value;
   }
-  for (const candidate of candidates) {
-    if (record(candidate)?.match_strictness === "strict") return "strict";
-  }
-  return null;
+  return Object.keys(out).length ? out : null;
 }
 
 function record(value: unknown): Record<string, unknown> | null {

@@ -64,6 +64,19 @@ export function withClientProfile(
   };
 }
 
+/** Effective settings from sales.scout_get_context, for the model only. */
+export function effectivePipelineNote(context: unknown): string {
+  const effective = asRecord(asRecord(asRecord(context)?.pipeline_settings)?.effective);
+  if (!effective) return "";
+  const lines = ["CURRENT LEAD PIPELINE SETTINGS (already in force):"];
+  if (typeof effective.refuse_insolvent === "boolean") lines.push(`refuse_insolvent: ${effective.refuse_insolvent}`);
+  const match = text(effective.match_strictness);
+  if (match) lines.push(`match_strictness: ${match}`);
+  if (lines.length === 1) return "";
+  lines.push("When you save, keep every key that is already stored. Do not say these field names to the client.");
+  return lines.join("\n");
+}
+
 export function shortlistBlock(rows: unknown[]): string {
   const hits: SignalHit[] = industryShortlist(rows);
   if (hits.length === 0) return "none yet";
@@ -80,7 +93,8 @@ export function buildV2SystemPrompt(input: {
   draft?: unknown;
   callRequest?: boolean;
 }): string {
-  const draft = input.draft == null || input.draft === "" ? "none yet" : typeof input.draft === "string" ? input.draft : JSON.stringify(input.draft);
+  const draftBody = input.draft == null || input.draft === "" ? "" : typeof input.draft === "string" ? input.draft : JSON.stringify(input.draft);
+  const draft = [draftBody, effectivePipelineNote(input.context)].filter(Boolean).join("\n\n") || "none yet";
   const filled = TEMPLATE
     .replaceAll("{{today}}", londonToday(input.now))
     .replaceAll("{{client_profile}}", clientProfileBlock(input.context))

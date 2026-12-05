@@ -26,7 +26,7 @@ export type ScoutJob = {
   handoff?: boolean;
   sequences?: Array<{ ref: string; label: string; steps: string[] }>;
   suggestions?: string[];
-  draft?: { name: string; audience: string; steps: string[] } | null;
+  draft?: { name: string; audience: string; steps: Array<{ label: string; role: string | null }> } | null;
 };
 
 export function jobKey(userId: string, jobId: string): string {

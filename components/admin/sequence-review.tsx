@@ -16,7 +16,9 @@ import {
   staffSaveDraft,
 } from "@/lib/sequences/api";
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
+import { INSOLVENCY_INACTIVE_LINE, INSOLVENCY_STEP_KEY } from "@/lib/scout/v2/pipeline-settings";
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
+import { getSeqVocabulary } from "@/lib/scout/v2/vocabulary";
 import {
   loadVersionSourceCoverage,
   readStoredCoverage,
@@ -60,6 +62,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   const [internal, setInternal] = useState<Record<string, unknown>>({});
   const [liveCoverage, setLiveCoverage] = useState<ThinCoverage | "unknown" | null>(null);
   const [snapshot, setSnapshot] = useState<ThinCoverage | null>(null);
+  const [insolvencySourcesActive, setInsolvencySourcesActive] = useState(false);
   const [reviewRaw, setReviewRaw] = useState<unknown[]>([]);
   const [diff, setDiff] = useState<DiffLine[]>([]);
   const [showSources, setShowSources] = useState(false);
@@ -93,6 +96,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         setSnapshot(readStoredCoverage(reviewVersion));
         setLiveCoverage(null);
         void loadVersionSourceCoverage(supabase, versionId).then((next) => setLiveCoverage(next));
+        void getSeqVocabulary(supabase).then((vocabulary) => setInsolvencySourcesActive(vocabulary.insolvency_sources_active));
         if (review) {
           setSteps(review.steps);
           setSavedSteps(review.steps);
@@ -162,10 +166,16 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           {diff.map((line) => <li key={`${line.kind}-${line.text}`}>{line.kind === "link" ? line.text : `${line.kind}: ${line.text}`}</li>)}
         </ul>
       ) : <p className="text-sm text-muted">No labelled changes.</p>}
-      <PipelineStaffSummary settings={settings} internal={internal} live={liveCoverage} snapshot={snapshot} />
+      <PipelineStaffSummary
+        settings={settings}
+        internal={internal}
+        live={liveCoverage}
+        snapshot={snapshot}
+        insolvencySourcesActive={insolvencySourcesActive || !steps.some((step) => step.key === INSOLVENCY_STEP_KEY)}
+      />
       <div className="grid gap-3 lg:grid-cols-2">
-        <StepColumn title="Live" steps={baseSteps} raw={[]} showSources={false} />
-        <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} />
+        <StepColumn title="Live" steps={baseSteps} raw={[]} showSources={false} insolvencySourcesActive={insolvencySourcesActive} />
+        <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} insolvencySourcesActive={insolvencySourcesActive} />
       </div>
 
       {mayEdit ? (
@@ -242,11 +252,13 @@ function PipelineStaffSummary({
   internal,
   live,
   snapshot,
+  insolvencySourcesActive,
 }: {
   settings: Record<string, unknown>;
   internal: Record<string, unknown>;
   live: ThinCoverage | "unknown" | null;
   snapshot: ThinCoverage | null;
+  insolvencySourcesActive: boolean;
 }) {
   const rules = settings.qualification_rules && typeof settings.qualification_rules === "object"
     ? settings.qualification_rules as Record<string, unknown>
@@ -255,8 +267,13 @@ function PipelineStaffSummary({
   const rows = hasChoices ? staffChoiceRows(settings, internal) : [];
   const list = targetListReadback(rules?.list_spec);
   const note = internal.coverage && typeof internal.coverage === "object" ? (internal.coverage as Record<string, unknown>).note : null;
-  const banner = staffCoverageBanner({ live, snapshot, scoutNote: typeof note === "string" ? note : null });
-  if (!banner && rows.length === 0 && list.length === 0) return null;
+  const banner = staffCoverageBanner({
+    live,
+    snapshot,
+    scoutNote: typeof note === "string" ? note : null,
+    insolvencySourcesActive,
+  });
+  if (!banner && rows.length === 0 && list.length === 0 && insolvencySourcesActive) return null;
   return (
     <section className="grid gap-3" aria-label="Lead pipeline choices">
       {banner ? (
@@ -266,6 +283,7 @@ function PipelineStaffSummary({
           {banner.snapshotNote ? <p className="mt-1">{banner.snapshotNote}</p> : null}
         </Notice>
       ) : null}
+      {!banner && !insolvencySourcesActive ? <Notice tone="warn"><p>{INSOLVENCY_INACTIVE_LINE}</p></Notice> : null}
       <dl className="grid gap-2 text-sm">
         {rows.map((row) => (
           <div key={row.label}>
@@ -291,11 +309,13 @@ function StepColumn({
   steps,
   raw,
   showSources,
+  insolvencySourcesActive,
 }: {
   title: string;
   steps: SequenceStep[];
   raw: unknown[];
   showSources: boolean;
+  insolvencySourcesActive: boolean;
 }) {
   return (
     <section className="card p-4">
@@ -312,10 +332,12 @@ function StepColumn({
             return row?.key === step.key;
           });
           const queues = staffQueueRequests(rawStep);
+          const dormant = !insolvencySourcesActive && step.key === INSOLVENCY_STEP_KEY;
           return (
             <li key={step.key}>
               <p className="text-sm font-semibold">{step.client_label}</p>
-              {queues.map((badge, index) => (
+              {dormant ? <p className="text-xs text-warn">Not yet active. Not connected.</p> : null}
+              {dormant ? null : queues.map((badge, index) => (
                 <p key={`${badge.queueId || badge.queueRequest || "queue"}-${index}`} className="text-xs text-warn">
                   Needs a build
                   {badge.connectionStatus ? ` · ${badge.connectionStatus.replaceAll("_", " ")}` : ""}
@@ -324,7 +346,7 @@ function StepColumn({
                   {staffKeyLine(badge) ? ` · ${staffKeyLine(badge)}` : ""}
                 </p>
               ))}
-              {sources.length > 0 ? <p className="text-xs text-muted">{sources.join(" · ")}</p> : null}
+              {!dormant && sources.length > 0 ? <p className="text-xs text-muted">{sources.join(" · ")}</p> : null}
             </li>
           );
         })}
