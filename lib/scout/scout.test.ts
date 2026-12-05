@@ -9,7 +9,7 @@ import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
 import { signalWithTimeout } from "@/lib/scout/abort";
 import { turnClock, TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
-import { backgroundFunctionUrl, backgroundHostAllowed, cancelScoutJob, claimSessionJob, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
+import { backgroundFunctionUrl, backgroundHostAllowed, beginScoutJob, cancelScoutJob, claimSessionJob, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { appendDraftFence, exclusionLabel, latestStoredDraft, parseStoredDraft, splitDraftSteps, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { runScoutTurn } from "@/lib/scout/turn";
@@ -691,8 +691,64 @@ test("a second turn is refused while the first is still running", async () => {
   const store = memoryStore();
   const running = { ...newScoutJob("user-1"), status: "running" as const, updatedAt: Date.now() };
   await store.set("job/user-1/job-1", running);
-  assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-1"), true);
-  assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-2"), false);
+  assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-1"), "claimed");
+  assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-2"), "busy");
+});
+
+test("a hanging or failing session claim still starts the turn", async () => {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = ((line?: unknown) => {
+    if (typeof line === "string") lines.push(line);
+  }) as typeof console.error;
+  try {
+    const hanging = {
+      async get() {
+        return new Promise(() => undefined);
+      },
+      async set() {
+        return undefined;
+      },
+      async setIfNew() {
+        return new Promise<"created">(() => undefined);
+      },
+    };
+    const started = await beginScoutJob({
+      store: hanging,
+      userId: "user-1",
+      sessionId: "session-1",
+      jobId: "job-9",
+      job: newScoutJob("user-1"),
+      start: async () => true,
+      claimTimeoutMs: 30,
+    });
+    assert.equal(started.status, 202);
+    const retryable = {
+      async get() {
+        throw Object.assign(new Error("please retry"), { name: "RetryableError" });
+      },
+      async set() {
+        throw Object.assign(new Error("please retry the write"), { name: "RetryableError" });
+      },
+      async setIfNew() {
+        throw Object.assign(new Error("please retry the claim"), { name: "RetryableError" });
+      },
+    };
+    const failed = await beginScoutJob({
+      store: retryable,
+      userId: "user-1",
+      sessionId: "session-1",
+      jobId: "job-8",
+      job: newScoutJob("user-1"),
+      start: async () => true,
+      claimTimeoutMs: 30,
+    });
+    assert.equal(failed.status, 503);
+    assert.match(lines.join("\n"), /scout start failed job_set RetryableError please retry the write/);
+    assert.equal(lines.some((line) => line.length > 120), false);
+  } finally {
+    console.error = original;
+  }
 });
 
 test("a page timeout does not abort the turn signal", async () => {

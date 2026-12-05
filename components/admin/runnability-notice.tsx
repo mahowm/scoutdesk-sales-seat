@@ -1,3 +1,4 @@
+import { plainStaffReason } from "@/lib/admin/staff-wording";
 import { staffPlainReason, runnabilityChip, stepsStillToConnect, type RunnabilityStatus, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
 import { heldLeadLine } from "@/lib/scout/v2/runnability";
 
@@ -22,7 +23,8 @@ export function BuildPlanList({
       <h3 className="font-semibold">Steps still to connect or build</h3>
       <ul className="grid gap-2">
         {shown.map((step) => {
-          const reason = staffPlainReason(step.reason)
+          const reason = plainStaffReason(step.reason)
+            || staffPlainReason(step.reason)
             || (step.status === "pending_connect"
               ? "This step is waiting to connect."
               : "We need to build this source before it runs.");

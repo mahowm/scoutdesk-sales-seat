@@ -7,9 +7,12 @@ export const TIME_CAP_LINE = "Sorry, that took too long. Could you send it again
 /** An empty model reply. Not a deadline. Try again uses the ordinary line. */
 export const EMPTY_REPLY = "Scout could not reply just now.";
 
-/** The line beside Try again. A time-cap keeps its own sentence. */
-export function tryAgainCopy(reply?: string | null): string {
-  return /took too long/i.test(reply || "") ? TIME_CAP_LINE : SCOUT_TRY_AGAIN;
+/** The line beside Try again. A time-cap keeps its own sentence. An empty reply or a 503 says Scout could not reply. */
+export function tryAgainCopy(reply?: string | null, status?: number): string {
+  const text = (reply || "").trim();
+  if (/took too long/i.test(text)) return TIME_CAP_LINE;
+  if (status === 503 || !text || /could not reply/i.test(text)) return EMPTY_REPLY;
+  return SCOUT_TRY_AGAIN;
 }
 
 const FAILURE_COPY = /could not reply|took too long/i;

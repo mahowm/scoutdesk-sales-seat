@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createClient as createSupabase } from "@supabase/supabase-js";
 import { scoutHttpError } from "@/lib/scout/http";
-import { claimSessionJob, jobKey, netlifyBlobStore, newScoutJob, releaseSessionJob, startBackgroundJob } from "@/lib/scout/jobs";
+import { beginScoutJob, netlifyBlobStore, newScoutJob, startBackgroundJob } from "@/lib/scout/jobs";
 import { openScoutTurn } from "@/lib/scout/turn";
 import { scoutPlaybook } from "@/lib/scout/v2/playbook";
 import { publicEnv } from "@/lib/supabase/env";
@@ -58,23 +58,18 @@ export async function POST(request: Request) {
     ? (body as { sessionId: string }).sessionId
     : "";
   const job = { ...newScoutJob(userId), ...(sessionId ? { sessionId } : {}) };
-  try {
-    const store = netlifyBlobStore();
-    if (sessionId && !(await claimSessionJob(store, userId, sessionId, jobId))) {
-      return json(409, { error: "Scout is still replying to your last message." });
-    }
-    await store.set(jobKey(userId, jobId), job);
-    const started = await startBackgroundJob({ jobId, accessToken, body }, process.env, fetch, {
+  const outcome = await beginScoutJob({
+    store: netlifyBlobStore(),
+    userId,
+    sessionId,
+    jobId,
+    job,
+    start: () => startBackgroundJob({ jobId, accessToken, body }, process.env, fetch, {
       origin: new URL(request.url).origin,
       host: request.headers.get("host"),
-    });
-    if (!started) {
-      if (sessionId) await releaseSessionJob(store, userId, sessionId, jobId);
-      await store.set(jobKey(userId, jobId), { ...job, status: "error", phase: "done", error: "Scout could not reply just now. You can fill in the form instead.", manual: true });
-      return json(503, scoutHttpError("missing_key").body);
-    }
-  } catch {
-    return json(503, { error: "Scout could not reply just now. You can fill in the form instead.", manual: true });
-  }
+    }),
+  });
+  if (outcome.status === 409) return json(409, { error: "Scout is still replying to your last message." });
+  if (outcome.status === 503) return json(503, { error: "Scout could not reply just now. You can fill in the form instead.", manual: true });
   return json(202, { jobId });
 }

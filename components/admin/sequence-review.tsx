@@ -19,6 +19,7 @@ import {
 } from "@/lib/admin/sequence-staff";
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { INSOLVENCY_INACTIVE_LINE, INSOLVENCY_STEP_KEY } from "@/lib/scout/v2/pipeline-settings";
+import { plainQueueRequest, plainSecretLine } from "@/lib/admin/staff-wording";
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { BuildPlanList, RunnabilityStatusChip } from "@/components/admin/runnability-notice";
 import { IntakeEditor, IntakeLine } from "@/components/sequences/intake-line";
@@ -385,15 +386,20 @@ function StepColumn({
             <li key={step.key}>
               <p className="text-sm font-semibold">{step.client_label}{status ? <> <RunnabilityStatusChip status={status.status} team={status.team} /></> : null}</p>
               {dormant ? <p className="text-xs text-warn">Not yet active. Not connected.</p> : null}
-              {dormant ? null : queues.map((badge, index) => (
+              {dormant ? null : queues.map((badge, index) => {
+                const queue = badge.queueRequest ? plainQueueRequest(badge.queueRequest) : null;
+                const queueText = queue || (badge.queueRequest && !/custom:|\|/.test(badge.queueRequest) ? `queue ${badge.queueRequest}` : badge.queueId && !/custom:|\|/.test(badge.queueId) ? `queue ${badge.queueId}` : "");
+                const key = plainSecretLine(staffKeyLine(badge) || "");
+                return (
                 <p key={`${badge.queueId || badge.queueRequest || "queue"}-${index}`} className="text-xs text-warn">
                   Needs a build
                   {badge.connectionStatus ? ` · ${badge.connectionStatus.replaceAll("_", " ")}` : ""}
-                  {badge.queueRequest ? ` · queue ${badge.queueRequest}` : badge.queueId ? ` · queue ${badge.queueId}` : ""}
+                  {queueText ? ` · ${queueText}` : ""}
                   {badge.queueStatus ? ` · ${badge.queueStatus.replaceAll("_", " ")}` : ""}
-                  {staffKeyLine(badge) ? ` · ${staffKeyLine(badge)}` : ""}
+                  {key ? ` · ${key}` : ""}
                 </p>
-              ))}
+                );
+              })}
               {!dormant && sources.length > 0 ? <p className="text-xs text-muted">{sources.join(" · ")}</p> : null}
             </li>
           );

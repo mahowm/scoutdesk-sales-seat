@@ -483,6 +483,7 @@ export function ScoutChat({
           return "paused";
         }
         const body = await response.json().catch(() => ({})) as { error?: string };
+        setFailLine(tryAgainCopy(body.error, response.status));
         if (body.error && !isFailedReply(body.error)) setBanner(body.error);
         return "failed";
       }

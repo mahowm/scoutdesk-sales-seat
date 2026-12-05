@@ -10,6 +10,7 @@ import {
   stalledTurnAction,
   SCOUT_TRY_AGAIN,
   TIME_CAP_LINE,
+  EMPTY_REPLY,
   tryAgainCopy,
   shouldPersistAssistantReply,
   turnAwaitingReply,
@@ -33,7 +34,9 @@ test("a user turn with no reply is still waiting, and a failure line does not co
   ]), false);
   assert.equal(SCOUT_TRY_AGAIN.includes("resume"), false);
   assert.equal(tryAgainCopy("Sorry, that took too long. Could you send it again?"), TIME_CAP_LINE);
-  assert.equal(tryAgainCopy("Scout could not reply just now."), SCOUT_TRY_AGAIN);
+  assert.equal(tryAgainCopy("Scout could not reply just now."), EMPTY_REPLY);
+  assert.equal(tryAgainCopy("", 503), EMPTY_REPLY);
+  assert.equal(tryAgainCopy("Something else went wrong."), SCOUT_TRY_AGAIN);
 });
 
 test("history that already has a reply wins, and the failure line is not stored again", () => {

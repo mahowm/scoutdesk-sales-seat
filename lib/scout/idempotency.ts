@@ -49,6 +49,8 @@ export function websiteMemoryFrom(store: ScoutStore): WebsiteMemory {
 export type ScoutStore = {
   get(key: string): Promise<unknown | null>;
   set(key: string, value: unknown): Promise<void>;
+  /** Creates the key only when it is absent. "exists" means another value is already there. */
+  setIfNew?(key: string, value: unknown): Promise<"created" | "exists">;
 };
 
 export function memoryStore(): ScoutStore {
@@ -59,6 +61,12 @@ export function memoryStore(): ScoutStore {
     },
     async set(key, value) {
       map.set(key, structuredClone(value));
+    },
+    async setIfNew(key, value) {
+      const current = map.get(key);
+      if (current !== undefined && current !== "" && current !== null) return "exists";
+      map.set(key, structuredClone(value));
+      return "created";
     },
   };
 }

@@ -22,7 +22,20 @@ export function storedAssistantContent(reply: string, draft: Parameters<typeof a
 export const BUILDING_DRAFT = "Building your draft lead pipeline…";
 export { TURN_BUDGET_MS, TURN_WATCHDOG_MS };
 export const STALE_JOB_MS = 120_000;
+/** A session job older than this is not treated as still running. */
+export const CLAIM_STALE_MS = 130_000;
 const IO_TIMEOUT_MS = 8_000;
+/** Above the blob client's 5s retry sleep, and inside the 60s route limit. */
+const BLOB_TIMEOUT_MS = 20_000;
+const CLAIM_TIMEOUT_MS = 2_000;
+
+export type StartStage = "claim_get" | "claim_set" | "job_set" | "start";
+
+export function logStartFailure(stage: StartStage, err: unknown): void {
+  const name = err instanceof Error ? err.name : "Error";
+  const message = (err instanceof Error ? err.message : "").replace(/\s+/g, " ").slice(0, 60);
+  console.error(`scout start failed ${stage} ${name} ${message}`.trim());
+}
 
 export function withIoTimeout<T>(work: Promise<T>, ms = IO_TIMEOUT_MS, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -52,12 +65,16 @@ export function withIoTimeout<T>(work: Promise<T>, ms = IO_TIMEOUT_MS, signal?: 
 }
 
 function storeWithTimeout(store: ScoutStore, signal?: AbortSignal): ScoutStore {
+  const bounded = () => {
+    const limit = AbortSignal.timeout(BLOB_TIMEOUT_MS);
+    return signal ? AbortSignal.any([signal, limit]) : limit;
+  };
   return {
     async get(key) {
-      return withIoTimeout(Promise.resolve().then(() => store.get(key)), IO_TIMEOUT_MS, signal);
+      return withIoTimeout(Promise.resolve().then(() => store.get(key)), BLOB_TIMEOUT_MS, bounded());
     },
     async set(key, value) {
-      await withIoTimeout(Promise.resolve().then(() => store.set(key, value)), IO_TIMEOUT_MS, signal);
+      await withIoTimeout(Promise.resolve().then(() => store.set(key, value)), BLOB_TIMEOUT_MS, bounded());
     },
   };
 }
@@ -94,17 +111,84 @@ export function sessionJobKey(userId: string, sessionId: string): string {
   return `session-job/${userId}/${sessionId}`;
 }
 
-/** One running turn per chat. A second start is refused until this one finishes or goes stale. */
-export async function claimSessionJob(store: ScoutStore, userId: string, sessionId: string, jobId: string, now = Date.now()): Promise<boolean> {
+/**
+ * One running turn per chat. A missing key is created with set-if-new, never read first.
+ * A store error or a timeout fails open so the send can continue. "busy" is the only refusal.
+ */
+export async function claimSessionJob(
+  store: ScoutStore,
+  userId: string,
+  sessionId: string,
+  jobId: string,
+  now = Date.now(),
+  timeoutMs = CLAIM_TIMEOUT_MS,
+): Promise<"claimed" | "busy" | "open"> {
+  if (!sessionId || !store.setIfNew) return "open";
   const key = sessionJobKey(userId, sessionId);
-  const currentId = await store.get(key);
-  if (typeof currentId === "string" && currentId && currentId !== jobId) {
-    const existing = await store.get(jobKey(userId, currentId)) as ScoutJob | null;
-    const running = existing?.status === "running" && existing.cancelled !== true && now - (existing.updatedAt ?? 0) <= STALE_JOB_MS;
-    if (running) return false;
+  const signal = AbortSignal.timeout(timeoutMs);
+  let created: "created" | "exists";
+  try {
+    created = await withIoTimeout(store.setIfNew(key, jobId), timeoutMs, signal);
+  } catch (err) {
+    logStartFailure("claim_set", err);
+    return "open";
   }
-  await store.set(key, jobId);
-  return true;
+  if (created === "created") return "claimed";
+  try {
+    const currentId = await withIoTimeout(Promise.resolve(store.get(key)), timeoutMs, AbortSignal.timeout(timeoutMs));
+    if (typeof currentId !== "string" || !currentId || currentId === jobId) {
+      await store.set(key, jobId);
+      return "claimed";
+    }
+    const existing = await withIoTimeout(Promise.resolve(store.get(jobKey(userId, currentId))), timeoutMs, AbortSignal.timeout(timeoutMs)) as ScoutJob | null;
+    const fresh = typeof existing?.updatedAt === "number" && now - existing.updatedAt <= CLAIM_STALE_MS;
+    const running = existing?.status === "running" && existing.cancelled !== true && fresh;
+    if (running) return "busy";
+    await store.set(key, jobId);
+    return "claimed";
+  } catch (err) {
+    logStartFailure("claim_get", err);
+    return "open";
+  }
+}
+
+export async function beginScoutJob(input: {
+  store: ScoutStore;
+  userId: string;
+  sessionId: string;
+  jobId: string;
+  job: ScoutJob;
+  start: () => Promise<boolean>;
+  now?: number;
+  claimTimeoutMs?: number;
+}): Promise<{ status: 202 | 409 | 503; jobId?: string }> {
+  let stage: StartStage = "claim_set";
+  try {
+    if (input.sessionId) {
+      const claim = await claimSessionJob(input.store, input.userId, input.sessionId, input.jobId, input.now, input.claimTimeoutMs);
+      if (claim === "busy") return { status: 409 };
+    }
+    stage = "job_set";
+    await input.store.set(jobKey(input.userId, input.jobId), input.job);
+    stage = "start";
+    const started = await input.start();
+    if (!started) {
+      logStartFailure("start", new Error("not accepted"));
+      if (input.sessionId) await releaseSessionJob(input.store, input.userId, input.sessionId, input.jobId).catch((err) => logStartFailure("claim_set", err));
+      await input.store.set(jobKey(input.userId, input.jobId), {
+        ...input.job,
+        status: "error",
+        phase: "done",
+        error: "Scout could not reply just now. You can fill in the form instead.",
+        manual: true,
+      }).catch((err) => logStartFailure("job_set", err));
+      return { status: 503 };
+    }
+    return { status: 202, jobId: input.jobId };
+  } catch (err) {
+    logStartFailure(stage, err);
+    return { status: 503 };
+  }
 }
 
 export async function releaseSessionJob(store: ScoutStore, userId: string, sessionId: string, jobId: string): Promise<void> {
@@ -421,16 +505,32 @@ export async function cancelScoutJob(store: ScoutStore, userId: string, jobId: s
   return true;
 }
 
+function openBlobStore(ms: number) {
+  const signal = AbortSignal.timeout(ms);
+  const store = getStore({
+    name: "scout-turns",
+    consistency: "strong",
+    fetch: (input, init) => fetch(input, { ...init, signal }),
+  });
+  return { store, signal };
+}
+
 export function netlifyBlobStore(): ScoutStore {
-  const store = getStore({ name: "scout-turns", consistency: "strong" });
-  return storeWithTimeout({
+  return {
     async get(key) {
-      return store.get(key, { type: "json" });
+      const { store, signal } = openBlobStore(BLOB_TIMEOUT_MS);
+      return withIoTimeout(store.get(key, { type: "json" }), BLOB_TIMEOUT_MS, signal);
     },
     async set(key, value) {
-      await store.setJSON(key, value);
+      const { store, signal } = openBlobStore(BLOB_TIMEOUT_MS);
+      await withIoTimeout(store.setJSON(key, value), BLOB_TIMEOUT_MS, signal);
     },
-  });
+    async setIfNew(key, value) {
+      const { store, signal } = openBlobStore(CLAIM_TIMEOUT_MS);
+      const result = await withIoTimeout(store.setJSON(key, value, { onlyIfNew: true }), CLAIM_TIMEOUT_MS, signal);
+      return result.modified ? "created" : "exists";
+    },
+  };
 }
 
 const BACKGROUND_PATH = "/.netlify/functions/scout-turn-background";
