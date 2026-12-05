@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { jobKey, readScoutJob, scoutJobResponse } from "@/lib/scout/jobs";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ClientChatSurface } from "@/components/sequences/scout-chat";
+import { jobKey, readScoutJob, scoutJobResponse, storedAssistantContent } from "@/lib/scout/jobs";
 import { isFailedReply } from "@/lib/scout/recover";
 import { runScoutTurn } from "@/lib/scout/turn";
+import { splitStoredDraft } from "@/lib/scout/v2/draft";
+import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
 import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";
-import { blockingMessageFromSubmit, issuesFromRunnability } from "@/lib/scout/v2/runnability";
+import { blockingMessageFromSubmit, CLIENT_RUNNABILITY_LINE, issuesFromRunnability, staffRunnabilityText } from "@/lib/scout/v2/runnability";
 import { buildV2Tools, stepTypeRunnabilityClause } from "@/lib/scout/v2/tools";
 import { fallbackVocabulary, resetSeqVocabularyCacheForTests, vocabularyFromPayload } from "@/lib/scout/v2/vocabulary";
 import type { ScoutStore } from "@/lib/scout/idempotency";
@@ -155,18 +159,17 @@ test("save warnings are the plain strings, copied off the Qualintro payload", ()
   }
 });
 
-test("a job keeps engine notices and the submit refusal for the chat to show", async () => {
-  const blocking = blockingMessageFromSubmit(submitRefusal("qualintro-0004.json")) || "";
+test("the client job keeps the plain submit line and not the engine text", async () => {
   const shown = scoutJobResponse({
     userId: "qual-user",
     status: "done",
     phase: "done",
     reply: "I can change that.",
-    notices: [SALESPERSON_MESSAGE],
-    blocking,
+    blocking: CLIENT_RUNNABILITY_LINE,
   });
-  assert.deepEqual(shown.notices, [SALESPERSON_MESSAGE]);
-  assert.equal(shown.blocking, blocking);
+  assert.equal(shown.blocking, CLIENT_RUNNABILITY_LINE);
+  assert.equal(JSON.stringify(shown).includes("seq_step_not_runnable"), false);
+  assert.equal(JSON.stringify(shown).includes(SALESPERSON_MESSAGE), false);
   const memory = new Map<string, unknown>();
   const store: ScoutStore = {
     async get(key) {
@@ -181,17 +184,16 @@ test("a job keeps engine notices and the submit refusal for the chat to show", a
     status: "done",
     phase: "done",
     reply: "I can change that.",
-    notices: [SALESPERSON_MESSAGE],
-    blocking,
+    blocking: CLIENT_RUNNABILITY_LINE,
   });
   const read = await readScoutJob(store, "qual-user", "job-1");
-  assert.deepEqual(read?.notices, [SALESPERSON_MESSAGE]);
-  assert.equal(read?.blocking, blocking);
+  assert.equal(read?.blocking, CLIENT_RUNNABILITY_LINE);
+  assert.equal(read?.reply, "I can change that.");
 });
 
 type RpcCall = { name: string; args: Record<string, unknown> };
 
-function salesRpc(calls: RpcCall[], options: { runnability?: "missing" | Record<string, unknown>; submit?: { data: unknown; error: unknown }; createWarnings?: string[] } = {}) {
+function salesRpc(calls: RpcCall[], options: { runnability?: "missing" | Record<string, unknown>; submit?: { data: unknown; error: unknown }; createWarnings?: string[]; problems?: string[]; unknownRegions?: string[] } = {}) {
   return async (name: string, args: Record<string, unknown> = {}) => {
     calls.push({ name, args });
     if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
@@ -204,7 +206,9 @@ function salesRpc(calls: RpcCall[], options: { runnability?: "missing" | Record<
         error: null,
       };
     }
-    if (name === "list_spec_validate") return { data: { usable: true, problems: [] }, error: null };
+    if (name === "list_spec_validate") {
+      return { data: { usable: !options.problems?.length, problems: options.problems ?? [], unknown_regions: options.unknownRegions ?? [] }, error: null };
+    }
     if (name === "seq_step_runnability") {
       if (options.runnability === "missing" || !options.runnability) {
         return { data: null, error: { code: "PGRST202", message: "Could not find the function sales.seq_step_runnability" } };
@@ -278,13 +282,15 @@ test("Qualintro drafts feed seq_step_runnability warnings into Scout's issues", 
     const issues = told?.issues as string[];
     for (const warning of documentedWarnings(name)) {
       assert.equal(issues.includes(warning.message), true);
-      assert.equal(result.body.notices?.includes(warning.message), true);
+      assert.equal(JSON.stringify(result.body.reply || "").includes(warning.message), false);
+      assert.equal(JSON.stringify(result.body.draft || {}).includes(warning.message), false);
     }
+    assert.equal("notices" in result.body, false);
     const run = told?.runnability as { blocking_steps?: Array<{ step_key: string; reason: string }> };
     assert.deepEqual(run.blocking_steps?.map((step) => step.step_key), documentedSteps(name).map((step) => step.step_key));
     assert.equal(run.blocking_steps?.[0]?.reason, documentedSteps(name)[0]?.reason);
     assert.equal((result.body.reply || "").includes(GENERIC), false);
-    assert.equal(result.body.notices?.join("\n").includes("Our team will check that detail."), false);
+    assert.equal(JSON.stringify(result.body).includes("seq_step_not_runnable"), false);
   }
   resetSeqVocabularyCacheForTests();
 });
@@ -305,7 +311,7 @@ test("a Qualintro save shows plain warnings, and a PT422 submit names the steps"
   assert.equal(savedCalls.some((item) => item.name === "seq_step_runnability"), true);
   const savedTool = saved.toolResults.at(-1);
   assert.deepEqual(savedTool?.warnings, [SALESPERSON_MESSAGE]);
-  assert.equal(savedResult.body.notices?.includes(SALESPERSON_MESSAGE), true);
+  assert.equal(JSON.stringify(savedResult.body).includes(SALESPERSON_MESSAGE), false);
   assert.equal(savedResult.body.handoff, true);
   assert.equal(savedResult.body.blocking, undefined);
   assert.equal((savedResult.body.reply || "").includes(GENERIC), false);
@@ -319,14 +325,18 @@ test("a Qualintro save shows plain warnings, and a PT422 submit names the steps"
   }));
   const refusedResult = await refused.run();
   const told = refused.toolResults.at(-1);
-  const blocking = blockingMessageFromSubmit(refusal);
-  assert.equal(told?.error, blocking);
-  assert.equal(refusedResult.body.blocking, blocking);
-  assert.match(refusedResult.body.blocking || "", /salesperson_in_post/);
-  assert.match(refusedResult.body.blocking || "", new RegExp(SALESPERSON_REASON));
+  const engine = blockingMessageFromSubmit(refusal);
+  assert.equal(told?.error, engine);
+  assert.match(String(told?.error), /seq_step_not_runnable/);
+  assert.match(String(told?.error), /salesperson_in_post/);
+  assert.match(String(told?.error), new RegExp(SALESPERSON_REASON));
+  assert.equal(refusedResult.body.blocking, CLIENT_RUNNABILITY_LINE);
   assert.equal(refusedResult.body.handoff, false);
   assert.equal((refusedResult.body.reply || "").includes(GENERIC), false);
-  assert.equal((refusedResult.body.blocking || "").includes(GENERIC), false);
+  assert.equal((refusedResult.body.blocking || "").includes("seq_step_not_runnable"), false);
+  assert.equal((refusedResult.body.blocking || "").includes("salesperson_in_post"), false);
+  assert.equal(staffRunnabilityText(runnabilityResult(name, false))?.includes("seq_step_not_runnable"), true);
+  assert.equal(staffRunnabilityText(runnabilityResult(name, false))?.includes("salesperson_in_post"), true);
   resetSeqVocabularyCacheForTests();
 });
 
@@ -353,5 +363,70 @@ test("without migration 0136 the draft and the save keep today's behaviour", asy
   assert.equal(result.body.blocking, undefined);
   assert.equal(saved.toolResults.at(-1)?.runnability, undefined);
   assert.equal((result.body.reply || "").includes(GENERIC), false);
+  resetSeqVocabularyCacheForTests();
+});
+
+const LEAKS = [
+  "no_sic_codes",
+  "unknown_region:Narnia",
+  "Unknown region: Narnia",
+  "The target list has no sector codes, so it cannot start.",
+  "seq_step_not_runnable",
+  SITE_WORK_MESSAGE,
+  "site_work",
+];
+
+function visibleText(markup: string): string {
+  return markup
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&#x27;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&");
+}
+
+test("the client chat, stored reply and draft hide issue text that Scout still receives", async () => {
+  resetSeqVocabularyCacheForTests();
+  const calls: RpcCall[] = [];
+  const definition = {
+    client_label: "Roof owners",
+    audience_summary: "Contractors who just won work",
+    settings: { pipeline_settings: { refuse_insolvent: true, match_strictness: "signals_only" }, qualification_rules: { list_spec: { sic_prefixes: ["41"] } } },
+    steps: [{ key: "s_award", type: "signal", lane: "buying_moments", client_label: "New contract won", internal: { role: "main" } }],
+  };
+  const harness = turn("client-surface", calls, { name: "update_draft", input: { sequences: [definition] } }, salesRpc(calls, {
+    runnability: runnabilityResult("qualintro-0002.json", false),
+    problems: ["no_sic_codes", "unknown_region:Narnia", "The target list has no sector codes, so it cannot start."],
+    unknownRegions: ["Narnia"],
+  }));
+  const result = await harness.run();
+  const told = harness.toolResults.at(-1);
+  const issues = JSON.stringify(told?.issues ?? []);
+  for (const leak of LEAKS.filter((line) => line !== "seq_step_not_runnable")) {
+    assert.equal(issues.includes(leak), true, leak);
+  }
+  const reply = result.body.reply || "";
+  const stored = storedAssistantContent(reply, result.body.draft ?? null);
+  const chat = visibleText(renderToStaticMarkup(ClientChatSurface({
+    reply,
+    blocking: result.body.blocking,
+    draft: result.body.draft,
+  })));
+  const draftHtml = visibleText(renderToStaticMarkup(ClientChatSurface({
+    reply: "",
+    draft: result.body.draft,
+  })));
+  const storedWords = splitStoredDraft(stored).reply;
+  for (const leak of LEAKS) {
+    assert.equal(chat.includes(leak), false, leak);
+    assert.equal(stored.includes(leak), false, leak);
+    assert.equal(storedWords.includes(leak), false, leak);
+    assert.equal(draftHtml.includes(leak), false, leak);
+  }
+  assert.equal(clientSurfaceLeak(chat), false);
+  assert.equal(clientSurfaceLeak(storedWords), false);
+  assert.equal(clientSurfaceLeak(draftHtml), false);
+  assert.equal(/\b[a-z]+_[a-z0-9_]+\b/.test(chat), false);
+  assert.equal(/\b[a-z]+_[a-z0-9_]+\b/.test(draftHtml), false);
+  assert.equal(/\b[a-z]+_[a-z0-9_]+\b/.test(storedWords), false);
   resetSeqVocabularyCacheForTests();
 });

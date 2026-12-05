@@ -88,6 +88,40 @@ type SpeechRec = {
 };
 type SavedSequence = { ref: string; label: string; steps: string[] };
 
+export function ScoutDraftPanel({ draft }: { draft: ScoutDraft }) {
+  return (
+    <>
+      {draft.audience ? <p className="text-sm break-words text-muted">{draft.audience}</p> : null}
+      <DraftSteps steps={draft.steps} />
+      <DraftChoices choices={draft.choices} />
+    </>
+  );
+}
+
+/** Reply, the plain submit line, and the draft. Issue text is not a prop. */
+export function ClientChatSurface({
+  reply,
+  blocking,
+  draft,
+}: {
+  reply: string;
+  blocking?: string | null;
+  draft?: ScoutDraft | null;
+}) {
+  return (
+    <div>
+      {blocking ? <Notice tone="danger">{blocking}</Notice> : null}
+      {reply ? <ScoutMarkdown text={reply} /> : null}
+      {draft ? (
+        <section aria-label="Lead pipeline draft">
+          <h3>{draft.name || "Draft lead pipeline"}</h3>
+          <ScoutDraftPanel draft={draft} />
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
 function DraftChoices({ choices }: { choices?: string[] }) {
   if (!choices?.length) return null;
   return (
@@ -193,7 +227,6 @@ export function ScoutChat({
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [confirmNew, setConfirmNew] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
-  const [engineNotices, setEngineNotices] = useState<string[]>([]);
   const [engineBlock, setEngineBlock] = useState<string | null>(null);
   const [booting, setBooting] = useState(true);
   const [mounted, setMounted] = useState(false);
@@ -263,8 +296,7 @@ export function ScoutChat({
     if (!historyMode.current && userId && clientId) localStorage.setItem(storageKey(userId, clientId), JSON.stringify(next));
   }
 
-  function applyReply(history: ChatMessage[], body: { reply?: string; suggestions?: string[]; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[]; draft?: ScoutDraft | null; notices?: string[]; blocking?: string }) {
-    setEngineNotices(body.notices ?? []);
+  function applyReply(history: ChatMessage[], body: { reply?: string; suggestions?: string[]; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[]; draft?: ScoutDraft | null; blocking?: string }) {
     setEngineBlock(body.blocking?.trim() ? body.blocking : null);
     const split = splitSuggestions(stripForClient(body.reply || ""));
     const prior = history.map((item) => ({ ...item, suggestions: undefined }));
@@ -339,7 +371,7 @@ export function ScoutChat({
       }
       if (stale()) return "superseded";
       if (jobResponse.status === 401 || jobResponse.status === 404) return "failed";
-      const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[]; draft?: ScoutDraft | null; notices?: string[]; blocking?: string };
+      const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[]; draft?: ScoutDraft | null; blocking?: string };
       const reply = scoutJobReply(job.reply);
       if (job.draft) setLiveDraft(job.draft);
       setHomework(homeworkVisible(job));
@@ -366,16 +398,14 @@ export function ScoutChat({
         if (stale() || await reconcileHistory()) return "superseded";
         setBuilding(false);
         setHomework(false);
-        const notices = Array.isArray(job.notices) ? job.notices.filter((line) => typeof line === "string" && line.trim()) : [];
         const blocking = typeof job.blocking === "string" && job.blocking.trim() ? job.blocking : undefined;
-        if ((!reply || isFailedReply(reply)) && !blocking && notices.length === 0) return "failed";
+        if ((!reply || isFailedReply(reply)) && !blocking) return "failed";
         applyReply(history, {
           reply: reply && !isFailedReply(reply) ? reply : "",
           suggestions: job.suggestions,
           handoff: job.handoff,
           sequences: job.sequences,
           draft: job.draft,
-          notices,
           blocking,
         });
         forgetTurn();
@@ -393,7 +423,6 @@ export function ScoutChat({
     setBuilding(false);
     setHomework(false);
     setWaiting(true);
-    setEngineNotices([]);
     setEngineBlock(null);
     inFlight.current = true;
     let paused = false;
@@ -985,8 +1014,7 @@ export function ScoutChat({
         {intro === "loading" ? <p className="text-sm text-muted">Loading your chat…</p> : null}
         {intro === "v1" ? <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p> : null}
         {banner ? <p className="text-sm text-muted">{banner}</p> : null}
-        {engineBlock ? <Notice tone="danger">{engineBlock}</Notice> : null}
-        {engineNotices.map((line, index) => <p key={`${index}-${line}`} className="text-sm">{line}</p>)}
+        {engineBlock ? <ClientChatSurface reply="" blocking={engineBlock} /> : null}
         {hasMore ? (
           <button type="button" className="text-sm text-muted underline" onClick={() => void loadEarlier()} disabled={loadingEarlier}>
             {loadingEarlier ? "Loading earlier…" : "Load earlier"}
@@ -1050,9 +1078,7 @@ export function ScoutChat({
             <button type="button" className="shrink-0 text-sm text-muted underline" onClick={() => setDraftOpen(false)}>Hide</button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
-            {liveDraft.audience ? <p className="text-sm break-words text-muted">{liveDraft.audience}</p> : null}
-            <DraftSteps steps={liveDraft.steps} />
-            <DraftChoices choices={liveDraft.choices} />
+            <ScoutDraftPanel draft={liveDraft} />
           </div>
         </section>
       ) : null}
@@ -1070,9 +1096,7 @@ export function ScoutChat({
           </button>
           {draftOpen ? (
             <div className="max-h-36 overflow-y-auto px-4 pb-3">
-              {liveDraft.audience ? <p className="text-sm break-words text-muted">{liveDraft.audience}</p> : null}
-              <DraftSteps steps={liveDraft.steps} />
-              <DraftChoices choices={liveDraft.choices} />
+              <ScoutDraftPanel draft={liveDraft} />
             </div>
           ) : null}
         </section>

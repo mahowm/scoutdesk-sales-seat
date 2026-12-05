@@ -31,7 +31,7 @@ import { guardClientText } from "@/lib/scout/v2/guard";
 import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { finishAlignment } from "@/lib/scout/v2/align";
 import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";
-import { blockingMessageFromSubmit, loadStepRunnability, runnabilityFromSave, type StepRunnabilityPreview } from "@/lib/scout/v2/runnability";
+import { blockingMessageFromSubmit, CLIENT_RUNNABILITY_LINE, loadStepRunnability, runnabilityFromSave, type StepRunnabilityPreview } from "@/lib/scout/v2/runnability";
 import { withCoverageSnapshot } from "@/lib/scout/v2/coverage";
 import { mirrorEmptyProfileFields } from "@/lib/scout/v2/profile-mirror";
 import { readExplicitPipelineSettings } from "@/lib/scout/v2/pipeline-settings";
@@ -84,9 +84,7 @@ export type ScoutTurnResult = {
   playbook?: "v1" | "v2";
   sequences?: Array<{ ref: string; label: string; steps: string[] }>;
   draft?: ScoutDraft | null;
-  /** Engine warnings, copied through with no rewriting. */
-  notices?: string[];
-  /** A submit or save refusal, shown as a blocking message. */
+  /** A client-safe line when submit is refused. Issue text never goes here. */
   blocking?: string;
 };
 };
@@ -145,11 +143,12 @@ async function saveHandoff(
   sessionId: string | null,
   beforeSubmit?: (saved: Array<{ ref: string; label: string; steps: string[] }>) => Promise<void>,
   stepLabels: (sequence: HandoffSequence) => string[] = clientStepLabels,
-): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; warnings: string[]; submitError: string | null; runnability: Record<string, unknown> | null }> {
+): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; warnings: string[]; submitError: string | null; runnabilitySubmit: boolean; runnability: Record<string, unknown> | null }> {
   const saved: Array<{ ref: string; label: string; steps: string[] }> = [];
   const pending: Array<{ versionId: string; payload: { sequences: HandoffSequence[] } }> = [];
   const warnings: string[] = [];
   let submitError: string | null = null;
+  let runnabilitySubmit = false;
   let runnability: Record<string, unknown> | null = null;
   let submitted = true;
   for (const raw of handoffPayloads(sequences)) {
@@ -208,12 +207,13 @@ async function saveHandoff(
       submitted = false;
       const message = typeof sent.error.message === "string" ? sent.error.message : "";
       const refused = blockingMessageFromSubmit(sent.error);
+      runnabilitySubmit = refused !== null;
       submitError = contactOrderRejected(message) ? "The lead pipeline was not saved." : (refused || message || "The lead pipeline was not saved.");
     } else {
       warnings.push(...plainRpcStrings(sent.data));
     }
   }
-  return { saved, submitted, warnings, submitError, runnability };
+  return { saved, submitted, warnings, submitError, runnabilitySubmit, runnability };
 }
 
 type ScoutReady = {
@@ -519,11 +519,9 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   };
   const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; duplicate: boolean } | null } = { current: null };
   let toolFailed = false;
-  const notices: string[] = [];
   let blocking: string | null = null;
   const withEngine = (body: ScoutTurnResult["body"]): ScoutTurnResult["body"] => ({
     ...(liveDraft ? { ...body, draft: liveDraft } : body),
-    ...(notices.length ? { notices: [...notices] } : {}),
     ...(blocking ? { blocking } : {}),
   });
   const confirmSaved = (rows: Array<{ label?: string; ref?: string }>) => (playbook === "v2" ? V2_SAVED_LINE : savedReviewConfirmation(rows));
@@ -593,7 +591,6 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             const issues = [...aligned.issues];
             for (const line of preview.issues) if (!issues.includes(line)) issues.push(line);
             if (aligned.error && !issues.includes(aligned.error)) issues.unshift(aligned.error);
-            for (const line of issues) if (!notices.includes(line)) notices.push(line);
             const runnability = preview.result ? { runnability: preview.result } : {};
             if (aligned.error) return { ok: false, shown: false, error: aligned.error, issues, ...runnability };
             const parsed = visibleDraft(aligned.sequence);
@@ -668,15 +665,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               explicitSettings,
               mode: "save",
             });
-            if (aligned.issues.length) {
-              for (const line of aligned.issues) if (!notices.includes(line)) notices.push(line);
-            }
             if (aligned.error) {
               const preview = await loadStepRunnability(supabase, sequences[0], actAs);
-              for (const line of preview.issues) if (!notices.includes(line)) notices.push(line);
               const issues = [aligned.error, ...preview.issues.filter((line) => line !== aligned.error)];
               toolFailed = true;
-              blocking = aligned.error;
               return { ok: false, error: aligned.error, issues, ...(preview.result ? { runnability: preview.result } : {}) };
             }
             const resolved = await resolveSignalIds(salesCall, signalIdsIn(aligned.sequence));
@@ -684,9 +676,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               ensureInsolvencySources(applySignalResolution(aligned.sequence, resolved), vocabulary?.insolvency_sources_active === true),
               { listSpecUsable: aligned.listSpecUsable },
             );
-            const preview = await loadStepRunnability(supabase, sequences[0], actAs);
-            for (const line of preview.issues) if (!notices.includes(line)) notices.push(line);
-            savePreview = preview;
+            savePreview = await loadStepRunnability(supabase, sequences[0], actAs);
           }
           if (sequences.length === 0) {
             toolFailed = true;
@@ -720,19 +710,19 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               rememberReply,
               playbook === "v2" ? (sequence) => (Array.isArray(sequence.steps) ? sequence.steps.map(clientVisibleStep).filter(Boolean) : []) : undefined,
             );
-            if (saved.warnings.length) {
-              for (const line of saved.warnings) if (!notices.includes(line)) notices.push(line);
-            }
             const runnability = saved.runnability || savePreview.result;
+            const issueLines = [...savePreview.issues];
+            for (const line of saved.warnings) if (!issueLines.includes(line)) issueLines.push(line);
             const engine = {
-              ...(savePreview.issues.length ? { issues: savePreview.issues } : {}),
+              ...(issueLines.length ? { issues: issueLines } : {}),
+              ...(saved.warnings.length ? { warnings: saved.warnings } : {}),
               ...(runnability ? { runnability } : {}),
             };
             if (saved.submitError) {
               toolFailed = true;
-              blocking = saved.submitError;
+              blocking = saved.runnabilitySubmit ? CLIENT_RUNNABILITY_LINE : null;
               savedBox.current = null;
-              return { ok: false, error: saved.submitError, warnings: saved.warnings, ...engine };
+              return { ok: false, error: saved.submitError, ...engine };
             }
             blocking = null;
             savedBox.current = { saved: saved.saved, submitted: saved.submitted, duplicate: false };
@@ -744,7 +734,6 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             return {
               ok: saved.saved.length > 0,
               submitted: saved.submitted,
-              warnings: saved.warnings,
               sequences: saved.saved.map((item) => ({ ref: item.ref, label: item.label })),
               ...engine,
             };
@@ -815,8 +804,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         status: 200,
         body: {
           ...withSuggestions(stripForClient(extracted.visible), { handoff: false, manual: true }),
-          blocking: saved.submitError,
-          ...(saved.warnings.length ? { notices: saved.warnings } : {}),
+          ...(saved.runnabilitySubmit ? { blocking: CLIENT_RUNNABILITY_LINE } : {}),
         },
       };
     }
@@ -827,17 +815,9 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         handoff: saved.submitted,
         manual: false,
         sequences: saved.saved,
-        ...(saved.warnings.length ? { notices: saved.warnings } : {}),
       }),
     };
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : "";
-    if (detail.trim() && detail !== "The lead pipeline was not saved.") {
-      return {
-        status: 200,
-        body: { ...withSuggestions(stripForClient(extracted.visible), { handoff: false, manual: true }), blocking: detail },
-      };
-    }
+  } catch {
     return {
       status: 200,
       body: withSuggestions(`${withoutUnsavedClaims(stripForClient(extracted.visible), false)}\n\nScout could not save that lead pipeline. You can fill in the form instead.`.trim(), {

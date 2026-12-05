@@ -10,6 +10,11 @@ import { appendDraftFence } from "@/lib/scout/v2/draft";
 import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
 import { publicEnv } from "@/lib/supabase/env";
 
+/** The assistant text we store. Issue lines are not part of it. */
+export function storedAssistantContent(reply: string, draft: Parameters<typeof appendDraftFence>[1]): string {
+  return appendDraftFence(reply, draft ?? null);
+}
+
 export const BUILDING_DRAFT = "Building your draft lead pipeline…";
 export const STALE_JOB_MS = 120_000;
 export const STALE_JOB_ERROR = "Scout could not reply just now. You can fill in the form instead.";
@@ -27,9 +32,7 @@ export type ScoutJob = {
   sequences?: Array<{ ref: string; label: string; steps: string[] }>;
   suggestions?: string[];
   draft?: { name: string; audience: string; steps: Array<{ label: string; role: string | null }> } | null;
-  /** Engine warnings, copied through with no rewriting. */
-  notices?: string[];
-  /** A submit or save refusal, shown as a blocking message. */
+  /** A client-safe line when submit is refused. Issue text never goes here. */
   blocking?: string;
 };
 
@@ -166,9 +169,7 @@ export async function executeScoutJob(input: {
   const sequences = result.body.sequences ?? [];
   const saved = sequences.length > 0 && !result.body.blocking;
   const split = splitSuggestions(stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || "")));
-  const engineLines = [...(result.body.notices ?? [])];
-  if (result.body.blocking) engineLines.push(result.body.blocking);
-  const storedReply = [split.reply, ...engineLines].filter((line) => line.trim()).join("\n\n");
+  const storedReply = split.reply;
   if (scoutHistoryEnabled(env) && opened.sessionId && storedReply && !isFailedReply(storedReply)) {
     const loaded = await supabase.schema("sales").rpc(
       SCOUT_HISTORY_RPC.get,
@@ -182,7 +183,7 @@ export async function executeScoutJob(input: {
         sessionId: opened.sessionId,
         actAs: opened.actAs,
         clientMsgId: assistantClientMsgId(input.jobId),
-        content: appendDraftFence(storedReply, result.body.draft ?? null),
+        content: storedAssistantContent(storedReply, result.body.draft ?? null),
         suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
       });
     }
@@ -198,7 +199,6 @@ export async function executeScoutJob(input: {
     playbook: opened.playbook,
     sequences: result.body.sequences,
     draft: result.body.draft ?? null,
-    ...(result.body.notices?.length ? { notices: result.body.notices } : {}),
     ...(result.body.blocking ? { blocking: result.body.blocking } : {}),
   });
 }

@@ -19,6 +19,9 @@ export type StepRunnabilityPreview = {
 
 const FIX_HINT = "Connect one of the step's sources, mark the step optional (internal.optional = true), or remove it.";
 
+/** Shown in the client chat when submit is refused. No step keys and no engine text. */
+export const CLIENT_RUNNABILITY_LINE = "I need to sort out a couple of steps before this can go to our team.";
+
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
@@ -89,9 +92,24 @@ export function submitErrorFields(error: unknown): { code: string; message: stri
   };
 }
 
+/** The engine message plus each step, for Scout and for the staff review page. */
+export function staffRunnabilityText(data: unknown): string | null {
+  const row = record(data);
+  if (!row) return null;
+  const steps = blockingStepsFrom(row.blocking_steps);
+  if (steps.length === 0) return null;
+  const keys = steps.map((step) => step.step_key).filter(Boolean);
+  const head = `seq_step_not_runnable: required step(s) ${keys.join(", ")} cannot run in the engine, so this version cannot be submitted`;
+  const reasons = steps.map((step) => {
+    const name = step.step_key || step.step_type || "step";
+    return step.reason ? `${name}: ${step.reason}` : name;
+  });
+  return [head, ...reasons].join(" ");
+}
+
 /**
  * A PT422 `seq_step_not_runnable` refusal, with each blocking step's reason.
- * Null for every other error, so callers keep today's message.
+ * This is for Scout's tool result and the staff review page. Null for every other error.
  */
 export function blockingMessageFromSubmit(error: unknown): string | null {
   const fields = submitErrorFields(error);
@@ -114,6 +132,20 @@ export function blockingMessageFromSubmit(error: unknown): string | null {
 /** The `runnability` object on a save result. Null when that key is absent. */
 export function runnabilityFromSave(data: unknown): Record<string, unknown> | null {
   return record(record(data)?.runnability);
+}
+
+/** A saved version. Missing on live before 0136, which returns null and does not throw. */
+export async function loadVersionRunnability(supabase: RpcClient, versionId: string): Promise<Record<string, unknown> | null> {
+  if (!SALES_PIPELINE_RPC_ENABLED || !versionId) return null;
+  try {
+    const { data, error } = await supabase.schema("sales").rpc(SALES_PIPELINE_RPC.seqStepRunnability, {
+      p_version_id: versionId,
+    });
+    if (error || !record(data)) return null;
+    return record(data);
+  } catch {
+    return null;
+  }
 }
 
 export async function loadStepRunnability(

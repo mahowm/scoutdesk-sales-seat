@@ -18,6 +18,7 @@ import {
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { INSOLVENCY_INACTIVE_LINE, INSOLVENCY_STEP_KEY } from "@/lib/scout/v2/pipeline-settings";
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
+import { loadVersionRunnability, staffRunnabilityText } from "@/lib/scout/v2/runnability";
 import { getSeqVocabulary } from "@/lib/scout/v2/vocabulary";
 import {
   loadVersionSourceCoverage,
@@ -63,6 +64,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   const [liveCoverage, setLiveCoverage] = useState<ThinCoverage | "unknown" | null>(null);
   const [snapshot, setSnapshot] = useState<ThinCoverage | null>(null);
   const [insolvencySourcesActive, setInsolvencySourcesActive] = useState(false);
+  const [runnabilityNote, setRunnabilityNote] = useState<string | null>(null);
   const [reviewRaw, setReviewRaw] = useState<unknown[]>([]);
   const [diff, setDiff] = useState<DiffLine[]>([]);
   const [showSources, setShowSources] = useState(false);
@@ -96,6 +98,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         setSnapshot(readStoredCoverage(reviewVersion));
         setLiveCoverage(null);
         void loadVersionSourceCoverage(supabase, versionId).then((next) => setLiveCoverage(next));
+        void loadVersionRunnability(supabase, versionId).then((next) => setRunnabilityNote(staffRunnabilityText(next)));
         void getSeqVocabulary(supabase).then((vocabulary) => setInsolvencySourcesActive(vocabulary.insolvency_sources_active));
         if (review) {
           setSteps(review.steps);
@@ -137,6 +140,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   return (
     <AdminPage title={title} description={refLine || "Review this version against the one that is live."}>
       <Link href="/admin/lead-pipelines" className="text-sm text-muted">All versions</Link>
+      {runnabilityNote ? <Notice tone="warn"><p>{runnabilityNote}</p></Notice> : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {message ? <Notice tone="good">{message}</Notice> : null}
       {own ? <Notice>You submitted this. You can still approve it.</Notice> : null}
