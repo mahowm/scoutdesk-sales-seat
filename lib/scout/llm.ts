@@ -309,7 +309,9 @@ export async function completeScout(input: {
       let saved = false;
       for (const tool of turn.tools) {
         const result = await input.onTool(tool);
-        if (tool.name === "submit_sequences" && result && typeof result === "object" && (result as { ok?: boolean }).ok === true) saved = true;
+        const row = result && typeof result === "object" ? result as { ok?: boolean; warnings?: unknown; issues?: unknown } : null;
+        const engineNotes = (Array.isArray(row?.warnings) && row.warnings.length > 0) || (Array.isArray(row?.issues) && row.issues.length > 0);
+        if (tool.name === "submit_sequences" && row?.ok === true && !engineNotes) saved = true;
         results.push({
           type: "tool_result",
           tool_use_id: tool.id,

@@ -31,6 +31,7 @@ import { guardClientText } from "@/lib/scout/v2/guard";
 import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { finishAlignment } from "@/lib/scout/v2/align";
 import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";
+import { blockingMessageFromSubmit, loadStepRunnability, runnabilityFromSave, type StepRunnabilityPreview } from "@/lib/scout/v2/runnability";
 import { withCoverageSnapshot } from "@/lib/scout/v2/coverage";
 import { mirrorEmptyProfileFields } from "@/lib/scout/v2/profile-mirror";
 import { readExplicitPipelineSettings } from "@/lib/scout/v2/pipeline-settings";
@@ -144,11 +145,12 @@ async function saveHandoff(
   sessionId: string | null,
   beforeSubmit?: (saved: Array<{ ref: string; label: string; steps: string[] }>) => Promise<void>,
   stepLabels: (sequence: HandoffSequence) => string[] = clientStepLabels,
-): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; warnings: string[]; submitError: string | null }> {
+): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; warnings: string[]; submitError: string | null; runnability: Record<string, unknown> | null }> {
   const saved: Array<{ ref: string; label: string; steps: string[] }> = [];
   const pending: Array<{ versionId: string; payload: { sequences: HandoffSequence[] } }> = [];
   const warnings: string[] = [];
   let submitError: string | null = null;
+  let runnability: Record<string, unknown> | null = null;
   let submitted = true;
   for (const raw of handoffPayloads(sequences)) {
     let payload = orderedHandoff(raw);
@@ -171,6 +173,8 @@ async function saveHandoff(
       throw new Error(contactOrderRejected(created.error.message) ? "The lead pipeline was not saved." : created.error.message);
     }
     warnings.push(...plainRpcStrings(created.data));
+    const savedRun = runnabilityFromSave(created.data);
+    if (savedRun) runnability = savedRun;
     const row = asRecord(created.data);
     const ref = typeof row?.ref === "string" ? row.ref : "";
     const versionId = typeof row?.version_id === "string" ? row.version_id : "";
@@ -202,12 +206,14 @@ async function saveHandoff(
     }
     if (sent.error) {
       submitted = false;
-      submitError = contactOrderRejected(sent.error.message) ? "The lead pipeline was not saved." : sent.error.message;
+      const message = typeof sent.error.message === "string" ? sent.error.message : "";
+      const refused = blockingMessageFromSubmit(sent.error);
+      submitError = contactOrderRejected(message) ? "The lead pipeline was not saved." : (refused || message || "The lead pipeline was not saved.");
     } else {
       warnings.push(...plainRpcStrings(sent.data));
     }
   }
-  return { saved, submitted, warnings, submitError };
+  return { saved, submitted, warnings, submitError, runnability };
 }
 
 type ScoutReady = {
@@ -576,20 +582,25 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             if (tool.name === "set_industry") return key ? { ok: true, industry_key: key } : { ok: false };
           }
           if (playbook === "v2" && tool.name === "update_draft") {
-            const aligned = await finishAlignment(draftSequence(tool.input), {
+            const sequence = draftSequence(tool.input);
+            const preview = await loadStepRunnability(supabase, sequence, actAs);
+            const aligned = await finishAlignment(sequence, {
               supabase,
               vocabulary: vocabulary ?? undefined,
               explicitSettings,
               mode: "draft",
             });
-            notices.push(...aligned.issues);
-            if (aligned.error && !aligned.issues.includes(aligned.error)) notices.push(aligned.error);
-            if (aligned.error) return { ok: false, shown: false, error: aligned.error, issues: [aligned.error] };
+            const issues = [...aligned.issues];
+            for (const line of preview.issues) if (!issues.includes(line)) issues.push(line);
+            if (aligned.error && !issues.includes(aligned.error)) issues.unshift(aligned.error);
+            for (const line of issues) if (!notices.includes(line)) notices.push(line);
+            const runnability = preview.result ? { runnability: preview.result } : {};
+            if (aligned.error) return { ok: false, shown: false, error: aligned.error, issues, ...runnability };
             const parsed = visibleDraft(aligned.sequence);
-            if (!parsed.draft) return { ok: false, shown: false, error: parsed.error, issues: aligned.issues };
+            if (!parsed.draft) return { ok: false, shown: false, error: parsed.error, issues, ...runnability };
             liveDraft = parsed.draft;
             hooks?.onDraft?.(parsed.draft);
-            return { ok: true, shown: true, issues: aligned.issues, draft: parsed.draft, ...(industryState.key ? { industry_key: industryState.key } : {}) };
+            return { ok: true, shown: true, issues, draft: parsed.draft, ...runnability, ...(industryState.key ? { industry_key: industryState.key } : {}) };
           }
           if (playbook === "v2" && (tool.name === "propose_memory_update" || tool.name === "confirm_memory_update")) {
             const row = asRecord(tool.input);
@@ -643,6 +654,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           }
           hooks?.onPhase?.("building");
           const sequences = sequencesFromTool(tool.input);
+          let savePreview: StepRunnabilityPreview = { available: false, issues: [], result: null };
           if (playbook === "v2") {
             const issue = submitCountIssue(sequences.length);
             if (issue) {
@@ -656,17 +668,25 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               explicitSettings,
               mode: "save",
             });
-            if (aligned.issues.length) notices.push(...aligned.issues);
+            if (aligned.issues.length) {
+              for (const line of aligned.issues) if (!notices.includes(line)) notices.push(line);
+            }
             if (aligned.error) {
+              const preview = await loadStepRunnability(supabase, sequences[0], actAs);
+              for (const line of preview.issues) if (!notices.includes(line)) notices.push(line);
+              const issues = [aligned.error, ...preview.issues.filter((line) => line !== aligned.error)];
               toolFailed = true;
               blocking = aligned.error;
-              return { ok: false, error: aligned.error };
+              return { ok: false, error: aligned.error, issues, ...(preview.result ? { runnability: preview.result } : {}) };
             }
             const resolved = await resolveSignalIds(salesCall, signalIdsIn(aligned.sequence));
             sequences[0] = withCoverageSnapshot(
               ensureInsolvencySources(applySignalResolution(aligned.sequence, resolved), vocabulary?.insolvency_sources_active === true),
               { listSpecUsable: aligned.listSpecUsable },
             );
+            const preview = await loadStepRunnability(supabase, sequences[0], actAs);
+            for (const line of preview.issues) if (!notices.includes(line)) notices.push(line);
+            savePreview = preview;
           }
           if (sequences.length === 0) {
             toolFailed = true;
@@ -700,12 +720,19 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               rememberReply,
               playbook === "v2" ? (sequence) => (Array.isArray(sequence.steps) ? sequence.steps.map(clientVisibleStep).filter(Boolean) : []) : undefined,
             );
-            if (saved.warnings.length) notices.push(...saved.warnings);
+            if (saved.warnings.length) {
+              for (const line of saved.warnings) if (!notices.includes(line)) notices.push(line);
+            }
+            const runnability = saved.runnability || savePreview.result;
+            const engine = {
+              ...(savePreview.issues.length ? { issues: savePreview.issues } : {}),
+              ...(runnability ? { runnability } : {}),
+            };
             if (saved.submitError) {
               toolFailed = true;
               blocking = saved.submitError;
               savedBox.current = null;
-              return { ok: false, error: saved.submitError, warnings: saved.warnings };
+              return { ok: false, error: saved.submitError, warnings: saved.warnings, ...engine };
             }
             blocking = null;
             savedBox.current = { saved: saved.saved, submitted: saved.submitted, duplicate: false };
@@ -719,6 +746,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               submitted: saved.submitted,
               warnings: saved.warnings,
               sequences: saved.saved.map((item) => ({ ref: item.ref, label: item.label })),
+              ...engine,
             };
           } catch (err) {
             toolFailed = true;

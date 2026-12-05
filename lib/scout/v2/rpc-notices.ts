@@ -1,7 +1,6 @@
 /**
  * Plain strings an engine RPC already returned.
- * Field names for the new runnability warnings are not fixed yet, so this
- * only copies strings. It does not decide which step failed.
+ * Save results put those strings on `warnings`. The words are not rewritten.
  */
 
 function record(value: unknown): Record<string, unknown> | null {

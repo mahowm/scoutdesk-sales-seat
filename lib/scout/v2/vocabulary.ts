@@ -20,6 +20,15 @@ export const V2_STEP_TYPES = [
 
 export type SeqProvider = { code: string; engine_ready: boolean };
 
+/** Type-level runnability from sales.seq_vocabulary().step_type_runnability. Absent before migration 0136. */
+export type StepTypeRunnability = {
+  has_engine_hook: boolean;
+  handled_by: string;
+  needs_source: boolean;
+  runnable_now: boolean;
+  reason: string;
+};
+
 export type SeqVocabulary = {
   lanes: string[];
   step_types: string[];
@@ -30,6 +39,8 @@ export type SeqVocabulary = {
   providers: SeqProvider[];
   /** True only when both insolvency feeds are engine-ready and connected. False today. */
   insolvency_sources_active: boolean;
+  /** Omitted when the vocabulary has no step_type_runnability yet. */
+  step_type_runnability?: Record<string, StepTypeRunnability>;
 };
 
 const TTL_MS = 10 * 60 * 1000;
@@ -40,7 +51,7 @@ export type RpcClient = {
   schema: (name: string) => {
     rpc: (fn: string, args?: Record<string, unknown>) => PromiseLike<{
       data: unknown;
-      error: { code?: string | null; message?: string | null } | null;
+      error: { code?: string | null; message?: string | null; details?: string | null } | null;
     }>;
   };
 };
@@ -133,6 +144,24 @@ function providersFrom(value: unknown, fallback: SeqProvider[]): SeqProvider[] {
   return out.length ? out : fallback;
 }
 
+function stepTypeRunnabilityFrom(value: unknown): Record<string, StepTypeRunnability> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const out: Record<string, StepTypeRunnability> = {};
+  for (const [type, meta] of Object.entries(value as Record<string, unknown>)) {
+    const name = type.trim();
+    const row = meta && typeof meta === "object" && !Array.isArray(meta) ? meta as Record<string, unknown> : null;
+    if (!name || !row) continue;
+    out[name] = {
+      has_engine_hook: row.has_engine_hook === true,
+      handled_by: typeof row.handled_by === "string" ? row.handled_by : "",
+      needs_source: row.needs_source === true,
+      runnable_now: row.runnable_now === true,
+      reason: typeof row.reason === "string" ? row.reason : "",
+    };
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** Null when the payload is not a vocabulary. */
 export function vocabularyFromPayload(data: unknown): SeqVocabulary | null {
   const row = data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : null;
@@ -145,6 +174,7 @@ export function vocabularyFromPayload(data: unknown): SeqVocabulary | null {
   const startModes = stringList(row.start_modes ?? row.startModes);
   const actions = stringList(row.watchlist_actions ?? row.watchlistActions);
   const links = stringList(row.link_kinds ?? row.linkKinds);
+  const stepTypeRunnability = stepTypeRunnabilityFrom(row.step_type_runnability);
   return {
     lanes: lanes.length ? lanes : base.lanes,
     step_types: stepTypes,
@@ -154,6 +184,7 @@ export function vocabularyFromPayload(data: unknown): SeqVocabulary | null {
     link_kinds: links.length ? links : base.link_kinds,
     providers: providersFrom(row.providers, base.providers),
     insolvency_sources_active: row.insolvency_sources_active === true,
+    ...(stepTypeRunnability ? { step_type_runnability: stepTypeRunnability } : {}),
   };
 }
 

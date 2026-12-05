@@ -5,15 +5,20 @@ import { jobKey, readScoutJob, scoutJobResponse } from "@/lib/scout/jobs";
 import { isFailedReply } from "@/lib/scout/recover";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";
-import { resetSeqVocabularyCacheForTests } from "@/lib/scout/v2/vocabulary";
+import { blockingMessageFromSubmit, issuesFromRunnability } from "@/lib/scout/v2/runnability";
+import { buildV2Tools, stepTypeRunnabilityClause } from "@/lib/scout/v2/tools";
+import { fallbackVocabulary, resetSeqVocabularyCacheForTests, vocabularyFromPayload } from "@/lib/scout/v2/vocabulary";
 import type { ScoutStore } from "@/lib/scout/idempotency";
 
-const SAVE_WARNING = "Engine warning: coverage is thin for FullEnrich on this lead pipeline.";
-const DRAFT_ISSUE = "Engine draft issue: signal coverage is not ready.";
-const SUBMIT_ERROR = "Engine refused submit: a required step has no runnable source.";
 const GENERIC = "Scout could not save that lead pipeline. You can fill in the form instead.";
-
 const FIXTURES = ["qualintro-0002.json", "qualintro-0004.json"] as const;
+
+const SITE_WORK_REASON = "site_work has no source the engine can run.";
+const SITE_CHECK_REASON = "site_check has no source the engine can run.";
+const SALESPERSON_REASON = "salesperson_in_post has no source the engine can run.";
+const SITE_WORK_MESSAGE = "site_work cannot run yet.";
+const SITE_CHECK_MESSAGE = "site_check cannot run yet.";
+const SALESPERSON_MESSAGE = "salesperson_in_post cannot run yet.";
 
 function fixture(name: string): Record<string, unknown> {
   return JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8")) as Record<string, unknown>;
@@ -26,33 +31,142 @@ function marker(definition: Record<string, unknown>): string {
   return style;
 }
 
-test("mocked engine strings are copied off a Qualintro payload without being rewritten", () => {
+/** The blocking steps migration 0136 recorded for these two payloads. */
+function documentedSteps(name: string) {
+  if (name === "qualintro-0002.json") {
+    return [
+      { step_key: "site_work", step_type: "signal", reason: SITE_WORK_REASON },
+      { step_key: "site_check", step_type: "research", reason: SITE_CHECK_REASON },
+    ];
+  }
+  return [{ step_key: "salesperson_in_post", step_type: "signal", reason: SALESPERSON_REASON }];
+}
+
+function documentedWarnings(name: string) {
+  if (name === "qualintro-0002.json") {
+    return [
+      { code: "required_step_not_runnable", step_key: "site_work", required: true, message: SITE_WORK_MESSAGE },
+      { code: "required_step_not_runnable", step_key: "site_check", required: true, message: SITE_CHECK_MESSAGE },
+    ];
+  }
+  return [{ code: "required_step_not_runnable", step_key: "salesperson_in_post", required: true, message: SALESPERSON_MESSAGE }];
+}
+
+function runnabilityResult(name: string, submittable: boolean) {
+  const blocking = submittable ? [] : documentedSteps(name);
+  const warnings = submittable
+    ? [{ code: "optional_step_not_runnable", step_key: "salesperson_in_post", required: false, message: SALESPERSON_MESSAGE }]
+    : documentedWarnings(name);
+  return {
+    mode: "payload" as const,
+    version_id: null,
+    sequence_id: null,
+    version: null,
+    version_status: null,
+    submittable,
+    contact_order_ok: true,
+    runnable_pending: false,
+    blocking_steps: blocking,
+    counts: { steps: blocking.length, runnable_now: 0, runnable_pending: 0, your_team: 0, not_runnable: blocking.length },
+    warnings,
+    steps: blocking.map((step) => ({
+      step_key: step.step_key,
+      step_type: step.step_type,
+      required: true,
+      has_engine_hook: step.step_type !== "assign_bdm",
+      handled_by: "engine",
+      needs_source: step.step_type === "signal",
+      runnable: false,
+      runnable_now: false,
+      runnable_pending: false,
+      runnable_sources: [],
+      other_sources: [{ source_kind: "directory", code: "example", state: "not_runnable", status: "not_connected" }],
+      reason: step.reason,
+    })),
+    checked_at: "2026-12-05T13:00:00.000Z",
+  };
+}
+
+function submitRefusal(name: string) {
+  const steps = documentedSteps(name);
+  const keys = steps.map((step) => step.step_key).join(", ");
+  return {
+    code: "PT422",
+    message: `seq_step_not_runnable: required step(s) ${keys} cannot run in the engine, so this version cannot be submitted`,
+    details: JSON.stringify(steps),
+  };
+}
+
+test("vocabulary keeps step_type_runnability and still parses when it is absent", () => {
+  const withField = vocabularyFromPayload({
+    step_types: ["signal", "assign_bdm"],
+    step_type_runnability: {
+      signal: { has_engine_hook: true, handled_by: "engine", needs_source: true, runnable_now: false, reason: "The signal switch is off." },
+      assign_bdm: { has_engine_hook: false, handled_by: "your_team", needs_source: false, runnable_now: true, reason: "Your team handles this step." },
+    },
+  });
+  assert.equal(withField?.step_type_runnability?.signal.has_engine_hook, true);
+  assert.equal(withField?.step_type_runnability?.signal.needs_source, true);
+  assert.equal(withField?.step_type_runnability?.signal.runnable_now, false);
+  assert.equal(withField?.step_type_runnability?.signal.reason, "The signal switch is off.");
+  assert.equal(withField?.step_type_runnability?.assign_bdm.handled_by, "your_team");
+  assert.equal(withField?.step_type_runnability?.assign_bdm.runnable_now, true);
+  const clause = stepTypeRunnabilityClause(withField || fallbackVocabulary());
+  assert.match(clause, /step_type_runnability/);
+  assert.match(clause, /runnable_now false/);
+  const tools = buildV2Tools(withField || fallbackVocabulary());
+  assert.match(String(tools.find((tool) => tool.name === "update_draft")?.description), /step_type_runnability/);
+  const without = vocabularyFromPayload({ step_types: ["signal"] });
+  assert.equal(without?.step_type_runnability, undefined);
+  assert.equal(stepTypeRunnabilityClause(without || fallbackVocabulary()), "");
+  assert.equal(stepTypeRunnabilityClause(fallbackVocabulary()), "");
+  assert.equal(String(buildV2Tools().find((tool) => tool.name === "submit_sequences")?.description).includes("step_type_runnability"), false);
+});
+
+test("a PT422 submit names each blocking step and keeps the engine reason", () => {
+  const error = submitRefusal("qualintro-0002.json");
+  const shown = blockingMessageFromSubmit(error);
+  assert.ok(shown);
+  assert.equal(shown?.startsWith(error.message), true);
+  assert.match(shown || "", new RegExp(SITE_WORK_REASON));
+  assert.match(shown || "", new RegExp(SITE_CHECK_REASON));
+  assert.match(shown || "", /site_work/);
+  assert.match(shown || "", /site_check/);
+  assert.equal(blockingMessageFromSubmit({ code: "22023", message: "Something else." }), null);
+  assert.equal(isFailedReply(shown || ""), false);
+  const issues = issuesFromRunnability(runnabilityResult("qualintro-0002.json", false));
+  assert.equal(issues.includes(SITE_WORK_MESSAGE), true);
+  assert.equal(issues.includes(SITE_CHECK_MESSAGE), true);
+  assert.match(issues.join(" "), /internal\.optional = true/);
+});
+
+test("save warnings are the plain strings, copied off the Qualintro payload", () => {
   for (const name of FIXTURES) {
     const definition = fixture(name);
-    const mocked = {
-      warnings: [SAVE_WARNING],
-      issues: [{ message: DRAFT_ISSUE }],
-      problems: [SUBMIT_ERROR],
+    const result = runnabilityResult(name, false);
+    const save = {
+      applied: true,
+      warnings: result.warnings.map((item) => item.message),
+      runnability: result,
       handoff: definition,
     };
-    assert.deepEqual(plainRpcStrings(mocked), [SAVE_WARNING, DRAFT_ISSUE, SUBMIT_ERROR]);
-    assert.equal(JSON.stringify(mocked.handoff), JSON.stringify(definition));
+    assert.deepEqual(plainRpcStrings(save), save.warnings);
+    assert.equal(JSON.stringify(save.handoff), JSON.stringify(definition));
   }
-  assert.equal(isFailedReply(SUBMIT_ERROR), false);
-  assert.equal(isFailedReply(SAVE_WARNING), false);
 });
 
 test("a job keeps engine notices and the submit refusal for the chat to show", async () => {
+  const blocking = blockingMessageFromSubmit(submitRefusal("qualintro-0004.json")) || "";
   const shown = scoutJobResponse({
     userId: "qual-user",
     status: "done",
     phase: "done",
     reply: "I can change that.",
-    notices: [SAVE_WARNING],
-    blocking: SUBMIT_ERROR,
+    notices: [SALESPERSON_MESSAGE],
+    blocking,
   });
-  assert.deepEqual(shown.notices, [SAVE_WARNING]);
-  assert.equal(shown.blocking, SUBMIT_ERROR);
+  assert.deepEqual(shown.notices, [SALESPERSON_MESSAGE]);
+  assert.equal(shown.blocking, blocking);
   const memory = new Map<string, unknown>();
   const store: ScoutStore = {
     async get(key) {
@@ -67,15 +181,17 @@ test("a job keeps engine notices and the submit refusal for the chat to show", a
     status: "done",
     phase: "done",
     reply: "I can change that.",
-    notices: [SAVE_WARNING],
-    blocking: SUBMIT_ERROR,
+    notices: [SALESPERSON_MESSAGE],
+    blocking,
   });
   const read = await readScoutJob(store, "qual-user", "job-1");
-  assert.deepEqual(read?.notices, [SAVE_WARNING]);
-  assert.equal(read?.blocking, SUBMIT_ERROR);
+  assert.deepEqual(read?.notices, [SALESPERSON_MESSAGE]);
+  assert.equal(read?.blocking, blocking);
 });
 
-function salesRpc(calls: Array<{ name: string; args: Record<string, unknown> }>) {
+type RpcCall = { name: string; args: Record<string, unknown> };
+
+function salesRpc(calls: RpcCall[], options: { runnability?: "missing" | Record<string, unknown>; submit?: { data: unknown; error: unknown }; createWarnings?: string[] } = {}) {
   return async (name: string, args: Record<string, unknown> = {}) => {
     calls.push({ name, args });
     if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
@@ -88,24 +204,39 @@ function salesRpc(calls: Array<{ name: string; args: Record<string, unknown> }>)
         error: null,
       };
     }
-    if (name === "list_spec_validate") return { data: { usable: true, problems: [DRAFT_ISSUE] }, error: null };
-    if (name === "scout_create_sequence") return { data: { ref: "SEQ-QUAL", version_id: "ver-qual", warnings: [SAVE_WARNING] }, error: null };
-    if (name === "submit_sequence_for_approval") return { data: null, error: { message: SUBMIT_ERROR } };
-    return { data: null, error: { code: "PGRST202", message: "missing" } };
+    if (name === "list_spec_validate") return { data: { usable: true, problems: [] }, error: null };
+    if (name === "seq_step_runnability") {
+      if (options.runnability === "missing" || !options.runnability) {
+        return { data: null, error: { code: "PGRST202", message: "Could not find the function sales.seq_step_runnability" } };
+      }
+      assert.equal("p_version_id" in args, false);
+      assert.equal(args.p_act_as_session, null);
+      return { data: options.runnability, error: null };
+    }
+    if (name === "scout_create_sequence") {
+      return {
+        data: {
+          applied: true,
+          ref: "SEQ-QUAL",
+          version_id: "ver-qual",
+          ...(options.createWarnings ? { warnings: options.createWarnings, runnability: options.runnability && options.runnability !== "missing" ? { ...options.runnability, mode: "version", version_id: "ver-qual" } : undefined } : {}),
+        },
+        error: null,
+      };
+    }
+    if (name === "submit_sequence_for_approval") return options.submit || { data: { applied: true }, error: null };
+    return { data: null, error: { code: "PGRST202", message: "Could not find the function" } };
   };
 }
 
-test("Qualintro drafts pass a mocked engine issue through to Scout and the UI", async () => {
-  resetSeqVocabularyCacheForTests();
-  let reachedEngine = false;
-  for (const name of FIXTURES) {
-    const definition = fixture(name);
-    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
-    const toolResults: Array<Record<string, unknown>> = [];
-    let round = 0;
-    const result = await runScoutTurn({
-      supabase: { schema: () => ({ rpc: salesRpc(calls) }) } as never,
-      userId: `draft-${name}`,
+function turn(name: string, calls: RpcCall[], tool: { name: string; input: unknown }, rpc: ReturnType<typeof salesRpc>) {
+  let round = 0;
+  const toolResults: Array<Record<string, unknown>> = [];
+  return {
+    toolResults,
+    run: () => runScoutTurn({
+      supabase: { schema: () => ({ rpc }) } as never,
+      userId: `${tool.name}-${name}`,
       skipRateLimit: true,
       env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
       fetchImpl: async (_url, init) => {
@@ -120,87 +251,107 @@ test("Qualintro drafts pass a mocked engine issue through to Scout and the UI", 
         }
         if (round === 1) {
           return new Response(JSON.stringify({
-            content: [{ type: "tool_use", id: "toolu_draft", name: "update_draft", input: { sequences: [definition] } }],
+            content: [{ type: "tool_use", id: "toolu_1", name: tool.name, input: tool.input }],
           }), { headers: { "content-type": "application/json" } });
         }
         return new Response(JSON.stringify({ content: [{ type: "text", text: "I can change that." }] }), { headers: { "content-type": "application/json" } });
       },
       body: { messages: [], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
-    });
+    }),
+  };
+}
+
+test("Qualintro drafts feed seq_step_runnability warnings into Scout's issues", async () => {
+  resetSeqVocabularyCacheForTests();
+  for (const name of FIXTURES) {
+    const definition = fixture(name);
+    const calls: RpcCall[] = [];
+    const payload = runnabilityResult(name, false);
+    const harness = turn(name, calls, { name: "update_draft", input: { sequences: [definition] } }, salesRpc(calls, { runnability: payload }));
+    const result = await harness.run();
+    const preview = calls.find((item) => item.name === "seq_step_runnability");
+    assert.ok(preview);
+    assert.equal(JSON.stringify(preview?.args.p_payload).includes(marker(definition)), true);
     assert.equal(calls.some((item) => item.name === "scout_create_sequence"), false);
-    assert.equal((result.body.reply || "").includes(GENERIC), false);
-    const told = toolResults.at(-1);
+    const told = harness.toolResults.at(-1);
     assert.ok(told);
-    if (calls.some((item) => item.name === "list_spec_validate")) {
-      const issues = told.issues as unknown;
-      assert.ok(Array.isArray(issues));
-      assert.equal(issues.includes(DRAFT_ISSUE), true);
-      assert.ok(result.body.notices?.includes(DRAFT_ISSUE));
-      assert.equal(result.body.notices?.join("\n").includes("Our team will check that detail."), false);
-      reachedEngine = true;
-    } else {
-      assert.equal(told.error, result.body.notices?.[0]);
-      assert.equal(typeof told.error, "string");
-      assert.notEqual(told.error, GENERIC);
+    const issues = told?.issues as string[];
+    for (const warning of documentedWarnings(name)) {
+      assert.equal(issues.includes(warning.message), true);
+      assert.equal(result.body.notices?.includes(warning.message), true);
     }
+    const run = told?.runnability as { blocking_steps?: Array<{ step_key: string; reason: string }> };
+    assert.deepEqual(run.blocking_steps?.map((step) => step.step_key), documentedSteps(name).map((step) => step.step_key));
+    assert.equal(run.blocking_steps?.[0]?.reason, documentedSteps(name)[0]?.reason);
+    assert.equal((result.body.reply || "").includes(GENERIC), false);
+    assert.equal(result.body.notices?.join("\n").includes("Our team will check that detail."), false);
   }
-  assert.equal(reachedEngine, true);
   resetSeqVocabularyCacheForTests();
 });
 
-test("Qualintro saves pass mocked engine warnings and the submit refusal through unchanged", async () => {
+test("a Qualintro save shows plain warnings, and a PT422 submit names the steps", async () => {
   resetSeqVocabularyCacheForTests();
-  let reachedEngine = false;
-  for (const name of FIXTURES) {
-    const definition = fixture(name);
-    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
-    const toolResults: Array<Record<string, unknown>> = [];
-    let round = 0;
-    const result = await runScoutTurn({
-      supabase: { schema: () => ({ rpc: salesRpc(calls) }) } as never,
-      userId: `save-${name}`,
-      skipRateLimit: true,
-      env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
-      fetchImpl: async (_url, init) => {
-        round += 1;
-        const body = JSON.parse(String(init?.body)) as { messages?: Array<{ content?: unknown }> };
-        for (const message of body.messages ?? []) {
-          if (!Array.isArray(message.content)) continue;
-          for (const block of message.content) {
-            const row = block as { type?: string; content?: string };
-            if (row.type === "tool_result" && row.content) toolResults.push(JSON.parse(row.content) as Record<string, unknown>);
-          }
-        }
-        if (round === 1) {
-          return new Response(JSON.stringify({
-            content: [{ type: "tool_use", id: "toolu_submit", name: "submit_sequences", input: { sequences: [definition] } }],
-          }), { headers: { "content-type": "application/json" } });
-        }
-        return new Response(JSON.stringify({ content: [{ type: "text", text: "I can change that." }] }), { headers: { "content-type": "application/json" } });
-      },
-      body: { messages: [], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
-    });
-    const told = toolResults.at(-1);
-    assert.ok(told);
-    assert.equal((result.body.reply || "").includes(GENERIC), false);
-    assert.notEqual(result.body.blocking, GENERIC);
-    const created = calls.find((item) => item.name === "scout_create_sequence");
-    if (created) {
-      const sent = JSON.stringify(created.args.p_handoff);
-      assert.equal(sent.includes(marker(definition)), true);
-      assert.equal(told.error, SUBMIT_ERROR);
-      assert.deepEqual(told.warnings, [SAVE_WARNING]);
-      assert.equal(result.body.blocking, SUBMIT_ERROR);
-      assert.ok(result.body.notices?.includes(SAVE_WARNING));
-      assert.ok(result.body.notices?.includes(DRAFT_ISSUE));
-      assert.equal(result.body.handoff, false);
-      reachedEngine = true;
-    } else {
-      assert.equal(result.body.blocking, told.error);
-      assert.equal(typeof result.body.blocking, "string");
-      assert.equal((result.body.blocking || "").includes(GENERIC), false);
-    }
-  }
-  assert.equal(reachedEngine, true);
+  const name = "qualintro-0004.json";
+  const definition = fixture(name);
+  const optional = runnabilityResult(name, true);
+  const savedCalls: RpcCall[] = [];
+  const saved = turn(name, savedCalls, { name: "submit_sequences", input: { sequences: [definition] } }, salesRpc(savedCalls, {
+    runnability: optional,
+    createWarnings: [SALESPERSON_MESSAGE],
+    submit: { data: { applied: true }, error: null },
+  }));
+  const savedResult = await saved.run();
+  assert.equal(savedCalls.some((item) => item.name === "scout_create_sequence"), true);
+  assert.equal(savedCalls.some((item) => item.name === "seq_step_runnability"), true);
+  const savedTool = saved.toolResults.at(-1);
+  assert.deepEqual(savedTool?.warnings, [SALESPERSON_MESSAGE]);
+  assert.equal(savedResult.body.notices?.includes(SALESPERSON_MESSAGE), true);
+  assert.equal(savedResult.body.handoff, true);
+  assert.equal(savedResult.body.blocking, undefined);
+  assert.equal((savedResult.body.reply || "").includes(GENERIC), false);
+
+  const refusedCalls: RpcCall[] = [];
+  const refusal = submitRefusal(name);
+  const refused = turn(`${name}-submit`, refusedCalls, { name: "submit_sequences", input: { sequences: [definition] } }, salesRpc(refusedCalls, {
+    runnability: runnabilityResult(name, false),
+    createWarnings: [SALESPERSON_MESSAGE],
+    submit: { data: null, error: refusal },
+  }));
+  const refusedResult = await refused.run();
+  const told = refused.toolResults.at(-1);
+  const blocking = blockingMessageFromSubmit(refusal);
+  assert.equal(told?.error, blocking);
+  assert.equal(refusedResult.body.blocking, blocking);
+  assert.match(refusedResult.body.blocking || "", /salesperson_in_post/);
+  assert.match(refusedResult.body.blocking || "", new RegExp(SALESPERSON_REASON));
+  assert.equal(refusedResult.body.handoff, false);
+  assert.equal((refusedResult.body.reply || "").includes(GENERIC), false);
+  assert.equal((refusedResult.body.blocking || "").includes(GENERIC), false);
+  resetSeqVocabularyCacheForTests();
+});
+
+test("without migration 0136 the draft and the save keep today's behaviour", async () => {
+  resetSeqVocabularyCacheForTests();
+  const name = "qualintro-0004.json";
+  const definition = fixture(name);
+  const draftCalls: RpcCall[] = [];
+  const draft = turn(name, draftCalls, { name: "update_draft", input: { sequences: [definition] } }, salesRpc(draftCalls, { runnability: "missing" }));
+  const drafted = await draft.run();
+  assert.equal(draftCalls.some((item) => item.name === "seq_step_runnability"), true);
+  assert.equal(draftCalls.some((item) => item.name === "scout_create_sequence"), false);
+  assert.equal(drafted.body.draft == null, false);
+  assert.equal(drafted.body.blocking, undefined);
+  assert.equal(draft.toolResults.at(-1)?.runnability, undefined);
+  assert.equal((drafted.body.reply || "").includes(GENERIC), false);
+
+  const saveCalls: RpcCall[] = [];
+  const saved = turn(`${name}-save`, saveCalls, { name: "submit_sequences", input: { sequences: [definition] } }, salesRpc(saveCalls, { runnability: "missing" }));
+  const result = await saved.run();
+  assert.equal(saveCalls.filter((item) => item.name === "scout_create_sequence").length, 1);
+  assert.equal(saveCalls.filter((item) => item.name === "submit_sequence_for_approval").length, 1);
+  assert.equal(result.body.handoff, true);
+  assert.equal(result.body.blocking, undefined);
+  assert.equal(saved.toolResults.at(-1)?.runnability, undefined);
+  assert.equal((result.body.reply || "").includes(GENERIC), false);
   resetSeqVocabularyCacheForTests();
 });
