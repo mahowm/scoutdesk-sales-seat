@@ -1,40 +1,6 @@
-import { Notice } from "@/components/ui";
-import { staffRunnabilityView } from "@/lib/scout/v2/runnability";
+import { runnabilityChip, type RunnabilityStatus } from "@/lib/scout/v2/pipeline-settings";
 
-/** Staff review of a version the engine cannot submit yet. */
-export function StaffRunnabilityNotice({ data }: { data: unknown }) {
-  const view = staffRunnabilityView(data);
-  if (!view) return null;
-  return (
-    <Notice tone="warn">
-      {view.steps.length ? (
-        <>
-          <p className="font-semibold">These required steps can't run yet</p>
-          <ul className="mt-2 grid gap-2">
-            {view.steps.map((step) => (
-              <li key={step.key || step.label}>
-                <p>{step.label}</p>
-                {step.key ? <p className="text-muted">{step.key}</p> : null}
-                {step.reason ? <p>{step.reason}</p> : null}
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
-      {view.warnings.length ? (
-        <>
-          <p className={view.steps.length ? "mt-3 font-semibold" : "font-semibold"}>Other things to check</p>
-          <ul className="mt-2 grid gap-1">
-            {view.warnings.map((line) => <li key={line}>{line}</li>)}
-          </ul>
-        </>
-      ) : null}
-      {view.technical ? (
-        <details className="mt-3">
-          <summary>Technical detail</summary>
-          <p className="mt-1">{view.technical}</p>
-        </details>
-      ) : null}
-    </Notice>
-  );
+/** Staff chip on one approval-view step. The words come from the placeholder type. */
+export function RunnabilityStatusChip({ status }: { status: RunnabilityStatus }) {
+  return <span data-runnability={status} className="rounded-full bg-sky px-2 py-0.5 text-xs font-semibold">{runnabilityChip(status)}</span>;
 }

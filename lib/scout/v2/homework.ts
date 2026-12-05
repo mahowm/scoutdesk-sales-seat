@@ -12,12 +12,13 @@ export type SessionHomework = {
   profileFacts?: Record<string, { factKey: string; value: string }>;
 };
 
+/** Once a session has homework, it is not run again, even if the site or industry changes later. */
 export function homeworkIsFresh(
   cached: Pick<SessionHomework, "domain" | "industryKey"> | null,
   input: { domain: string; industryKey: string },
 ): boolean {
-  if (!cached) return false;
-  return cached.domain === input.domain && cached.industryKey === input.industryKey;
+  void input;
+  return cached !== null;
 }
 
 /** A search the database accepted counts for the rest of the session. A refused call does not. */

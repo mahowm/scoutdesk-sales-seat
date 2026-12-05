@@ -17,11 +17,6 @@ export type StepRunnabilityPreview = {
   result: Record<string, unknown> | null;
 };
 
-const FIX_HINT = "Connect one of the step's sources, mark the step optional (internal.optional = true), or remove it.";
-
-/** Shown in the client chat when submit is refused. No step keys and no engine text. */
-export const CLIENT_RUNNABILITY_LINE = "I need to sort out a couple of steps before this can go to our team.";
-
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
@@ -60,27 +55,43 @@ function pushUnique(target: string[], line: string) {
   if (line && !target.includes(line)) target.push(line);
 }
 
-/** Issues for Scout from a seq_step_runnability payload. Messages are copied as returned. */
-export function issuesFromRunnability(data: unknown): string[] {
+/**
+ * Plain notes from a runnability payload, old or new.
+ * These are information for Scout. They do not block submit.
+ * Unknown future fields are left unread until their names are confirmed.
+ */
+export function notesFromRunnability(data: unknown): string[] {
   const row = record(data);
   if (!row) return [];
-  const issues: string[] = [];
+  const notes: string[] = [];
   const warnings = Array.isArray(row.warnings) ? row.warnings : [];
   for (const item of warnings) {
     if (typeof item === "string") {
-      pushUnique(issues, item);
+      pushUnique(notes, item);
       continue;
     }
-    pushUnique(issues, text(record(item)?.message));
+    pushUnique(notes, text(record(item)?.message));
   }
-  const blocking = blockingStepsFrom(row.blocking_steps);
-  for (const step of blocking) {
-    if (step.step_key && issues.some((line) => line.includes(step.step_key))) continue;
+  for (const step of blockingStepsFrom(row.blocking_steps)) {
     const line = step.reason ? `${step.step_key || step.step_type}: ${step.reason}` : (step.step_key || step.step_type);
-    pushUnique(issues, line);
+    pushUnique(notes, line);
   }
-  if (blocking.length) pushUnique(issues, FIX_HINT);
-  return issues;
+  if (Array.isArray(row.steps)) {
+    for (const item of row.steps) {
+      const step = record(item);
+      if (!step) continue;
+      const reason = text(step.reason) || text(step.message);
+      if (!reason) continue;
+      const name = text(step.step_key) || text(step.client_label);
+      pushUnique(notes, name ? `${name}: ${reason}` : reason);
+    }
+  }
+  return notes;
+}
+
+/** @deprecated Use notesFromRunnability. Kept so older tests can import the same strings. */
+export function issuesFromRunnability(data: unknown): string[] {
+  return notesFromRunnability(data);
 }
 
 export function submitErrorFields(error: unknown): { code: string; message: string; details: unknown } {
@@ -92,69 +103,11 @@ export function submitErrorFields(error: unknown): { code: string; message: stri
   };
 }
 
-export type StaffRunnabilityStep = { key: string; label: string; reason: string };
-
-export type StaffRunnabilityView = {
-  steps: StaffRunnabilityStep[];
-  warnings: string[];
-  technical: string;
-};
-
-/** Staff review rows. Blocking steps are separate from the other warnings. */
-export function staffRunnabilityView(data: unknown): StaffRunnabilityView | null {
-  const row = record(data);
-  if (!row) return null;
-  const labels = new Map<string, string>();
-  if (Array.isArray(row.steps)) {
-    for (const item of row.steps) {
-      const step = record(item);
-      const key = text(step?.step_key);
-      const label = text(step?.client_label);
-      if (key && label) labels.set(key, label);
-    }
-  }
-  const steps = blockingStepsFrom(row.blocking_steps).map((step) => ({
-    key: step.step_key,
-    label: labels.get(step.step_key) || step.step_key || step.step_type,
-    reason: step.reason,
-  }));
-  const warnings: string[] = [];
-  if (Array.isArray(row.warnings)) {
-    for (const item of row.warnings) {
-      const warning = record(item);
-      if (!warning || warning.code === "required_step_not_runnable") continue;
-      const message = text(warning.message);
-      if (message && !warnings.includes(message)) warnings.push(message);
-    }
-  }
-  if (steps.length === 0 && warnings.length === 0) return null;
-  return {
-    steps,
-    warnings,
-    technical: staffRunnabilityText(data) || warnings.join(" "),
-  };
-}
-
-/** The engine message plus each step, for the collapsed staff detail. */
-export function staffRunnabilityText(data: unknown): string | null {
-  const row = record(data);
-  if (!row) return null;
-  const steps = blockingStepsFrom(row.blocking_steps);
-  if (steps.length === 0) return null;
-  const keys = steps.map((step) => step.step_key).filter(Boolean);
-  const head = `seq_step_not_runnable: required step(s) ${keys.join(", ")} cannot run in the engine, so this version cannot be submitted`;
-  const reasons = steps.map((step) => {
-    const name = step.step_key || step.step_type || "step";
-    return step.reason ? `${name}: ${step.reason}` : name;
-  });
-  return [head, ...reasons].join(" ");
-}
-
 /**
- * A PT422 `seq_step_not_runnable` refusal, with each blocking step's reason.
- * This is for Scout's tool result and the staff review page. Null for every other error.
+ * An old 0136 submit error about an unconnected step.
+ * It is information for Scout, not a client block and not a reason to refuse the save.
  */
-export function blockingMessageFromSubmit(error: unknown): string | null {
+export function runnabilitySubmitNote(error: unknown): string | null {
   const fields = submitErrorFields(error);
   if (fields.code !== "PT422" && fields.code !== "422") return null;
   if (!fields.message.startsWith("seq_step_not_runnable")) return null;
@@ -211,7 +164,7 @@ export async function loadStepRunnability(
     }
     const result = record(data);
     if (!result) return empty;
-    return { available: true, issues: issuesFromRunnability(result), result };
+    return { available: true, issues: [], result };
   } catch {
     return empty;
   }

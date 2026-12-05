@@ -382,7 +382,7 @@ test("the client draft, a client notification and the chat reply stay free of st
     title: "Your lead pipeline is with the team",
     body: "We'll email you when it's ready.",
   }]);
-  const reply = "Some of what we'd watch for takes about a week to set up. Meanwhile I can start from firms that fit you.";
+  const reply = "A couple of these steps switch on once we've connected the source, usually within the 48-hour setup. Meanwhile I can start from firms that fit you.";
   const surface = JSON.stringify({
     draft,
     reply,
@@ -399,6 +399,7 @@ test("the served prompt has the Move 4b chips and the same locked opening", () =
   assert.match(prompt, /\["Yes, leave them out","No, include them","You decide"\]/);
   assert.match(prompt, /\["Only when something has happened","Fitting firms too, that's fine","As many fitting firms as possible","You decide"\]/);
   assert.equal(prompt.split(V2_LOCKED_INTRO).length - 1, 1);
+  assert.match(prompt, /48-hour setup/);
   const profile = clientProfileBlock(withClientProfile(
     { client: { name: "North" } },
     { area_covered: "Leeds", linkedin_url: "https://www.linkedin.com/in/ada" },
@@ -476,11 +477,11 @@ test("three scripted chats settle the pipeline without a live model", async () =
   assert.match(forced.error || "", /strict is not available/);
 
   const spoken = [
-    "Some of what we'd watch for takes about a week to set up. Meanwhile I can start from firms that fit you.",
+    "A couple of these steps switch on once we've connected the source, usually within the 48-hour setup. Meanwhile I can start from firms that fit you.",
     "Shall I send only firms where something has just happened, or also firms that fit you but have no recent change yet?",
   ];
   const said = spoken.join(" ");
-  assert.match(said, /about a week/);
+  assert.match(said, /48-hour setup/);
   assert.match(said, /firms that fit you/);
   assert.equal(/strict|events only|\bSIC\b|coverage|suppressor|cqc|gazette|companies house/i.test(said), false);
   assert.equal(/include dissolved|include struck-off|struck off companies could/i.test(said), false);

@@ -1,4 +1,5 @@
 import type { ScoutMessage } from "@/lib/scout/limiter";
+import { runnabilityNeedsWords } from "@/lib/scout/v2/pipeline-settings";
 import { SUBMIT_SEQUENCES_TOOL, type ToolUse } from "@/lib/scout/tool";
 
 export const DEFAULT_ANTHROPIC_MODEL = "claude-fable-5-2";
@@ -58,9 +59,15 @@ export function anthropicBody(input: {
   messages: unknown[];
   effort?: ScoutEffort | null;
   stream?: boolean;
-  /** Null means this round offers no tools, so the model can only speak. */
   tools?: readonly unknown[] | null;
+  /**
+   * "none" is Anthropic's ToolChoiceNone: the same tools stay on the request,
+   * and the model may only speak. Required once the history holds tool blocks.
+   * https://platform.claude.com/docs/en/api/messages
+   */
+  toolChoice?: "none" | null;
 }): Record<string, unknown> {
+  const tools = input.tools === null ? undefined : (input.tools ?? [SUBMIT_SEQUENCES_TOOL]);
   const body: Record<string, unknown> = {
     model: input.model,
     max_tokens: ANTHROPIC_MAX_TOKENS,
@@ -69,7 +76,8 @@ export function anthropicBody(input: {
       text: input.system,
       cache_control: { type: "ephemeral" },
     }],
-    ...(input.tools === null ? {} : { tools: input.tools ?? [SUBMIT_SEQUENCES_TOOL] }),
+    ...(tools ? { tools } : {}),
+    ...(input.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
     messages: input.messages,
     stream: input.stream !== false,
   };
@@ -257,6 +265,8 @@ async function postAnthropic(input: {
   effort?: ScoutEffort | null;
   fetchImpl: FetchImpl;
   tools?: readonly unknown[] | null;
+  toolChoice?: "none" | null;
+  signal?: AbortSignal;
 }): Promise<Response> {
   const response = await input.fetchImpl("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -271,7 +281,9 @@ async function postAnthropic(input: {
       messages: input.messages,
       effort: input.effort,
       tools: input.tools,
+      toolChoice: input.toolChoice,
     })),
+    signal: input.signal,
   });
   if (!response.ok) {
     await logModelFailure(response);
@@ -280,14 +292,26 @@ async function postAnthropic(input: {
   return response;
 }
 
+/** Drop values that look like keys or tokens, then keep a short slice of the provider body. */
+export function redactProviderError(detail: string): string {
+  return detail
+    .replace(/\bsk-[A-Za-z0-9_-]{6,}/g, "[redacted]")
+    .replace(/\b(bearer\s+)[A-Za-z0-9._-]{6,}/gi, "$1[redacted]")
+    .replace(/\b((?:api[_-]?key|token|secret|authorization|password)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, "$1[redacted]")
+    .slice(0, 300);
+}
+
 async function logModelFailure(response: Response) {
   const detail = await response.text().catch(() => "");
-  console.error(`Scout model call failed ${response.status} ${detail.slice(0, 2000)}`);
+  console.error(`Scout model call failed ${response.status} ${redactProviderError(detail)}`);
 }
 
 const TOOL_ROUND_LIMIT = 4;
 /** Reserved for the words round so a long tool round cannot eat it. The job stays under the 120s stale limit. */
 export const WORDS_ROUND_MS = 25_000;
+/** One model call cannot run longer than this. An in-flight call is aborted so the words round still fits. */
+export const TOOL_CALL_CAP_MS = 45_000;
+const MIN_CALL_MS = 8_000;
 const SPEAK_AFTER_ISSUES = "Reply to the client in plain words in this message, such as what you kept or changed. Do not quote issue codes.";
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -303,19 +327,32 @@ export function toolNeedsAnotherTurn(result: unknown): boolean {
   const row = record(result);
   if (!row) return false;
   if (listLength(row.warnings) > 0 || listLength(row.issues) > 0) return true;
-  const run = record(row.runnability);
-  if (!run) return false;
-  if (listLength(run.blocking_steps) > 0 || listLength(run.warnings) > 0) return true;
-  return run.submittable === false;
+  return runnabilityNeedsWords(row);
 }
 
 /** Search and draft rounds stop early so the words round still fits before the job goes stale. */
 export function roomForToolRound(now: number, deadlineAt: number, wordsMs = WORDS_ROUND_MS): boolean {
-  return now + wordsMs < deadlineAt;
+  return modelCallBudget(now, deadlineAt, false, wordsMs) !== null;
 }
 
 export function roomForWordsRound(now: number, deadlineAt: number): boolean {
-  return now < deadlineAt;
+  return modelCallBudget(now, deadlineAt, true) !== null;
+}
+
+/**
+ * How long this model call may run. Null means do not start it:
+ * a tool call must leave the words round, and neither may start with under eight seconds left.
+ * The whole turn, including homework before this deadline, stays under the 120s stale limit.
+ */
+export function modelCallBudget(now: number, deadlineAt: number, wordsOnly: boolean, wordsMs = WORDS_ROUND_MS): number | null {
+  const remaining = deadlineAt - now;
+  const allowance = wordsOnly ? remaining : remaining - wordsMs;
+  if (allowance < MIN_CALL_MS) return null;
+  return Math.min(wordsOnly ? remaining : TOOL_CALL_CAP_MS, allowance);
+}
+
+function callWasAborted(err: unknown): boolean {
+  return err instanceof Error && (err.name === "AbortError" || /aborted/i.test(err.message));
 }
 
 export async function completeScout(input: {
@@ -344,20 +381,30 @@ export async function completeScout(input: {
     for (let round = 0; round < TOOL_ROUND_LIMIT; round += 1) {
       const now = Date.now();
       const wordsOnly = pendingWords;
-      if (!wordsOnly && !roomForToolRound(now, deadlineAt)) {
+      const budget = modelCallBudget(now, deadlineAt, wordsOnly);
+      if (budget === null) {
         finish = "time_budget";
         break;
       }
-      if (wordsOnly && !roomForWordsRound(now, deadlineAt)) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), budget);
+      let turn: { blocks: Block[]; tools: ToolUse[]; text: string };
+      try {
+        turn = await readAnthropicMessage(await postAnthropic({
+          ...input,
+          messages: conversation,
+          fetchImpl,
+          tools: input.tools,
+          toolChoice: wordsOnly ? "none" : null,
+          signal: controller.signal,
+        }));
+      } catch (err) {
+        if (!callWasAborted(err)) throw err;
         finish = "time_budget";
         break;
+      } finally {
+        clearTimeout(timer);
       }
-      const turn = await readAnthropicMessage(await postAnthropic({
-        ...input,
-        messages: conversation,
-        fetchImpl,
-        tools: wordsOnly ? null : input.tools,
-      }));
       roundLog.push({ tools: turn.tools.map((tool) => tool.name), text_len: turn.text.trim().length, words_only: wordsOnly });
       if (turn.text.trim()) lastText = turn.text;
       if (wordsOnly) {

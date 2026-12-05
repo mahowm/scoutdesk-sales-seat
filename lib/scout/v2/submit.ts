@@ -199,8 +199,6 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
       const code = item.trim().toLowerCase();
       if (!knownProviders.has(code)) {
         issues.push(`Provider ${code} is not used. Use one of: ${[...knownProviders.keys()].join(", ")}.`);
-      } else if (knownProviders.get(code) === false) {
-        issues.push(`Provider ${code} is allowed but is not engine-ready.`);
       }
     }
   }

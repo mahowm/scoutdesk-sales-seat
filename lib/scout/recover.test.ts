@@ -79,6 +79,8 @@ test("a lost post is sent again when the page returns, then Try again if it is s
   assert.equal(stalledTurnAction({ awaiting: true, job: "done", retried: false, waitedMs: 1_000, returned: true }), "poll");
   assert.equal(stalledTurnAction({ awaiting: true, job: "missing", retried: false, waitedMs: 1_000, returned: true }), "resubmit");
   assert.equal(stalledTurnAction({ awaiting: false, job: null, retried: false, waitedMs: 30_000, returned: true }), "done");
+  assert.equal(stalledTurnAction({ awaiting: true, job: "error", retried: false, waitedMs: 1_000, returned: false }), "try-again");
+  assert.equal(nextRecovery({ awaiting: true, job: "error", retried: false }), "try-again");
 });
 
 test("the pending turn is stored once and cleared when the reply lands", () => {

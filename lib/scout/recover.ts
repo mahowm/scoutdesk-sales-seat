@@ -12,7 +12,7 @@ export type PendingScoutTurn = {
   retried?: boolean;
 };
 
-export type JobView = "missing" | "running" | "done" | "failed";
+export type JobView = "missing" | "running" | "done" | "error" | "failed";
 
 export type RecoveryStep = "done" | "poll" | "resubmit" | "try-again";
 
@@ -94,6 +94,7 @@ export function clearPending(storage: { removeItem(key: string): void }, session
  */
 export function nextRecovery(input: { awaiting: boolean; job: JobView | null; retried: boolean }): RecoveryStep {
   if (!input.awaiting) return "done";
+  if (input.job === "error") return "try-again";
   if (input.job === "running") return "poll";
   if (input.job === "done") return "done";
   if (input.retried) return "try-again";
@@ -112,6 +113,7 @@ export function stalledTurnAction(input: {
   returned: boolean;
 }): RecoveryStep {
   if (!input.awaiting) return "done";
+  if (input.job === "error") return "try-again";
   if (input.job === "done" || input.job === "running") return "poll";
   const quietLongEnough = input.waitedMs >= PENDING_GIVE_UP_MS;
   if (!input.retried && (input.returned || quietLongEnough)) return "resubmit";

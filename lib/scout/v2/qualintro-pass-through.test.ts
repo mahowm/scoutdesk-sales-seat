@@ -1,20 +1,22 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { createElement, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { StaffRunnabilityNotice } from "@/components/admin/runnability-notice";
+import { RunnabilityStatusChip } from "@/components/admin/runnability-notice";
 import { ClientChatSurface } from "@/components/sequences/scout-chat";
 import { jobKey, readScoutJob, scoutJobResponse, storedAssistantContent } from "@/lib/scout/jobs";
 import { isFailedReply } from "@/lib/scout/recover";
-import { roomForToolRound, roomForWordsRound, toolNeedsAnotherTurn } from "@/lib/scout/llm";
-import { runScoutTurn } from "@/lib/scout/turn";
+import { modelCallBudget, roomForToolRound, roomForWordsRound, toolNeedsAnotherTurn, WORDS_ROUND_MS } from "@/lib/scout/llm";
+import { OPENING_QUESTION, replyAfterDraft, runScoutTurn } from "@/lib/scout/turn";
 import { jobPollDecision, shouldSetHomework } from "@/lib/scout/v2/playbook";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { stripForClient } from "@/lib/scout/redact";
 import { splitStoredDraft } from "@/lib/scout/v2/draft";
 import { clientSurfaceLeak, guardClientText } from "@/lib/scout/v2/guard";
 import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";
-import { blockingMessageFromSubmit, CLIENT_RUNNABILITY_LINE, issuesFromRunnability, staffRunnabilityText } from "@/lib/scout/v2/runnability";
+import { CLIENT_NOT_RUNNING_LINE, mapRunnability } from "@/lib/scout/v2/pipeline-settings";
+import { issuesFromRunnability, runnabilitySubmitNote } from "@/lib/scout/v2/runnability";
 import { buildV2Tools, stepTypeRunnabilityClause } from "@/lib/scout/v2/tools";
 import { fallbackVocabulary, resetSeqVocabularyCacheForTests, vocabularyFromPayload } from "@/lib/scout/v2/vocabulary";
 import type { ScoutStore } from "@/lib/scout/idempotency";
@@ -124,7 +126,8 @@ test("vocabulary keeps step_type_runnability and still parses when it is absent"
   assert.match(clause, /step_type_runnability/);
   assert.match(clause, /runnable_now false/);
   const tools = buildV2Tools(withField || fallbackVocabulary());
-  assert.match(String(tools.find((tool) => tool.name === "update_draft")?.description), /step_type_runnability/);
+  assert.equal(String(tools.find((tool) => tool.name === "update_draft")?.description).includes("step_type_runnability"), false);
+  assert.match(String(tools.find((tool) => tool.name === "update_draft")?.description), /48-hour setup/);
   const without = vocabularyFromPayload({ step_types: ["signal"] });
   assert.equal(without?.step_type_runnability, undefined);
   assert.equal(stepTypeRunnabilityClause(without || fallbackVocabulary()), "");
@@ -132,21 +135,18 @@ test("vocabulary keeps step_type_runnability and still parses when it is absent"
   assert.equal(String(buildV2Tools().find((tool) => tool.name === "submit_sequences")?.description).includes("step_type_runnability"), false);
 });
 
-test("a PT422 submit names each blocking step and keeps the engine reason", () => {
+test("a PT422 payload maps to per-step statuses and does not ask Scout to change the step", () => {
   const error = submitRefusal("qualintro-0002.json");
-  const shown = blockingMessageFromSubmit(error);
-  assert.ok(shown);
-  assert.equal(shown?.startsWith(error.message), true);
-  assert.match(shown || "", new RegExp(SITE_WORK_REASON));
-  assert.match(shown || "", new RegExp(SITE_CHECK_REASON));
-  assert.match(shown || "", /site_work/);
-  assert.match(shown || "", /site_check/);
-  assert.equal(blockingMessageFromSubmit({ code: "22023", message: "Something else." }), null);
-  assert.equal(isFailedReply(shown || ""), false);
+  const note = runnabilitySubmitNote(error);
+  assert.ok(note);
+  assert.equal(runnabilitySubmitNote({ code: "22023", message: "Something else." }), null);
+  assert.equal(isFailedReply(note || ""), false);
+  const mapped = mapRunnability(runnabilityResult("qualintro-0002.json", false));
+  assert.deepEqual(mapped.map((item) => item.step_key), ["site_work", "site_check"]);
+  assert.equal(mapped.every((item) => item.status === "needs_building"), true);
   const issues = issuesFromRunnability(runnabilityResult("qualintro-0002.json", false));
-  assert.equal(issues.includes(SITE_WORK_MESSAGE), true);
-  assert.equal(issues.includes(SITE_CHECK_MESSAGE), true);
-  assert.match(issues.join(" "), /internal\.optional = true/);
+  assert.equal(issues.join(" ").includes("internal.optional"), false);
+  assert.equal(issues.join(" ").includes("mark it optional"), false);
 });
 
 test("save warnings are the plain strings, copied off the Qualintro payload", () => {
@@ -164,15 +164,14 @@ test("save warnings are the plain strings, copied off the Qualintro payload", ()
   }
 });
 
-test("the client job keeps the plain submit line and not the engine text", async () => {
+test("a finished job keeps Scout's reply and does not invent a runnability block", async () => {
   const shown = scoutJobResponse({
     userId: "qual-user",
     status: "done",
     phase: "done",
     reply: "I can change that.",
-    blocking: CLIENT_RUNNABILITY_LINE,
   });
-  assert.equal(shown.blocking, CLIENT_RUNNABILITY_LINE);
+  assert.equal(shown.blocking, undefined);
   assert.equal(JSON.stringify(shown).includes("seq_step_not_runnable"), false);
   assert.equal(JSON.stringify(shown).includes(SALESPERSON_MESSAGE), false);
   const memory = new Map<string, unknown>();
@@ -189,10 +188,9 @@ test("the client job keeps the plain submit line and not the engine text", async
     status: "done",
     phase: "done",
     reply: "I can change that.",
-    blocking: CLIENT_RUNNABILITY_LINE,
   });
   const read = await readScoutJob(store, "qual-user", "job-1");
-  assert.equal(read?.blocking, CLIENT_RUNNABILITY_LINE);
+  assert.equal(read?.blocking, undefined);
   assert.equal(read?.reply, "I can change that.");
 });
 
@@ -284,16 +282,18 @@ test("Qualintro drafts feed seq_step_runnability warnings into Scout's issues", 
     assert.equal(calls.some((item) => item.name === "scout_create_sequence"), false);
     const told = harness.toolResults.at(-1);
     assert.ok(told);
-    const issues = told?.issues as string[];
+    const issues = (told?.issues as string[]) || [];
     for (const warning of documentedWarnings(name)) {
-      assert.equal(issues.includes(warning.message), true);
+      assert.equal(issues.includes(warning.message), false);
       assert.equal(JSON.stringify(result.body.reply || "").includes(warning.message), false);
       assert.equal(JSON.stringify(result.body.draft || {}).includes(warning.message), false);
     }
     assert.equal("notices" in result.body, false);
-    const run = told?.runnability as { blocking_steps?: Array<{ step_key: string; reason: string }> };
-    assert.deepEqual(run.blocking_steps?.map((step) => step.step_key), documentedSteps(name).map((step) => step.step_key));
-    assert.equal(run.blocking_steps?.[0]?.reason, documentedSteps(name)[0]?.reason);
+    const run = told?.runnability as Array<{ step_key: string; status: string }>;
+    assert.deepEqual(run.map((step) => step.step_key), documentedSteps(name).map((step) => step.step_key));
+    assert.equal(run.every((step) => step.status === "needs_building"), true);
+    assert.deepEqual(told?.warnings, [CLIENT_NOT_RUNNING_LINE]);
+    assert.equal(JSON.stringify(told).includes("not_connected"), false);
     assert.equal((result.body.reply || "").includes(GENERIC), false);
     assert.equal(JSON.stringify(result.body).includes("seq_step_not_runnable"), false);
   }
@@ -330,18 +330,18 @@ test("a Qualintro save shows plain warnings, and a PT422 submit names the steps"
   }));
   const refusedResult = await refused.run();
   const told = refused.toolResults.at(-1);
-  const engine = blockingMessageFromSubmit(refusal);
-  assert.equal(told?.error, engine);
-  assert.match(String(told?.error), /seq_step_not_runnable/);
-  assert.match(String(told?.error), /salesperson_in_post/);
-  assert.match(String(told?.error), new RegExp(SALESPERSON_REASON));
-  assert.equal(refusedResult.body.blocking, CLIENT_RUNNABILITY_LINE);
-  assert.equal(refusedResult.body.handoff, false);
+  assert.equal(told?.error, undefined);
+  assert.equal(told?.ok, true);
+  assert.equal(told?.submitted, true);
+  const statuses = told?.runnability as Array<{ step_key: string; status: string }>;
+  assert.equal(statuses.some((step) => step.step_key === "salesperson_in_post" && step.status === "needs_building"), true);
+  assert.equal(JSON.stringify(told).includes("seq_step_not_runnable"), false);
+  assert.equal(refusedResult.body.blocking, undefined);
+  assert.equal(refusedResult.body.handoff, true);
   assert.equal((refusedResult.body.reply || "").includes(GENERIC), false);
-  assert.equal((refusedResult.body.blocking || "").includes("seq_step_not_runnable"), false);
-  assert.equal((refusedResult.body.blocking || "").includes("salesperson_in_post"), false);
-  assert.equal(staffRunnabilityText(runnabilityResult(name, false))?.includes("seq_step_not_runnable"), true);
-  assert.equal(staffRunnabilityText(runnabilityResult(name, false))?.includes("salesperson_in_post"), true);
+  assert.equal(JSON.stringify(refusedResult.body).includes("salesperson_in_post"), false);
+  const created = refusedCalls.find((item) => item.name === "scout_create_sequence");
+  assert.equal(JSON.stringify(created?.args).includes("salesperson_in_post"), true);
   resetSeqVocabularyCacheForTests();
 });
 
@@ -406,9 +406,11 @@ test("the client chat, stored reply and draft hide issue text that Scout still r
   const result = await harness.run();
   const told = harness.toolResults.at(-1);
   const issues = JSON.stringify(told?.issues ?? []);
-  for (const leak of LEAKS.filter((line) => line !== "seq_step_not_runnable")) {
+  for (const leak of ["no_sic_codes", "unknown_region:Narnia", "Unknown region: Narnia", "The target list has no sector codes, so it cannot start."]) {
     assert.equal(issues.includes(leak), true, leak);
   }
+  const statuses = told?.runnability as Array<{ step_key: string; status: string }>;
+  assert.equal(statuses.some((step) => step.step_key === "site_work" && step.status === "needs_building"), true);
   const reply = result.body.reply || "";
   const stored = storedAssistantContent(reply, result.body.draft ?? null);
   const chat = visibleText(renderToStaticMarkup(ClientChatSurface({
@@ -451,6 +453,14 @@ test("a bare runnability object does not demand another turn, and the words roun
   assert.equal(roomForToolRound(80_000, 100_000), false);
   assert.equal(roomForWordsRound(80_000, 100_000), true);
   assert.equal(roomForWordsRound(100_000, 100_000), false);
+  assert.equal(modelCallBudget(0, 100_000, false), 45_000);
+  assert.equal(modelCallBudget(80_000, 100_000, false), null);
+  assert.equal(modelCallBudget(80_000, 100_000, true), 20_000);
+  assert.ok((modelCallBudget(0, 100_000, false) || 0) + WORDS_ROUND_MS < 120_000);
+  assert.equal(replyAfterDraft("", true), "");
+  assert.equal(replyAfterDraft(OPENING_QUESTION, true), "");
+  assert.equal(replyAfterDraft("I've kept the roof check.", true), "I've kept the roof check.");
+  assert.equal(replyAfterDraft("", false), OPENING_QUESTION);
 });
 
 test("same-round text keeps the plain sentence when an issue sentence is cleaned", () => {
@@ -461,7 +471,7 @@ test("same-round text keeps the plain sentence when an issue sentence is cleaned
   assert.equal(cleaned.includes("no_sic_codes"), false);
 });
 
-test("the words round after update_draft has no tools and returns the model's text", async () => {
+test("the words round keeps tools, forbids another call, and returns the model's text", async () => {
   resetSeqVocabularyCacheForTests();
   const calls: RpcCall[] = [];
   let round = 0;
@@ -475,9 +485,9 @@ test("the words round after update_draft has no tools and returns the model's te
     env: { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
     fetchImpl: async (_url, init) => {
       round += 1;
-      const body = JSON.parse(String(init?.body)) as { tools?: unknown; messages?: Array<{ content?: unknown }> };
+      const body = JSON.parse(String(init?.body)) as { tools?: unknown; tool_choice?: { type?: string }; messages?: Array<{ content?: unknown }> };
       if (round === 2) {
-        wordsOnly = body.tools == null;
+        wordsOnly = Array.isArray(body.tools) && body.tools.length > 0 && body.tool_choice?.type === "none";
         const last = body.messages?.at(-1);
         if (Array.isArray(last?.content)) {
           matchedId = last.content.some((block) => (block as { type?: string; tool_use_id?: string }).type === "tool_result" && (block as { tool_use_id?: string }).tool_use_id === "toolu_draft");
@@ -499,9 +509,37 @@ test("the words round after update_draft has no tools and returns the model's te
   assert.equal((result.body.reply || "").includes("Who is your ideal client?"), false);
   const logged = calls.find((item) => item.name === "scout_log_tool_call");
   assert.equal(logged?.args.p_tool, "update_draft");
-  const detail = logged?.args.p_detail as { issue_count?: number; shown?: boolean };
+  assert.equal("p_client_id" in (logged?.args || {}), false);
+  assert.equal("p_detail" in (logged?.args || {}), false);
+  const detail = logged?.args.p_meta as { issue_count?: number; shown?: boolean; blocking_count?: number };
   assert.equal(typeof detail.issue_count, "number");
+  assert.equal(typeof detail.blocking_count, "number");
   assert.equal(JSON.stringify(detail).includes("Commercial solar"), false);
+  resetSeqVocabularyCacheForTests();
+});
+
+test("the opening question is not saved once a draft is on screen", async () => {
+  resetSeqVocabularyCacheForTests();
+  const calls: RpcCall[] = [];
+  const result = await runScoutTurn({
+    supabase: { schema: () => ({ rpc: salesRpc(calls, { runnability: runnabilityResult("qualintro-0002.json", false) }) }) } as never,
+    userId: "draft-opening",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async () => {
+      const round = calls.filter((item) => item.name === "seq_step_runnability").length;
+      if (round === 0) {
+        return new Response(JSON.stringify({
+          content: [{ type: "tool_use", id: "toolu_open", name: "update_draft", input: { sequences: [SOLAR_DRAFT] } }],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: OPENING_QUESTION }] }), { headers: { "content-type": "application/json" } });
+    },
+    body: { messages: [{ role: "user", content: "Yes, let's go. We are a commercial solar installer in Bristol." }], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
+  });
+  assert.equal(result.body.reply, "");
+  assert.ok(result.body.draft);
+  assert.equal((result.body.reply || "").includes(OPENING_QUESTION), false);
   resetSeqVocabularyCacheForTests();
 });
 
@@ -511,36 +549,54 @@ test("a finished job is never left on the homework line", () => {
   assert.equal(shouldSetHomework(false, { status: "done", phase: "homework", reply: "The draft is updated." }), false);
   assert.equal(jobPollDecision({ status: "done", phase: "homework", reply: "The draft is updated." }), "reply");
   assert.equal(jobPollDecision({ status: "done", phase: "done", reply: "" }), "failed");
+  assert.equal(jobPollDecision({ status: "done", phase: "done", reply: "", draft: { name: "Solar" } }), "reply");
+  assert.equal(jobPollDecision({ status: "error", phase: "done", reply: "Scout could not reply just now." }), "failed");
   assert.equal(jobPollDecision({ status: "error", phase: "homework", reply: "Scout could not reply just now." }), "failed");
   assert.equal(jobPollDecision({ status: "error", phase: "done", reply: "Here is the draft." }), "reply");
   assert.equal(jobPollDecision({ status: "running", phase: "homework", reply: "" }), "wait");
   assert.equal(jobPollDecision({ status: "running", phase: "building", reply: "" }), "wait");
 });
 
-test("the staff review lists each blocking step and keeps the engine text collapsed", () => {
-  const data = {
-    blocking_steps: [
-      { step_key: "m_roof", step_type: "research", reason: "No runnable source for the roof check." },
-      { step_key: "g_contacts", step_type: "find_contacts", reason: "apollo is not connected." },
-    ],
-    warnings: [
-      { code: "required_step_not_runnable", step_key: "m_roof", required: true, message: "m_roof cannot run yet." },
-      { code: "contact_before_fit", step_key: null, required: true, message: "contacts step comes before the fit check" },
-    ],
+test("needs-building and waiting steps save and submit, and the result keeps every status", async () => {
+  resetSeqVocabularyCacheForTests();
+  const name = "qualintro-0004.json";
+  const definition = fixture(name);
+  const mixed = {
     steps: [
-      { step_key: "m_roof", client_label: "Check the roof", reason: "No runnable source for the roof check." },
-      { step_key: "g_contacts", client_label: "Find the facilities manager", reason: "apollo is not connected." },
+      { step_key: "s_now", runnable_now: true },
+      { step_key: "s_wait", runnable_pending: true, runnable_now: false, runnable: false },
     ],
+    blocking_steps: [{ step_key: "salesperson_in_post", step_type: "signal", reason: SALESPERSON_REASON }],
   };
-  const html = visibleText(renderToStaticMarkup(StaffRunnabilityNotice({ data })));
-  assert.match(html, /These required steps can't run yet/);
-  assert.match(html, /Check the roof/);
-  assert.match(html, /m_roof/);
-  assert.match(html, /No runnable source for the roof check/);
-  assert.match(html, /Find the facilities manager/);
-  assert.match(html, /Other things to check/);
-  assert.match(html, /contacts step comes before the fit check/);
-  assert.match(html, /Technical detail/);
-  assert.match(html, /seq_step_not_runnable/);
-  assert.equal(html.includes("m_roof cannot run yet."), false);
+  const calls: RpcCall[] = [];
+  const harness = turn(name, calls, { name: "submit_sequences", input: { sequences: [definition] } }, salesRpc(calls, {
+    runnability: mixed,
+    submit: { data: { applied: true }, error: null },
+  }));
+  const result = await harness.run();
+  const told = harness.toolResults.at(-1);
+  assert.equal(told?.ok, true);
+  assert.equal(told?.submitted, true);
+  assert.equal(told?.error, undefined);
+  assert.deepEqual(told?.runnability, [
+    { step_key: "s_now", status: "runs_now" },
+    { step_key: "s_wait", status: "waiting_to_connect" },
+    { step_key: "salesperson_in_post", status: "needs_building" },
+  ]);
+  assert.equal(result.body.handoff, true);
+  assert.equal(result.body.blocking, undefined);
+  const created = calls.find((item) => item.name === "scout_create_sequence");
+  assert.equal(JSON.stringify(created?.args).includes("salesperson_in_post"), true);
+  const html = visibleText(renderToStaticMarkup(createElement(Fragment, null,
+    createElement(RunnabilityStatusChip, { status: "runs_now" }),
+    createElement(RunnabilityStatusChip, { status: "waiting_to_connect" }),
+    createElement(RunnabilityStatusChip, { status: "needs_building" }),
+  )));
+  assert.match(html, /Runs now/);
+  assert.match(html, /Waiting to connect/);
+  assert.match(html, /Needs building/);
+  assert.equal(html.includes("seq_step_not_runnable"), false);
+  assert.equal(html.includes("not_connected"), false);
+  assert.equal(html.includes("apollo"), false);
+  resetSeqVocabularyCacheForTests();
 });

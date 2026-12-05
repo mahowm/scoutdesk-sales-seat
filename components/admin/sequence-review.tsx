@@ -18,7 +18,8 @@ import {
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { INSOLVENCY_INACTIVE_LINE, INSOLVENCY_STEP_KEY } from "@/lib/scout/v2/pipeline-settings";
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
-import { StaffRunnabilityNotice } from "@/components/admin/runnability-notice";
+import { RunnabilityStatusChip } from "@/components/admin/runnability-notice";
+import { mapRunnability, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
 import { loadVersionRunnability } from "@/lib/scout/v2/runnability";
 import { getSeqVocabulary } from "@/lib/scout/v2/vocabulary";
 import {
@@ -141,7 +142,6 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   return (
     <AdminPage title={title} description={refLine || "Review this version against the one that is live."}>
       <Link href="/admin/lead-pipelines" className="text-sm text-muted">All versions</Link>
-      {runnability ? <StaffRunnabilityNotice data={runnability} /> : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {message ? <Notice tone="good">{message}</Notice> : null}
       {own ? <Notice>You submitted this. You can still approve it.</Notice> : null}
@@ -179,8 +179,8 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         insolvencySourcesActive={insolvencySourcesActive || !steps.some((step) => step.key === INSOLVENCY_STEP_KEY)}
       />
       <div className="grid gap-3 lg:grid-cols-2">
-        <StepColumn title="Live" steps={baseSteps} raw={[]} showSources={false} insolvencySourcesActive={insolvencySourcesActive} />
-        <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} insolvencySourcesActive={insolvencySourcesActive} />
+        <StepColumn title="Live" steps={baseSteps} raw={[]} showSources={false} insolvencySourcesActive={insolvencySourcesActive} statuses={[]} />
+        <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} insolvencySourcesActive={insolvencySourcesActive} statuses={mapRunnability(runnability)} />
       </div>
 
       {mayEdit ? (
@@ -315,12 +315,14 @@ function StepColumn({
   raw,
   showSources,
   insolvencySourcesActive,
+  statuses,
 }: {
   title: string;
   steps: SequenceStep[];
   raw: unknown[];
   showSources: boolean;
   insolvencySourcesActive: boolean;
+  statuses: StepRunnabilityInfo[];
 }) {
   return (
     <section className="card p-4">
@@ -338,9 +340,10 @@ function StepColumn({
           });
           const queues = staffQueueRequests(rawStep);
           const dormant = !insolvencySourcesActive && step.key === INSOLVENCY_STEP_KEY;
+          const status = statuses.find((item) => item.step_key === step.key)?.status;
           return (
             <li key={step.key}>
-              <p className="text-sm font-semibold">{step.client_label}</p>
+              <p className="text-sm font-semibold">{step.client_label}{status ? <> <RunnabilityStatusChip status={status} /></> : null}</p>
               {dormant ? <p className="text-xs text-warn">Not yet active. Not connected.</p> : null}
               {dormant ? null : queues.map((badge, index) => (
                 <p key={`${badge.queueId || badge.queueRequest || "queue"}-${index}`} className="text-xs text-warn">

@@ -121,6 +121,86 @@ export function readExplicitPipelineSettings(context: unknown): Record<string, u
   return Object.keys(out).length ? out : null;
 }
 
+/**
+ * TODO: SD's final 0136 field names are not in yet.
+ * This is the only place the runnability shape is named.
+ * runnability[] = { step_key, status }.
+ */
+export const RUNNABILITY_STATUSES = ["runs_now", "waiting_to_connect", "needs_building"] as const;
+export type RunnabilityStatus = (typeof RUNNABILITY_STATUSES)[number];
+export type StepRunnabilityInfo = { step_key: string; status: RunnabilityStatus };
+
+export const RUNNABILITY_CHIP: Record<RunnabilityStatus, string> = {
+  runs_now: "Runs now",
+  waiting_to_connect: "Waiting to connect",
+  needs_building: "Needs building",
+};
+
+/** One client line for a step that is not running yet. No source name and no other date. */
+export const CLIENT_NOT_RUNNING_LINE = "Switches on once we've connected the source, usually within the 48-hour setup";
+
+export function runnabilityChip(status: RunnabilityStatus): string {
+  return RUNNABILITY_CHIP[status];
+}
+
+export function clientRunnabilityLine(status: RunnabilityStatus): string | null {
+  return status === "runs_now" ? null : CLIENT_NOT_RUNNING_LINE;
+}
+
+/** True when a tool result's runnability list has a step that is not running yet. */
+export function runnabilityNeedsWords(value: unknown): boolean {
+  const row = record(value);
+  const listed = mapRunnability(row?.runnability ?? value);
+  return listed.some((item) => clientRunnabilityLine(item.status) !== null);
+}
+
+function isRunnabilityStatus(value: string): value is RunnabilityStatus {
+  return (RUNNABILITY_STATUSES as readonly string[]).includes(value);
+}
+
+/**
+ * The only mapper from an engine payload into the placeholder list.
+ * It reads the 0136 fields already published. Unrecognised fields are ignored.
+ */
+export function mapRunnability(engine: unknown): StepRunnabilityInfo[] {
+  const row = record(engine);
+  const ranked = new Map<string, RunnabilityStatus>();
+  const rank: Record<RunnabilityStatus, number> = { runs_now: 0, waiting_to_connect: 1, needs_building: 2 };
+  const put = (key: string, status: RunnabilityStatus) => {
+    const current = ranked.get(key);
+    if (!current || rank[status] >= rank[current]) ranked.set(key, status);
+  };
+  const takePlaceholder = (value: unknown) => {
+    if (!Array.isArray(value)) return;
+    for (const item of value) {
+      const step = record(item);
+      const key = typeof step?.step_key === "string" ? step.step_key.trim() : "";
+      const status = typeof step?.status === "string" ? step.status.trim() : "";
+      if (key && isRunnabilityStatus(status)) put(key, status);
+    }
+  };
+  takePlaceholder(engine);
+  if (row) takePlaceholder(row.runnability);
+  if (row && Array.isArray(row.steps)) {
+    for (const item of row.steps) {
+      const step = record(item);
+      const key = typeof step?.step_key === "string" ? step.step_key.trim() : "";
+      if (!key) continue;
+      if (step?.runnable_now === true) put(key, "runs_now");
+      else if (step?.runnable_pending === true) put(key, "waiting_to_connect");
+      else if (step?.runnable === false) put(key, "needs_building");
+    }
+  }
+  if (row && Array.isArray(row.blocking_steps)) {
+    for (const item of row.blocking_steps) {
+      const step = record(item);
+      const key = typeof step?.step_key === "string" ? step.step_key.trim() : "";
+      if (key) put(key, "needs_building");
+    }
+  }
+  return [...ranked.entries()].map(([step_key, status]) => ({ step_key, status }));
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }

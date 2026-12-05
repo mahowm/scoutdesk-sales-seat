@@ -397,9 +397,13 @@ export function ScoutChat({
         setMessages([...history, { role: "assistant", content: split.reply }]);
       }
       if (decision !== "wait") {
-        if (stale() || await reconcileHistory()) return "superseded";
-        setBuilding(false);
+        if (stale()) return "superseded";
+        setWaiting(false);
+        setBusy(false);
         setHomework(false);
+        setBuilding(false);
+        inFlight.current = false;
+        if (await reconcileHistory()) return "superseded";
         const blocking = typeof job.blocking === "string" && job.blocking.trim() ? job.blocking : undefined;
         if (decision === "failed") return "failed";
         applyReply(history, {
@@ -485,8 +489,12 @@ export function ScoutChat({
       if (mine()) {
         inFlight.current = false;
         setBusy(false);
+        setWaiting(false);
+        setHomework(false);
+        setBuilding(false);
+      } else {
+        setHomework(false);
       }
-      setHomework(false);
     }
   }
 
@@ -826,6 +834,7 @@ export function ScoutChat({
     const job = await response.json() as { status?: string };
     if (job.status === "running") return "running";
     if (job.status === "done") return "done";
+    if (job.status === "error") return "error";
     return "failed";
   }
 
@@ -864,14 +873,19 @@ export function ScoutChat({
         waitedMs: Date.now() - (waitingSince.current ?? Date.now()),
         returned,
       });
-      if (step === "poll" && pending?.jobId && !inFlight.current) {
+      const finished = job === "done" || job === "error";
+      if (step === "poll" && pending?.jobId && (!inFlight.current || finished)) {
+        inFlight.current = false;
         const { data } = await supabase.auth.getSession();
         const outcome = await pollJob(pending.jobId, transcript, data.session?.access_token || "", flightGen.current);
         if (outcome === "paused") setWaiting(true);
-        if (outcome === "failed") {
+        else {
           waitingSince.current = null;
           setWaiting(false);
-          setTryAgain(true);
+          setBusy(false);
+          setHomework(false);
+          setBuilding(false);
+          if (outcome === "failed") setTryAgain(true);
         }
         return;
       }
