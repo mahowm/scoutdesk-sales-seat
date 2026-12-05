@@ -232,17 +232,25 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
     steps: [
       { key: "b_cert", type: "signal", lane: "buying_moments", client_label: "Cyber certificate" },
       { type: "signal", lane: "buying_moments", client_label: "Company in insolvency" },
+      { type: "signal", lane: "buying_moments", client_label: "Companies entering administration" },
       { key: "g_co", type: "company_check", lane: "get_to_know_them", client_label: "Check the company" },
       { key: "x_dissolved", type: "signal", lane: "buying_moments", client_label: "Skip" },
+      { key: "s_hold", type: "signal", lane: "suppressor", client_label: "Hold" },
+      { key: "b_status", type: "signal", lane: "buying_moments", role: "trigger", client_label: "Company in insolvency" },
     ],
   });
   const markedSteps = marked.sequence.steps as Array<{ role?: string; client_label?: string; key?: string }>;
   assert.equal(markedSteps[0].role, undefined);
-  assert.equal(markedSteps[1].role, "suppressor");
+  assert.equal(markedSteps[1].role, undefined);
   assert.equal(markedSteps[1].client_label, "Company in insolvency");
   assert.equal(markedSteps[2].role, undefined);
-  assert.equal(markedSteps[3].role, "suppressor");
-  assert.equal(markedSteps[3].client_label, "Skip");
+  assert.equal(markedSteps[2].client_label, "Companies entering administration");
+  assert.equal(markedSteps[3].role, undefined);
+  assert.equal(markedSteps[4].role, "suppressor");
+  assert.equal(markedSteps[4].client_label, "Skip");
+  assert.equal(markedSteps[5].role, "suppressor");
+  assert.equal(markedSteps[6].role, "trigger");
+  assert.equal(markedSteps[6].client_label, "Company in insolvency");
   assert.match(alignHandoff({ settings: { start_mode: "soon" }, steps: [] }).error || "", /start_mode/);
   assert.match(String(V2_TOOLS.find((tool) => tool.name === "submit_sequences")?.description), /watchlist/);
   assert.deepEqual(V2_TOOLS.map((tool) => tool.name), ["search_signals", "update_draft", "set_industry", "submit_sequences", "propose_memory_update", "confirm_memory_update", "research_company"]);
