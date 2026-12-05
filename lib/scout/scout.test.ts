@@ -9,7 +9,7 @@ import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
 import { signalWithTimeout } from "@/lib/scout/abort";
 import { turnClock, TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
-import { backgroundFunctionUrl, backgroundHostAllowed, beginScoutJob, cancelKey, cancelScoutJob, claimSessionJob, createJobWriter, executeScoutJob, jobKey, jobWasCancelled, newScoutJob, readBackgroundPayload, readScoutJob, releaseSessionJob, scoutJobResponse, sessionJobKey, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
+import { backgroundFunctionUrl, backgroundHostAllowed, beginScoutJob, cancelKey, cancelScoutJob, claimSessionJob, createJobWriter, executeScoutJob, jobKey, jobWasCancelled, messageJobKey, newScoutJob, readBackgroundPayload, readScoutJob, releaseSessionJob, scoutJobResponse, sessionJobKey, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { appendDraftFence, exclusionLabel, latestStoredDraft, parseStoredDraft, splitDraftSteps, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { runScoutTurn } from "@/lib/scout/turn";
@@ -710,7 +710,14 @@ test("a second turn is refused while the first is still running", async () => {
   assert.equal(await store.get(sessionJobKey("user-1", "session-1")), null);
   assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-3"), "claimed");
   assert.equal(await claimSessionJob(store, "user-1", "session-2", "job-4"), "claimed");
-  assert.equal(await claimSessionJob(store, "user-1", "session-2", "job-5"), "busy");
+  assert.equal(await claimSessionJob(store, "user-1", "session-2", "job-5"), "claimed");
+  await store.set(sessionJobKey("user-1", "blank"), "");
+  assert.equal(await claimSessionJob(store, "user-1", "blank", "job-blank"), "claimed");
+  await store.set(sessionJobKey("user-1", "odd"), { nope: true });
+  assert.equal(await claimSessionJob(store, "user-1", "odd", "job-odd"), "claimed");
+  await store.set(jobKey("user-1", "job-old"), { ...newScoutJob("user-1", Date.now() - 131_000), status: "running", updatedAt: Date.now() - 131_000 });
+  await store.set(sessionJobKey("user-1", "stale"), "job-old");
+  assert.equal(await claimSessionJob(store, "user-1", "stale", "job-fresh"), "claimed");
   let starts = 0;
   const first = await beginScoutJob({
     store,
@@ -740,6 +747,68 @@ test("a second turn is refused while the first is still running", async () => {
   assert.equal(second.status, 202);
   assert.equal(second.jobId, "job-a");
   assert.equal(starts, 1);
+  let retried = 0;
+  const refused = await beginScoutJob({
+    store,
+    userId: "user-1",
+    sessionId: "session-4",
+    jobId: "job-fail",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-fail",
+    start: async () => false,
+  });
+  assert.equal(refused.status, 503);
+  const resumed = await beginScoutJob({
+    store,
+    userId: "user-1",
+    sessionId: "session-4",
+    jobId: "job-retry",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-fail",
+    start: async () => {
+      retried += 1;
+      return true;
+    },
+  });
+  assert.equal(resumed.status, 202);
+  assert.equal(resumed.jobId, "job-retry");
+  assert.equal(retried, 1);
+  const quiet = memoryStore();
+  const write = quiet.set.bind(quiet);
+  quiet.set = async (key, value) => {
+    if (String(key).startsWith("msg/")) throw new Error("timed out");
+    await write(key, value);
+  };
+  const noted = await beginScoutJob({
+    store: quiet,
+    userId: "user-1",
+    sessionId: "session-5",
+    jobId: "job-note",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-note",
+    start: async () => true,
+  });
+  assert.equal(noted.status, 202);
+  assert.equal(noted.jobId, "job-note");
+  const aged = memoryStore();
+  await aged.set(messageJobKey("user-1", "msg-old"), { jobId: "job-aged", createdAt: Date.now() - 16 * 60 * 1000 });
+  await aged.set(jobKey("user-1", "job-aged"), { ...newScoutJob("user-1"), status: "running" });
+  let agedStarts = 0;
+  const renewed = await beginScoutJob({
+    store: aged,
+    userId: "user-1",
+    sessionId: "session-aged",
+    jobId: "job-new-age",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-old",
+    start: async () => {
+      agedStarts += 1;
+      return true;
+    },
+  });
+  assert.equal(renewed.status, 202);
+  assert.equal(renewed.jobId, "job-new-age");
+  assert.equal(agedStarts, 1);
 });
 
 test("a hanging or failing session claim still starts the turn", async () => {

@@ -1071,6 +1071,7 @@ test("an empty words round is not the time-cap line", async () => {
         tool_choice?: { type?: string };
         thinking?: { type?: string };
         output_config?: { effort?: string };
+        max_tokens?: number;
         messages?: unknown;
       };
       if (body.tool_choice?.type === "none") {
@@ -1078,6 +1079,7 @@ test("an empty words round is not the time-cap line", async () => {
         assert.equal("thinking" in body, false);
         assert.equal(body.tool_choice?.type, "none");
         assert.equal(body.output_config?.effort, "low");
+        assert.equal(body.max_tokens, 4096);
         assert.equal(JSON.stringify(body).includes("\"type\":\"tool\""), false);
         assert.equal(JSON.stringify(body).includes("\"type\":\"any\""), false);
         const encoded = JSON.stringify(body.messages ?? []);
@@ -1091,7 +1093,7 @@ test("an empty words round is not the time-cap line", async () => {
     },
   });
   assert.equal(sawWords, true);
-  assert.equal(retryKeptSignature, true);
+  assert.equal(retryKeptSignature, false);
   assert.equal(reply, EMPTY_REPLY);
 });
 

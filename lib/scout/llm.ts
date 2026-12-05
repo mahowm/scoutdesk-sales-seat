@@ -356,10 +356,15 @@ const MIN_CALL_MS = 8_000;
 const TOOL_IDLE_MS = 20_000;
 const TOOL_HARD_MS = 90_000;
 const TOOL_MAX_TOKENS = 8_000;
-const WORDS_MAX_TOKENS = 1_024;
+const WORDS_MAX_TOKENS = 4_096;
 
 function withoutThinking(blocks: Block[]): Block[] {
   return blocks.filter((block) => block.type !== "thinking" && block.type !== "redacted_thinking");
+}
+
+/** An assistant message that is only thinking is rejected. Keep the other blocks, in order. */
+function speakableBlocks(blocks: Block[]): Block[] {
+  return withoutThinking(blocks);
 }
 
 /** Append a note. Thinking blocks are passed back whole, signatures included, in their original order. */
@@ -663,7 +668,7 @@ export async function completeScout(input: {
           emptyWordsRetried = true;
           pendingWords = true;
           wordsPrompt = WORDS_RETRY;
-          conversation = withUserNote(conversation, WORDS_RETRY, turn.blocks);
+          conversation = withUserNote(conversation, WORDS_RETRY, speakableBlocks(turn.blocks));
           continue;
         }
         if (!lastText.trim()) lastText = outOfTime() ? TIME_CAP_REPLY : EMPTY_REPLY;
@@ -673,8 +678,9 @@ export async function completeScout(input: {
       if (input.requireTool && !draftNudged && !turn.tools.some((tool) => tool.name === input.requireTool)) {
         draftNudged = true;
         lastText = "";
-        const spoken = turn.blocks.length > 0 ? turn.blocks : [{ type: "text", text: turn.text || " " }];
-        conversation = [...conversation, { role: "assistant", content: spoken }, { role: "user", content: DRAFT_NUDGE }];
+        const spoken = speakableBlocks(turn.blocks);
+        const content = spoken.length > 0 ? spoken : [{ type: "text", text: turn.text || " " }];
+        conversation = [...conversation, { role: "assistant", content }, { role: "user", content: DRAFT_NUDGE }];
         continue;
       }
       if (turn.tools.length === 0 || !input.onTool) {

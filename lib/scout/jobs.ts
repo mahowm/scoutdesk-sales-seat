@@ -24,12 +24,14 @@ export { TURN_BUDGET_MS, TURN_WATCHDOG_MS };
 export const STALE_JOB_MS = 120_000;
 /** A session job older than this is not treated as still running. */
 export const CLAIM_STALE_MS = 130_000;
+/** A repeated send can reuse a message id only for this long. */
+export const MESSAGE_JOB_MS = 15 * 60 * 1000;
 const IO_TIMEOUT_MS = 8_000;
 /** Above the blob client's 5s retry sleep, and inside the 60s route limit. */
 const BLOB_TIMEOUT_MS = 20_000;
 const CLAIM_TIMEOUT_MS = 2_000;
 
-export type StartStage = "claim_get" | "claim_set" | "job_set" | "start";
+export type StartStage = "claim_get" | "claim_set" | "job_set" | "start" | "msg_set";
 
 export function logStartFailure(stage: StartStage, err: unknown): void {
   const name = err instanceof Error ? err.name : "Error";
@@ -125,9 +127,35 @@ export async function jobWasCancelled(store: ScoutStore, userId: string, jobId: 
   return row?.cancelled === true;
 }
 
-export async function readJobForMessage(store: ScoutStore, userId: string, clientMsgId: string): Promise<string | null> {
-  const value = await store.get(messageJobKey(userId, clientMsgId));
-  return typeof value === "string" && value ? value : null;
+/** A stored message pointer. A bare string, a blank, or one older than 15 minutes is ignored. */
+export function messageJobId(value: unknown, now = Date.now()): string | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as { jobId?: unknown; createdAt?: unknown };
+  if (typeof row.jobId !== "string" || !row.jobId.trim()) return null;
+  if (typeof row.createdAt !== "number" || now - row.createdAt > MESSAGE_JOB_MS) return null;
+  return row.jobId.trim();
+}
+
+export async function readJobForMessage(store: ScoutStore, userId: string, clientMsgId: string, now = Date.now()): Promise<string | null> {
+  const id = messageJobId(await store.get(messageJobKey(userId, clientMsgId)), now);
+  if (!id) return null;
+  const job = await store.get(jobKey(userId, id)) as ScoutJob | null;
+  if (!job || job.userId !== userId) return null;
+  if (job.status !== "running" && job.status !== "done") return null;
+  return id;
+}
+
+function pointerJobId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const id = value.trim();
+  return id || null;
+}
+
+function claimIsFree(existing: ScoutJob | null, now: number): boolean {
+  if (!existing) return true;
+  if (existing.cancelled === true || existing.status !== "running") return true;
+  if (typeof existing.updatedAt !== "number") return true;
+  return now - existing.updatedAt > CLAIM_STALE_MS;
 }
 
 /**
@@ -156,13 +184,13 @@ export async function claimSessionJob(
   if (!store.getWithEtag || !store.setIfMatch) return "busy";
   try {
     const found = await withIoTimeout(store.getWithEtag(key), timeoutMs, AbortSignal.timeout(timeoutMs));
-    const currentId = typeof found.value === "string" ? found.value : "";
-    if (!found.etag || !currentId || currentId === jobId) return currentId === jobId ? "claimed" : "busy";
-    const existing = await withIoTimeout(Promise.resolve(store.get(jobKey(userId, currentId))), timeoutMs, AbortSignal.timeout(timeoutMs)) as ScoutJob | null;
-    if (!existing) return "busy";
-    const fresh = typeof existing.updatedAt === "number" && now - existing.updatedAt <= CLAIM_STALE_MS;
-    const running = existing.status === "running" && existing.cancelled !== true && fresh;
-    if (running) return "busy";
+    if (!found.etag) return "open";
+    const currentId = pointerJobId(found.value);
+    if (currentId === jobId) return "claimed";
+    if (currentId) {
+      const existing = await withIoTimeout(Promise.resolve(store.get(jobKey(userId, currentId))), timeoutMs, AbortSignal.timeout(timeoutMs)) as ScoutJob | null;
+      if (!claimIsFree(existing, now)) return "busy";
+    }
     const won = await withIoTimeout(store.setIfMatch(key, jobId, found.etag), timeoutMs, AbortSignal.timeout(timeoutMs));
     return won ? "claimed" : "busy";
   } catch (err) {
@@ -182,14 +210,12 @@ export async function beginScoutJob(input: {
   now?: number;
   claimTimeoutMs?: number;
 }): Promise<{ status: 202 | 409 | 503; jobId?: string }> {
+  const now = input.now ?? Date.now();
   let stage: StartStage = "claim_set";
   try {
-    if (input.clientMsgId && input.store.setIfNew) {
-      const placed = await input.store.setIfNew(messageJobKey(input.userId, input.clientMsgId), input.jobId);
-      if (placed === "exists") {
-        const existing = await readJobForMessage(input.store, input.userId, input.clientMsgId);
-        if (existing) return { status: 202, jobId: existing };
-      }
+    if (input.clientMsgId) {
+      const prior = await readJobForMessage(input.store, input.userId, input.clientMsgId, now).catch(() => null);
+      if (prior) return { status: 202, jobId: prior };
     }
     if (input.sessionId) {
       const claim = await claimSessionJob(input.store, input.userId, input.sessionId, input.jobId, input.now, input.claimTimeoutMs);
@@ -210,6 +236,13 @@ export async function beginScoutJob(input: {
         manual: true,
       }).catch((err) => logStartFailure("job_set", err));
       return { status: 503 };
+    }
+    if (input.clientMsgId) {
+      try {
+        await input.store.set(messageJobKey(input.userId, input.clientMsgId), { jobId: input.jobId, createdAt: now });
+      } catch (err) {
+        logStartFailure("msg_set", err);
+      }
     }
     return { status: 202, jobId: input.jobId };
   } catch (err) {
