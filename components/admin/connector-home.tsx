@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useAdmin } from "@/components/admin/context";
+import { ConnectorKeys } from "@/components/admin/connector-keys";
 import { ConnectorQueue } from "@/components/admin/connector-queue";
 import { AdminPage } from "@/components/admin/ui";
 import { Button, Field, Notice } from "@/components/ui";
@@ -18,21 +19,22 @@ import {
   type GapRow,
 } from "@/lib/scout/v2/registry";
 
-const TABS = ["Registry", "Requests", "Gaps"] as const;
+const TABS = ["Registry", "Keys", "Requests", "Gaps"] as const;
 
 export function ConnectorHome() {
   const [tab, setTab] = useState<(typeof TABS)[number]>("Registry");
   return (
-    <AdminPage title="Connectors" description="The catalogue of connectors, the build queue, and the gaps Scout keeps asking for.">
-      <div className="flex flex-wrap gap-2">
+    <AdminPage title="Connectors" description="The catalogue of connectors, their keys, the build queue, and the gaps Scout keeps asking for.">
+      <div className="flex max-w-full min-w-0 flex-wrap gap-2">
         {TABS.map((item) => (
-          <button key={item} type="button" className={item === tab ? "btn btn-primary" : "btn btn-secondary"} onClick={() => setTab(item)}>
+          <button key={item} type="button" className={item === tab ? "btn btn-primary min-h-11" : "btn btn-secondary min-h-11"} onClick={() => setTab(item)}>
             {item}
           </button>
         ))}
-        <Link className="btn btn-ghost" href="/admin/connections">Health</Link>
+        <Link className="btn btn-ghost min-h-11" href="/admin/connections">Health</Link>
       </div>
       {tab === "Registry" ? <RegistryTab /> : null}
+      {tab === "Keys" ? <ConnectorKeys /> : null}
       {tab === "Requests" ? <ConnectorQueue /> : null}
       {tab === "Gaps" ? <GapsTab /> : null}
     </AdminPage>
