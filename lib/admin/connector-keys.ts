@@ -433,8 +433,23 @@ export function migrationTick(ok: boolean): string {
   return ok ? "Migration reviewed." : "Migration not reviewed.";
 }
 
-export function secretsTick(ok: boolean): string {
-  return ok ? "Keys in place." : "A required key is missing.";
+export type TickTone = "good" | "bad" | "neutral";
+
+export type SecretsTick = { label: string; tone: TickTone };
+
+/** No registered key name is neutral. A green tick is only for keys that are in place. */
+export function secretsTick(input: { ok: boolean; keyNames: number }): SecretsTick {
+  if (input.keyNames === 0) return { label: "No keys needed", tone: "neutral" };
+  if (input.ok) return { label: "Keys in place.", tone: "good" };
+  return { label: "A required key is missing.", tone: "bad" };
+}
+
+export function keyNameCount(card: { secrets: { secret_name: string }[]; auto: ConnectorAutoRow | null }): number {
+  const names = new Set<string>();
+  for (const secret of card.secrets) if (secret.secret_name) names.add(secret.secret_name);
+  for (const name of card.auto?.secrets.required ?? []) if (name) names.add(name);
+  for (const name of card.auto?.secrets.missing ?? []) if (name) names.add(name);
+  return names.size;
 }
 
 export function healthTick(health: ConnectorHealth): string {
@@ -442,19 +457,31 @@ export function healthTick(health: ConnectorHealth): string {
   return `Health: ${state}.`;
 }
 
+/** 86400 minutes is 60 days. Under a day is shown in hours. */
+export function freshnessWindow(minutes: number): string {
+  if (minutes >= 1440) {
+    const days = minutes / 1440;
+    const shown = Number.isInteger(days) ? days : Math.round(days * 10) / 10;
+    return shown === 1 ? "1 day" : `${shown} days`;
+  }
+  const hours = minutes / 60;
+  const shown = Number.isInteger(hours) ? hours : Math.round(hours * 10) / 10;
+  return shown === 1 ? "1 hour" : `${shown} hours`;
+}
+
 export function healthDetails(health: ConnectorHealth): string[] {
   const lines: string[] = [];
-  if (typeof health.window_minutes === "number") lines.push(`Freshness window: ${health.window_minutes} minutes.`);
+  if (typeof health.window_minutes === "number") lines.push(`Freshness window: ${freshnessWindow(health.window_minutes)}.`);
   if (health.last_run_at) lines.push(`Last run ${formatWhen(health.last_run_at)}.`);
   if (health.last_success_at) lines.push(`Last success ${formatWhen(health.last_success_at)}.`);
-  if (health.last_error) lines.push(`Last error: ${health.last_error}`);
+  if (health.last_error) lines.push(`Last error (technical): ${health.last_error}`);
   return lines;
 }
 
-/** The worker switch is shown as text. There is no control for it. */
+/** On or off only. The setting name is not part of this sentence. */
 export function switchSentence(worker: ConnectorSwitch): string {
-  if (!worker.setting) return "Worker switch: always on. There is no switch to set.";
-  return worker.ok ? `Worker switch: on (${worker.setting}).` : `Worker switch: off (${worker.setting}).`;
+  const on = worker.setting ? worker.ok : true;
+  return on ? "Worker switch: on" : "Worker switch: off";
 }
 
 export function autoChangeSentence(change: ConnectorAutoChange | null): string {
@@ -470,6 +497,56 @@ export function managedSentence(managed: boolean, hold: boolean): string {
   if (hold) return "Held by staff. Automatic changes will leave this connector alone.";
   if (managed) return "Managed automatically.";
   return "Not managed automatically.";
+}
+
+/** The verdict line, plus the managed line only when it says something else. */
+export function cardIntro(auto: { verdict: string; managed: boolean; hold: boolean }): string[] {
+  const verdict = verdictSentence(auto.verdict);
+  const managed = managedSentence(auto.managed, auto.hold);
+  if (sameWords(verdict, managed)) return [`Verdict: ${verdict}`];
+  return [`Verdict: ${verdict}`, managed];
+}
+
+function sameWords(left: string, right: string): boolean {
+  return left.replace(/\.$/, "").trim().toLowerCase() === right.replace(/\.$/, "").trim().toLowerCase();
+}
+
+/**
+ * Blockers whose words are already on a tick stay off the list.
+ * An empty result does not mean nothing is blocking: the ticks still say it.
+ */
+export function blockersBeyondTicks(input: {
+  blockers: string[];
+  migrationOk: boolean;
+  secretsLabel: string;
+  health: ConnectorHealth;
+}): string[] {
+  const said = new Set(
+    [migrationTick(input.migrationOk), input.secretsLabel, healthTick(input.health)].map((line) => line.replace(/\.$/, "").trim().toLowerCase()),
+  );
+  return input.blockers.flatMap((code) => {
+    if (code === "migration_not_reviewed" && !input.migrationOk) return [];
+    if (code === "secret_missing" && sameWords(input.secretsLabel, "A required key is missing.")) return [];
+    if (code === "health_no_data" && input.health.state === "no_data") return [];
+    if (code === "health_failed" && input.health.state === "failed") return [];
+    if (code === "health_degraded" && input.health.state === "degraded") return [];
+    if (code === "health_no_interval" && input.health.state === "no_interval") return [];
+    const sentence = blockerSentence(code);
+    if (said.has(sentence.replace(/\.$/, "").trim().toLowerCase())) return [];
+    return [sentence];
+  });
+}
+
+export function filterConnectorCards(
+  cards: ConnectorCard[],
+  input: { query: string; onlyWithKeys: boolean },
+): ConnectorCard[] {
+  const query = input.query.trim().toLowerCase();
+  return cards.filter((card) => {
+    if (input.onlyWithKeys && keyNameCount(card) === 0) return false;
+    if (!query) return true;
+    return card.connector_name.toLowerCase().includes(query) || card.connector_code.toLowerCase().includes(query);
+  });
 }
 
 export function effectiveSentence(connection: string, effective: string): string | null {

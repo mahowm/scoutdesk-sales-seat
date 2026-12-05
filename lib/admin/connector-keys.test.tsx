@@ -10,18 +10,25 @@ import {
   actionMessage,
   autoChangeSentence,
   blockerSentence,
+  blockersBeyondTicks,
+  cardIntro,
   connectorAutoStatusArgs,
   connectorKeysError,
   connectorSecretArgs,
   connectorSecretIssue,
   ConnectorKeysError,
+  filterConnectorCards,
+  freshnessWindow,
+  healthDetails,
   healthTick,
   holdArgs,
+  keyNameCount,
   mergeConnectorCards,
   migrationArgs,
   migrationMarkIssue,
   parseConnectorAutoStatus,
   parseConnectorSecrets,
+  secretsTick,
   switchSentence,
   updatedLabel,
   verdictSentence,
@@ -160,8 +167,29 @@ test("automatic status uses plain sentences, three ticks and the switch state", 
   assert.equal(blockerSentence("health_degraded"), "Recent runs look degraded.");
   assert.equal(blockerSentence("health_no_interval"), "No expected interval is set, so freshness cannot be judged.");
   assert.equal(healthTick(row.health), "Health: No recent run.");
-  assert.equal(switchSentence(row.switch), "Worker switch: off (jobs_adzuna_enabled).");
-  assert.equal(switchSentence({ ok: true, setting: null }), "Worker switch: always on. There is no switch to set.");
+  assert.equal(switchSentence(row.switch), "Worker switch: off");
+  assert.equal(switchSentence({ ok: true, setting: "jobs_adzuna_enabled" }), "Worker switch: on");
+  assert.equal(switchSentence({ ok: true, setting: null }), "Worker switch: on");
+  assert.equal(freshnessWindow(86400), "60 days");
+  assert.equal(freshnessWindow(20160), "14 days");
+  assert.equal(freshnessWindow(2880), "2 days");
+  assert.equal(freshnessWindow(1440), "1 day");
+  assert.equal(freshnessWindow(120), "2 hours");
+  assert.equal(freshnessWindow(60), "1 hour");
+  assert.equal(healthDetails({ ...row.health, last_error: "upstream 503 from the source" }).at(-1), "Last error (technical): upstream 503 from the source");
+  assert.deepEqual(cardIntro({ verdict: "unmanaged", managed: false, hold: false }), ["Verdict: Not managed automatically."]);
+  assert.deepEqual(cardIntro({ verdict: "promote", managed: false, hold: false }), ["Verdict: Ready to connect.", "Not managed automatically."]);
+  const merged = mergeConnectorCards(parseConnectorSecrets(adzunaSecrets), parsed)[0];
+  assert.deepEqual(
+    blockersBeyondTicks({ blockers: row.blockers, migrationOk: false, secretsLabel: "A required key is missing.", health: row.health }),
+    ["The worker switch is off."],
+  );
+  assert.equal(secretsTick({ ok: true, keyNames: 0 }).label, "No keys needed");
+  assert.equal(secretsTick({ ok: true, keyNames: 0 }).tone, "neutral");
+  assert.equal(secretsTick({ ok: true, keyNames: keyNameCount(merged) }).label, "Keys in place.");
+  assert.equal(filterConnectorCards([merged, { ...merged, connector_code: "plain_feed", connector_name: "Plain feed", secrets: [], auto: merged.auto ? { ...merged.auto, connector_code: "plain_feed", secrets: { ok: true, required: [], missing: [] } } : null }], { query: "", onlyWithKeys: true }).map((card) => card.connector_code).join(), "adzuna_api");
+  assert.equal(filterConnectorCards([merged], { query: "ADZ", onlyWithKeys: true })[0]?.connector_code, "adzuna_api");
+  assert.equal(filterConnectorCards([merged], { query: "missing", onlyWithKeys: true }).length, 0);
   assert.equal(autoChangeSentence(null), "No automatic change yet.");
   assert.match(autoChangeSentence({ at: "2026-07-01T11:20:00+00:00", action: "connector_auto_connected", to: "connected", rule: null }), /12:20/);
   assert.equal(mergeConnectorCards(parseConnectorSecrets(adzunaSecrets), parsed)[0].secrets.length, 2);
@@ -378,9 +406,46 @@ test("the keys panel fits a narrow screen, shows badges in UK time, and has no w
   assert.match(html, />Not set</);
   assert.match(html, /Updated 5 Dec 2026, 11:20/);
   assert.match(html, /Last run 1 Jul 2026, 12:20/);
-  assert.match(html, /The migration has not been reviewed/);
-  assert.match(html, /A required key is missing/);
-  assert.match(html, /The worker switch is off/);
+  assert.match(html, /Migration not reviewed/);
+  assert.equal(html.includes("The migration has not been reviewed"), false);
+  assert.equal(html.split("A required key is missing.").length - 1, 1);
+  assert.match(html, /Worker switch: off/);
+  assert.match(html, /title="jobs_adzuna_enabled"/);
+  assert.match(html, /Freshness window: 2 hours/);
+  assert.match(html, /Only connectors with keys/);
+  assert.match(html, /type="checkbox"[^>]*checked|checked[^>]*type="checkbox"/);
+  assert.match(html, /type="search"/);
+  assert.equal(html.includes("Plain feed"), false);
+  const plain = parseConnectorAutoStatus({
+    ...adzunaStatus,
+    connectors: [
+      ...adzunaStatus.connectors,
+      {
+        ...adzunaStatus.connectors[0],
+        connector_code: "plain_feed",
+        connector_name: "Plain feed",
+        secrets: { ok: true, required: [], missing: [] },
+        blockers: [],
+        switch: { ok: true, setting: null },
+      },
+    ],
+  });
+  const shown = renderToStaticMarkup(
+    <ConnectorKeysPanel
+      supabase={{} as SupabaseClient}
+      loading={false}
+      secrets={secrets}
+      status={plain}
+      secretsNote={null}
+      statusNote={null}
+      onChanged={async () => undefined}
+      initialOnlyWithKeys={false}
+    />,
+  );
+  assert.match(shown, /Plain feed/);
+  assert.match(shown, /No keys needed/);
+  assert.equal(shown.includes("Keys in place."), false);
+  assert.match(shown, /text-muted[^>]*>No keys needed/);
   assert.match(html, /Ready to connect/);
   assert.match(html, /Nothing moves on its own yet/);
   assert.match(html, /Mark migration done/);

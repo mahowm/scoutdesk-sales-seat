@@ -15,11 +15,13 @@ import {
   actionMessage,
   autoChangeSentence,
   autoOverview,
-  blockerSentence,
+  blockersBeyondTicks,
+  cardIntro,
   effectiveSentence,
+  filterConnectorCards,
   healthDetails,
   healthTick,
-  managedSentence,
+  keyNameCount,
   mergeConnectorCards,
   migrationMarkIssue,
   migrationTick,
@@ -27,7 +29,6 @@ import {
   statusWords,
   switchSentence,
   updatedLabel,
-  verdictSentence,
   type ConnectorAutoPayload,
   type ConnectorCard,
   type ConnectorSecretsPayload,
@@ -114,6 +115,7 @@ export function ConnectorKeysPanel({
   secretsNote,
   statusNote,
   onChanged,
+  initialOnlyWithKeys = true,
 }: {
   supabase: SupabaseClient;
   loading: boolean;
@@ -122,8 +124,12 @@ export function ConnectorKeysPanel({
   secretsNote: string | null;
   statusNote: string | null;
   onChanged: () => Promise<void>;
+  initialOnlyWithKeys?: boolean;
 }) {
   const cards = mergeConnectorCards(secrets, status);
+  const [query, setQuery] = useState("");
+  const [onlyWithKeys, setOnlyWithKeys] = useState(initialOnlyWithKeys);
+  const visible = filterConnectorCards(cards, { query, onlyWithKeys });
   const canSet = secrets?.can_set === true;
   const canEdit = status?.can_edit === true;
 
@@ -147,11 +153,36 @@ export function ConnectorKeysPanel({
       {secretsNote ? <Notice tone="danger">{secretsNote}</Notice> : null}
       {statusNote ? <Notice tone="danger">{statusNote}</Notice> : null}
       {loading ? <p className="text-sm text-muted">Loading connector keys…</p> : null}
+      <div className="grid min-w-0 gap-2">
+        <label htmlFor="connector-key-search" className="text-sm font-semibold">Search</label>
+        <input
+          id="connector-key-search"
+          className="input min-h-11 w-full min-w-0"
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Name or code"
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <label className="flex min-h-11 min-w-0 items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="h-5 w-5 shrink-0"
+            checked={onlyWithKeys}
+            onChange={(event) => setOnlyWithKeys(event.target.checked)}
+          />
+          Only connectors with keys
+        </label>
+      </div>
       {!loading && cards.length === 0 && !secretsNote && !statusNote ? (
         <p className="text-sm text-muted">No connector keys are listed yet.</p>
       ) : null}
+      {!loading && cards.length > 0 && visible.length === 0 ? (
+        <p className="text-sm text-muted">No connectors match.</p>
+      ) : null}
       <ul className="grid min-w-0 gap-3">
-        {cards.map((card) => (
+        {visible.map((card) => (
           <li key={card.connector_code} className="min-w-0">
             <ConnectorCardView card={card} canSet={canSet} canEdit={canEdit} supabase={supabase} onChanged={onChanged} />
           </li>
@@ -176,6 +207,15 @@ function ConnectorCardView({
 }) {
   const auto = card.auto;
   const treated = auto ? effectiveSentence(card.connection_status, auto.effective_status) : null;
+  const keys = auto ? secretsTick({ ok: auto.secrets.ok, keyNames: keyNameCount(card) }) : null;
+  const extraBlockers = auto
+    ? blockersBeyondTicks({
+      blockers: auto.blockers,
+      migrationOk: auto.migration.ok,
+      secretsLabel: keys?.label ?? "",
+      health: auto.health,
+    })
+    : [];
   return (
     <article className="card grid max-w-full min-w-0 gap-4 p-4">
       <header className="grid min-w-0 gap-1">
@@ -186,26 +226,32 @@ function ConnectorCardView({
       </header>
       {auto ? (
         <div className="grid min-w-0 gap-2">
-          <p className="text-sm [overflow-wrap:anywhere]">Verdict: {verdictSentence(auto.verdict)}</p>
-          <p className="text-sm [overflow-wrap:anywhere]">{managedSentence(auto.managed, auto.hold)}</p>
+          {cardIntro(auto).map((line) => (
+            <p key={line} className="text-sm [overflow-wrap:anywhere]">{line}</p>
+          ))}
           <ul className="grid min-w-0 gap-1 text-sm">
-            <Tick ok={auto.migration.ok} label={migrationTick(auto.migration.ok)} />
-            <Tick ok={auto.secrets.ok} label={secretsTick(auto.secrets.ok)} />
-            <Tick ok={auto.health.ok} label={healthTick(auto.health)} />
+            <Tick tone={auto.migration.ok ? "good" : "bad"} label={migrationTick(auto.migration.ok)} />
+            <Tick tone={keys?.tone ?? "neutral"} label={keys?.label ?? "No keys needed"} />
+            <Tick tone={auto.health.ok ? "good" : "bad"} label={healthTick(auto.health)} />
           </ul>
-          <p className="min-w-0 text-sm [overflow-wrap:anywhere]">{switchSentence(auto.switch)}</p>
+          <p className="min-w-0 text-sm [overflow-wrap:anywhere]">
+            {switchSentence(auto.switch)}
+            {auto.switch.setting ? (
+              <span className="mt-0.5 block text-xs text-muted [overflow-wrap:anywhere]" title={auto.switch.setting}>{auto.switch.setting}</span>
+            ) : null}
+          </p>
           {healthDetails(auto.health).map((line) => (
             <p key={line} className="min-w-0 text-sm text-muted [overflow-wrap:anywhere]">{line}</p>
           ))}
-          {auto.blockers.length > 0 ? (
+          {auto.blockers.length === 0 ? (
+            <p className="text-sm">Nothing is blocking an automatic change.</p>
+          ) : extraBlockers.length > 0 ? (
             <ul className="grid min-w-0 gap-1 text-sm">
-              {auto.blockers.map((code) => (
-                <li key={code} className="min-w-0 [overflow-wrap:anywhere]">{blockerSentence(code)}</li>
+              {extraBlockers.map((sentence) => (
+                <li key={sentence} className="min-w-0 [overflow-wrap:anywhere]">{sentence}</li>
               ))}
             </ul>
-          ) : (
-            <p className="text-sm">Nothing is blocking an automatic change.</p>
-          )}
+          ) : null}
           <p className="min-w-0 text-sm [overflow-wrap:anywhere]">{autoChangeSentence(auto.last_auto_change)}</p>
           {auto.rule ? <p className="min-w-0 text-sm text-muted [overflow-wrap:anywhere]">Rule: {auto.rule}</p> : null}
         </div>
@@ -244,11 +290,13 @@ function ConnectorCardView({
   );
 }
 
-function Tick({ ok, label }: { ok: boolean; label: string }) {
+function Tick({ tone, label }: { tone: "good" | "bad" | "neutral"; label: string }) {
+  const mark = tone === "good" ? "✓" : tone === "bad" ? "✗" : "–";
+  const markClass = tone === "good" ? "text-pine" : tone === "bad" ? "text-danger" : "text-muted";
   return (
     <li className="flex min-h-11 min-w-0 items-center gap-2">
-      <span aria-hidden="true" className={ok ? "text-pine" : "text-danger"}>{ok ? "✓" : "✗"}</span>
-      <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+      <span aria-hidden="true" className={markClass}>{mark}</span>
+      <span className={tone === "neutral" ? "min-w-0 text-muted [overflow-wrap:anywhere]" : "min-w-0 [overflow-wrap:anywhere]"}>{label}</span>
     </li>
   );
 }
