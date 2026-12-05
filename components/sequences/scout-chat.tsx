@@ -37,7 +37,7 @@ import {
 } from "@/lib/scout/recover";
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, staticIntro } from "@/lib/scout/suggestions";
-import { appendDraftFence, latestStoredDraft, splitStoredDraft, type ScoutDraft } from "@/lib/scout/v2/draft";
+import { appendDraftFence, latestStoredDraft, splitDraftSteps, splitStoredDraft, type ScoutDraft } from "@/lib/scout/v2/draft";
 import { HOMEWORK_LINE, homeworkVisible, openingHold, scoutJobReply, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, v2OpeningMessage } from "@/lib/scout/v2/playbook";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[]; id?: string };
@@ -87,6 +87,24 @@ type SpeechRec = {
   stop: () => void;
 };
 type SavedSequence = { ref: string; label: string; steps: string[] };
+
+function DraftSteps({ steps }: { steps: string[] }) {
+  const { targets, exclusions } = splitDraftSteps(steps);
+  return (
+    <>
+      {targets.length ? (
+        <ol className="mt-2 grid gap-1 text-sm">
+          {targets.map((step, index) => <li key={`${index}-${step}`} className="break-words">{step}</li>)}
+        </ol>
+      ) : null}
+      {exclusions.length ? (
+        <ul className="mt-3 grid gap-1 border-t border-line pt-2 text-sm text-muted" aria-label="Exclusions">
+          {exclusions.map((step, index) => <li key={`${index}-${step}`} className="break-words">{step}</li>)}
+        </ul>
+      ) : null}
+    </>
+  );
+}
 
 function storageKey(userId: string, clientId: string) {
   return `sd-scout-chat:${userId}:${clientId}`;
@@ -1004,11 +1022,7 @@ export function ScoutChat({
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
             {liveDraft.audience ? <p className="text-sm break-words text-muted">{liveDraft.audience}</p> : null}
-            {liveDraft.steps.length ? (
-              <ol className="mt-2 grid gap-1 text-sm">
-                {liveDraft.steps.map((step, index) => <li key={`${index}-${step}`} className="break-words">{step}</li>)}
-              </ol>
-            ) : null}
+            <DraftSteps steps={liveDraft.steps} />
           </div>
         </section>
       ) : null}
@@ -1027,11 +1041,7 @@ export function ScoutChat({
           {draftOpen ? (
             <div className="max-h-36 overflow-y-auto px-4 pb-3">
               {liveDraft.audience ? <p className="text-sm break-words text-muted">{liveDraft.audience}</p> : null}
-              {liveDraft.steps.length ? (
-                <ol className="mt-2 grid gap-1 text-sm">
-                  {liveDraft.steps.map((step, index) => <li key={`${index}-${step}`} className="break-words">{step}</li>)}
-                </ol>
-              ) : null}
+              <DraftSteps steps={liveDraft.steps} />
             </div>
           ) : null}
         </section>

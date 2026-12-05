@@ -9,7 +9,7 @@ import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
 import { backgroundFunctionUrl, backgroundHostAllowed, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
-import { appendDraftFence, latestStoredDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
+import { appendDraftFence, exclusionLabel, latestStoredDraft, splitDraftSteps, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
 import { buildSystemPrompt, triggerReference } from "@/lib/scout/prompt";
@@ -286,6 +286,26 @@ test("a streamed tool call is saved once and unsaved claims stay off the page", 
     steps: ["New contract won", "Yorkshire roofers"],
   });
   assert.equal(JSON.stringify(shown.draft).includes("sig_1"), false);
+  const exclusions = visibleDraft({
+    client_label: "Care providers",
+    audience_summary: "Yorkshire care providers",
+    steps: [
+      { client_label: "New contract won", internal: { role: "main" } },
+      { client_label: "Company in insolvency", internal: { role: "suppressor" } },
+      { key: "s_dissolved", client_label: "Dissolved" },
+    ],
+    settings: { signal_chain: { triggers: [{ step_key: "s_dissolved", role: "suppressor" }] } },
+  });
+  assert.deepEqual(exclusions.draft?.steps, [
+    "New contract won",
+    "Leaves out companies in insolvency",
+    "Leaves out dissolved companies",
+  ]);
+  assert.equal(exclusionLabel("Company in insolvency"), "Leaves out companies in insolvency");
+  assert.deepEqual(splitDraftSteps(exclusions.draft?.steps || []), {
+    targets: ["New contract won"],
+    exclusions: ["Leaves out companies in insolvency", "Leaves out dissolved companies"],
+  });
   assert.equal(visibleDraft({}).draft, null);
   const fenced = appendDraftFence("Here is the shape.", shown.draft);
   const split = splitStoredDraft(fenced);

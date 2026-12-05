@@ -14,6 +14,48 @@ function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** A suppressor, from the step role or the signal chain. Nothing else is invented. */
+export function stepIsSuppressor(step: unknown, sequence: Record<string, unknown> | null): boolean {
+  const row = asRecord(step);
+  if (!row) return false;
+  const internal = asRecord(row.internal);
+  const role = (text(row.role) || text(internal?.role)).toLowerCase();
+  if (role === "suppressor") return true;
+  const key = text(row.key);
+  const settings = asRecord(sequence?.settings);
+  const triggers = asRecord(settings?.signal_chain)?.triggers;
+  if (!key || !Array.isArray(triggers)) return false;
+  return triggers.some((item) => {
+    const trigger = asRecord(item);
+    return text(trigger?.step_key) === key && text(trigger?.role).toLowerCase() === "suppressor";
+  });
+}
+
+/** Plain British English for a step that rules a company out. */
+export function exclusionLabel(label: string): string {
+  const raw = label.trim().replace(/\.+$/, "");
+  if (/^leaves out\b/i.test(raw)) return raw.charAt(0).toUpperCase() + raw.slice(1);
+  let body = raw;
+  if (/^company in /i.test(body)) body = `companies in ${body.slice("company in ".length)}`;
+  else if (/^dissolved$/i.test(body)) body = "dissolved companies";
+  else body = body.charAt(0).toLowerCase() + body.slice(1);
+  return `Leaves out ${body}`;
+}
+
+export function isExclusionLabel(label: string): boolean {
+  return /^leaves out\b/i.test(label.trim());
+}
+
+export function splitDraftSteps(steps: string[]): { targets: string[]; exclusions: string[] } {
+  const targets: string[] = [];
+  const exclusions: string[] = [];
+  for (const step of steps) {
+    if (isExclusionLabel(step)) exclusions.push(step);
+    else targets.push(step);
+  }
+  return { targets, exclusions };
+}
+
 /** The client-visible draft. Internal fields are dropped. An empty payload is not shown. */
 export function visibleDraft(input: unknown): { draft: ScoutDraft | null; error: string | null } {
   const root = asRecord(input);
@@ -23,8 +65,11 @@ export function visibleDraft(input: unknown): { draft: ScoutDraft | null; error:
   const name = (text(sequence.client_label) || text(sequence.name)).slice(0, 200);
   const audience = (text(sequence.audience_summary) || text(sequence.audience)).slice(0, 800);
   const steps = (Array.isArray(sequence.steps) ? sequence.steps : [])
-    .map((step) => clientVisibleStep(step))
-    .map((step) => step.trim())
+    .map((step) => {
+      const label = clientVisibleStep(step).trim();
+      if (!label) return "";
+      return stepIsSuppressor(step, sequence) ? exclusionLabel(label) : label;
+    })
     .filter(Boolean)
     .slice(0, 40);
   if (!name && !audience && steps.length === 0) {
