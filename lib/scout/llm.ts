@@ -58,7 +58,8 @@ export function anthropicBody(input: {
   messages: unknown[];
   effort?: ScoutEffort | null;
   stream?: boolean;
-  tools?: readonly unknown[];
+  /** Null means this round offers no tools, so the model can only speak. */
+  tools?: readonly unknown[] | null;
 }): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: input.model,
@@ -68,7 +69,7 @@ export function anthropicBody(input: {
       text: input.system,
       cache_control: { type: "ephemeral" },
     }],
-    tools: input.tools ?? [SUBMIT_SEQUENCES_TOOL],
+    ...(input.tools === null ? {} : { tools: input.tools ?? [SUBMIT_SEQUENCES_TOOL] }),
     messages: input.messages,
     stream: input.stream !== false,
   };
@@ -255,7 +256,7 @@ async function postAnthropic(input: {
   messages: unknown[];
   effort?: ScoutEffort | null;
   fetchImpl: FetchImpl;
-  tools?: readonly unknown[];
+  tools?: readonly unknown[] | null;
 }): Promise<Response> {
   const response = await input.fetchImpl("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -284,22 +285,37 @@ async function logModelFailure(response: Response) {
   console.error(`Scout model call failed ${response.status} ${detail.slice(0, 2000)}`);
 }
 
-const TOOL_ROUND_LIMIT = 6;
-const TOOL_ROUND_BUDGET_MS = 20_000;
-const ACT_ON_BLOCKING = "A required step cannot run. Call update_draft again now: set internal.optional to true on that step, or switch it to a provider the engine can run. Then reply to the client in your own words. Do not read these issues out.";
+const TOOL_ROUND_LIMIT = 4;
+/** Reserved for the words round so a long tool round cannot eat it. The job stays under the 120s stale limit. */
+export const WORDS_ROUND_MS = 25_000;
+const SPEAK_AFTER_ISSUES = "Reply to the client in plain words in this message, such as what you kept or changed. Do not quote issue codes.";
 
-function toolNeedsAnotherTurn(result: unknown): boolean {
-  if (!result || typeof result !== "object") return false;
-  const row = result as { warnings?: unknown; issues?: unknown; runnability?: unknown };
-  if (Array.isArray(row.warnings) && row.warnings.length > 0) return true;
-  if (Array.isArray(row.issues) && row.issues.length > 0) return true;
-  return Boolean(row.runnability && typeof row.runnability === "object");
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function toolBlocksRunnability(result: unknown): boolean {
-  if (!result || typeof result !== "object") return false;
-  const steps = (result as { runnability?: { blocking_steps?: unknown } }).runnability?.blocking_steps;
-  return Array.isArray(steps) && steps.length > 0;
+function listLength(value: unknown): number {
+  return Array.isArray(value) ? value.length : 0;
+}
+
+/** A bare runnability object is not a reason to continue. Blocking steps, warnings, or issues are. */
+export function toolNeedsAnotherTurn(result: unknown): boolean {
+  const row = record(result);
+  if (!row) return false;
+  if (listLength(row.warnings) > 0 || listLength(row.issues) > 0) return true;
+  const run = record(row.runnability);
+  if (!run) return false;
+  if (listLength(run.blocking_steps) > 0 || listLength(run.warnings) > 0) return true;
+  return run.submittable === false;
+}
+
+/** Search and draft rounds stop early so the words round still fits before the job goes stale. */
+export function roomForToolRound(now: number, deadlineAt: number, wordsMs = WORDS_ROUND_MS): boolean {
+  return now + wordsMs < deadlineAt;
+}
+
+export function roomForWordsRound(now: number, deadlineAt: number): boolean {
+  return now < deadlineAt;
 }
 
 export async function completeScout(input: {
@@ -313,42 +329,77 @@ export async function completeScout(input: {
   onText?: (delta: string) => void;
   onTool?: (tool: ToolUse) => Promise<unknown>;
   tools?: readonly unknown[];
+  /** Absolute time after which tool rounds must stop. The words round may still run until this instant. */
+  deadlineAt?: number;
 }): Promise<string> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const messages = input.messages.length > 0 ? input.messages : [{ role: "user" as const, content: "The client opened Talk to Scout." }];
   if (input.provider === "anthropic") {
     let conversation: unknown[] = messages;
     let lastText = "";
-    let awaitingWords = false;
-    const started = Date.now();
+    let pendingWords = false;
+    const deadlineAt = input.deadlineAt ?? Number.POSITIVE_INFINITY;
+    const roundLog: Array<{ tools: string[]; text_len: number; words_only: boolean }> = [];
+    let finish = "round_budget";
     for (let round = 0; round < TOOL_ROUND_LIMIT; round += 1) {
-      if (awaitingWords && Date.now() - started > TOOL_ROUND_BUDGET_MS) break;
-      const turn = await readAnthropicMessage(await postAnthropic({ ...input, messages: conversation, fetchImpl }));
-      if (turn.text.trim()) {
-        lastText = turn.text;
-        awaitingWords = false;
+      const now = Date.now();
+      const wordsOnly = pendingWords;
+      if (!wordsOnly && !roomForToolRound(now, deadlineAt)) {
+        finish = "time_budget";
+        break;
       }
-      if (turn.tools.length === 0 || !input.onTool) return lastText;
+      if (wordsOnly && !roomForWordsRound(now, deadlineAt)) {
+        finish = "time_budget";
+        break;
+      }
+      const turn = await readAnthropicMessage(await postAnthropic({
+        ...input,
+        messages: conversation,
+        fetchImpl,
+        tools: wordsOnly ? null : input.tools,
+      }));
+      roundLog.push({ tools: turn.tools.map((tool) => tool.name), text_len: turn.text.trim().length, words_only: wordsOnly });
+      if (turn.text.trim()) lastText = turn.text;
+      if (wordsOnly) {
+        finish = lastText.trim() ? "text" : "words_round_empty";
+        break;
+      }
+      if (turn.tools.length === 0 || !input.onTool) {
+        finish = "no_tools";
+        break;
+      }
       const results: Array<{ type: string; tool_use_id?: string; content?: string; text?: string }> = [];
       let saved = false;
       let needsWords = false;
-      let blocking = false;
       for (const tool of turn.tools) {
         const result = await input.onTool(tool);
         if (tool.name === "submit_sequences" && result && typeof result === "object" && (result as { ok?: boolean }).ok === true && !toolNeedsAnotherTurn(result)) saved = true;
         if (toolNeedsAnotherTurn(result)) needsWords = true;
-        if (toolBlocksRunnability(result)) blocking = true;
         results.push({
           type: "tool_result",
           tool_use_id: tool.id,
           content: JSON.stringify(result),
         });
       }
-      if (saved) return lastText;
-      if (blocking) results.push({ type: "text", text: ACT_ON_BLOCKING });
-      if (needsWords && !turn.text.trim()) awaitingWords = true;
+      if (saved && !needsWords) {
+        finish = "saved";
+        break;
+      }
+      if (needsWords) {
+        pendingWords = true;
+        results.push({ type: "text", text: SPEAK_AFTER_ISSUES });
+      }
       conversation = [...conversation, { role: "assistant", content: turn.blocks }, { role: "user", content: results }];
     }
+    console.info(JSON.stringify({
+      event: "scout_model",
+      rounds: roundLog.length,
+      tools: roundLog.map((item) => item.tools),
+      text_lens: roundLog.map((item) => item.text_len),
+      words_only: roundLog.map((item) => item.words_only),
+      finish,
+      text_len: lastText.trim().length,
+    }));
     return lastText;
   }
   const response = await fetchImpl("https://api.openai.com/v1/chat/completions", {

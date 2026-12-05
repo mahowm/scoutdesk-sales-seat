@@ -38,7 +38,7 @@ import {
 import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, staticIntro } from "@/lib/scout/suggestions";
 import { appendDraftFence, displayDraftStep, draftStepIsExclusion, latestStoredDraft, splitStoredDraft, type ScoutDraft, type ScoutDraftStep } from "@/lib/scout/v2/draft";
-import { HOMEWORK_LINE, homeworkVisible, openingHold, scoutJobReply, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, v2OpeningMessage } from "@/lib/scout/v2/playbook";
+import { HOMEWORK_LINE, jobPollDecision, openingHold, scoutJobReply, shouldSetHomework, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, v2OpeningMessage } from "@/lib/scout/v2/playbook";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[]; id?: string };
 
@@ -372,34 +372,36 @@ export function ScoutChat({
       if (stale()) return "superseded";
       if (jobResponse.status === 401 || jobResponse.status === 404) return "failed";
       const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[]; draft?: ScoutDraft | null; blocking?: string };
+      if (stale()) return "superseded";
       const reply = scoutJobReply(job.reply);
       if (job.draft) setLiveDraft(job.draft);
-      setHomework(homeworkVisible(job));
+      setHomework(shouldSetHomework(stale(), job));
+      const decision = jobPollDecision(job);
       if (job.playbook === "v1" || job.playbook === "v2") {
         setEdition(job.playbook);
         const id = turnSessionId();
         if (id) sessionStorage.setItem(`sd-scout-playbook:${id}`, job.playbook);
       }
-      if (job.phase === "homework" && job.status === "running" && !reply) {
+      if (decision === "wait" && job.phase === "homework" && !reply) {
         setBuilding(false);
         continue;
       }
-      if (job.phase === "building" && job.status === "running") {
+      if (decision === "wait" && job.phase === "building") {
         setBuilding(true);
         continue;
       }
-      if (reply && job.status === "running") {
+      if (reply && decision === "wait") {
         setHomework(false);
         setBuilding(false);
         const split = splitSuggestions(stripForClient(reply));
         setMessages([...history, { role: "assistant", content: split.reply }]);
       }
-      if (job.status === "done" || job.status === "error") {
+      if (decision !== "wait") {
         if (stale() || await reconcileHistory()) return "superseded";
         setBuilding(false);
         setHomework(false);
         const blocking = typeof job.blocking === "string" && job.blocking.trim() ? job.blocking : undefined;
-        if ((!reply || isFailedReply(reply)) && !blocking) return "failed";
+        if (decision === "failed") return "failed";
         applyReply(history, {
           reply: reply && !isFailedReply(reply) ? reply : "",
           suggestions: job.suggestions,
@@ -483,8 +485,8 @@ export function ScoutChat({
       if (mine()) {
         inFlight.current = false;
         setBusy(false);
-        if (!paused) setHomework(false);
       }
+      setHomework(false);
     }
   }
 

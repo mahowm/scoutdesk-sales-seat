@@ -22,9 +22,12 @@ export function StaffRunnabilityNotice({ data }: { data: unknown }) {
         </>
       ) : null}
       {view.warnings.length ? (
-        <ul className={view.steps.length ? "mt-3 grid gap-1" : "grid gap-1"}>
-          {view.warnings.map((line) => <li key={line}>{line}</li>)}
-        </ul>
+        <>
+          <p className={view.steps.length ? "mt-3 font-semibold" : "font-semibold"}>Other things to check</p>
+          <ul className="mt-2 grid gap-1">
+            {view.warnings.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        </>
       ) : null}
       {view.technical ? (
         <details className="mt-3">

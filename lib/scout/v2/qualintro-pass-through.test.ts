@@ -6,9 +6,13 @@ import { StaffRunnabilityNotice } from "@/components/admin/runnability-notice";
 import { ClientChatSurface } from "@/components/sequences/scout-chat";
 import { jobKey, readScoutJob, scoutJobResponse, storedAssistantContent } from "@/lib/scout/jobs";
 import { isFailedReply } from "@/lib/scout/recover";
-import { DRAFT_STAGE_FALLBACK, runScoutTurn } from "@/lib/scout/turn";
+import { roomForToolRound, roomForWordsRound, toolNeedsAnotherTurn } from "@/lib/scout/llm";
+import { runScoutTurn } from "@/lib/scout/turn";
+import { jobPollDecision, shouldSetHomework } from "@/lib/scout/v2/playbook";
+import { withoutUnsavedClaims } from "@/lib/scout/tool";
+import { stripForClient } from "@/lib/scout/redact";
 import { splitStoredDraft } from "@/lib/scout/v2/draft";
-import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
+import { clientSurfaceLeak, guardClientText } from "@/lib/scout/v2/guard";
 import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";
 import { blockingMessageFromSubmit, CLIENT_RUNNABILITY_LINE, issuesFromRunnability, staffRunnabilityText } from "@/lib/scout/v2/runnability";
 import { buildV2Tools, stepTypeRunnabilityClause } from "@/lib/scout/v2/tools";
@@ -439,12 +443,31 @@ const SOLAR_DRAFT = {
   steps: [{ key: "m_roof", type: "research", lane: "get_to_know_them", client_label: "Check the roof", internal: { role: "main" } }],
 };
 
-test("an update_draft with issues and no text still shows Scout's next reply", async () => {
+test("a bare runnability object does not demand another turn, and the words round is reserved", () => {
+  assert.equal(toolNeedsAnotherTurn({ runnability: { submittable: true, blocking_steps: [], warnings: [] } }), false);
+  assert.equal(toolNeedsAnotherTurn({ runnability: { blocking_steps: [{ step_key: "m_roof" }] } }), true);
+  assert.equal(toolNeedsAnotherTurn({ issues: ["no_sic_codes"] }), true);
+  assert.equal(roomForToolRound(0, 100_000), true);
+  assert.equal(roomForToolRound(80_000, 100_000), false);
+  assert.equal(roomForWordsRound(80_000, 100_000), true);
+  assert.equal(roomForWordsRound(100_000, 100_000), false);
+});
+
+test("same-round text keeps the plain sentence when an issue sentence is cleaned", () => {
+  const raw = "That region isn't one I can use, so I've kept Yorkshire. The target list has no sector codes, so it cannot start.";
+  const cleaned = guardClientText(withoutUnsavedClaims(stripForClient(raw), false, true)).text;
+  assert.match(cleaned, /I've kept Yorkshire/);
+  assert.equal(cleaned.includes("target list"), false);
+  assert.equal(cleaned.includes("no_sic_codes"), false);
+});
+
+test("the words round after update_draft has no tools and returns the model's text", async () => {
   resetSeqVocabularyCacheForTests();
   const calls: RpcCall[] = [];
   let round = 0;
-  let toldToFix = false;
-  const modelReply = "The draft is updated. Anything to change?";
+  let matchedId = false;
+  let wordsOnly = false;
+  const modelReply = "That region isn't one I can use, so I've kept Yorkshire.";
   const result = await runScoutTurn({
     supabase: { schema: () => ({ rpc: salesRpc(calls, { runnability: runnabilityResult("qualintro-0002.json", false) }) }) } as never,
     userId: "draft-follow-up",
@@ -452,9 +475,14 @@ test("an update_draft with issues and no text still shows Scout's next reply", a
     env: { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
     fetchImpl: async (_url, init) => {
       round += 1;
-      const body = JSON.parse(String(init?.body)) as { messages?: Array<{ content?: unknown }> };
-      const last = body.messages?.at(-1);
-      if (Array.isArray(last?.content) && last.content.some((block) => (block as { text?: string }).text?.includes("internal.optional"))) toldToFix = true;
+      const body = JSON.parse(String(init?.body)) as { tools?: unknown; messages?: Array<{ content?: unknown }> };
+      if (round === 2) {
+        wordsOnly = body.tools == null;
+        const last = body.messages?.at(-1);
+        if (Array.isArray(last?.content)) {
+          matchedId = last.content.some((block) => (block as { type?: string; tool_use_id?: string }).type === "tool_result" && (block as { tool_use_id?: string }).tool_use_id === "toolu_draft");
+        }
+      }
       if (round === 1) {
         return new Response(JSON.stringify({
           content: [{ type: "tool_use", id: "toolu_draft", name: "update_draft", input: { sequences: [SOLAR_DRAFT] } }],
@@ -462,39 +490,31 @@ test("an update_draft with issues and no text still shows Scout's next reply", a
       }
       return new Response(JSON.stringify({ content: [{ type: "text", text: modelReply }] }), { headers: { "content-type": "application/json" } });
     },
-    body: { messages: [{ role: "user", content: "Yes, let's go. We are a commercial solar installer in Bristol." }], clientId: "c1" },
+    body: { messages: [{ role: "user", content: "Yes, let's go. We are a commercial solar installer in Bristol." }], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
   });
-  assert.equal(toldToFix, true);
-  assert.ok(round >= 2);
+  assert.equal(round, 2);
+  assert.equal(wordsOnly, true);
+  assert.equal(matchedId, true);
   assert.equal(result.body.reply, modelReply);
   assert.equal((result.body.reply || "").includes("Who is your ideal client?"), false);
-  assert.ok(result.body.draft);
+  const logged = calls.find((item) => item.name === "scout_log_tool_call");
+  assert.equal(logged?.args.p_tool, "update_draft");
+  const detail = logged?.args.p_detail as { issue_count?: number; shown?: boolean };
+  assert.equal(typeof detail.issue_count, "number");
+  assert.equal(JSON.stringify(detail).includes("Commercial solar"), false);
   resetSeqVocabularyCacheForTests();
 });
 
-test("a draft with no model words does not ask who the ideal client is", async () => {
-  resetSeqVocabularyCacheForTests();
-  const calls: RpcCall[] = [];
-  const result = await runScoutTurn({
-    supabase: { schema: () => ({ rpc: salesRpc(calls, { problems: ["no_sic_codes"] }) }) } as never,
-    userId: "draft-empty",
-    skipRateLimit: true,
-    env: { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
-    fetchImpl: async () => {
-      const first = calls.filter((item) => item.name === "seq_step_runnability").length === 0;
-      if (first) {
-        return new Response(JSON.stringify({
-          content: [{ type: "tool_use", id: "toolu_draft", name: "update_draft", input: { sequences: [SOLAR_DRAFT] } }],
-        }), { headers: { "content-type": "application/json" } });
-      }
-      return new Response(JSON.stringify({ content: [] }), { headers: { "content-type": "application/json" } });
-    },
-    body: { messages: [{ role: "user", content: "Limit the target list to the region Narnia." }], clientId: "c1" },
-  });
-  assert.equal(result.body.reply, DRAFT_STAGE_FALLBACK);
-  assert.equal((result.body.reply || "").includes("Who is your ideal client?"), false);
-  assert.equal((result.body.reply || "").includes("no_sic_codes"), false);
-  resetSeqVocabularyCacheForTests();
+test("a finished job is never left on the homework line", () => {
+  assert.equal(shouldSetHomework(true, { status: "running", phase: "homework", reply: "" }), false);
+  assert.equal(shouldSetHomework(false, { status: "running", phase: "homework", reply: "" }), true);
+  assert.equal(shouldSetHomework(false, { status: "done", phase: "homework", reply: "The draft is updated." }), false);
+  assert.equal(jobPollDecision({ status: "done", phase: "homework", reply: "The draft is updated." }), "reply");
+  assert.equal(jobPollDecision({ status: "done", phase: "done", reply: "" }), "failed");
+  assert.equal(jobPollDecision({ status: "error", phase: "homework", reply: "Scout could not reply just now." }), "failed");
+  assert.equal(jobPollDecision({ status: "error", phase: "done", reply: "Here is the draft." }), "reply");
+  assert.equal(jobPollDecision({ status: "running", phase: "homework", reply: "" }), "wait");
+  assert.equal(jobPollDecision({ status: "running", phase: "building", reply: "" }), "wait");
 });
 
 test("the staff review lists each blocking step and keeps the engine text collapsed", () => {
@@ -518,6 +538,7 @@ test("the staff review lists each blocking step and keeps the engine text collap
   assert.match(html, /m_roof/);
   assert.match(html, /No runnable source for the roof check/);
   assert.match(html, /Find the facilities manager/);
+  assert.match(html, /Other things to check/);
   assert.match(html, /contacts step comes before the fit check/);
   assert.match(html, /Technical detail/);
   assert.match(html, /seq_step_not_runnable/);

@@ -49,6 +49,22 @@ export function homeworkVisible(job: { phase?: string; status?: string; reply?: 
   return job.phase === "homework";
 }
 
+/** A stale poll must not turn the homework line back on. A finished job never shows it. */
+export function shouldSetHomework(stale: boolean, job: { phase?: string; status?: string; reply?: string }): boolean {
+  if (stale) return false;
+  return homeworkVisible(job);
+}
+
+/** Every finished job ends the poll. Homework and building only wait while the job is still running. */
+export function jobPollDecision(job: { status?: string; phase?: string; reply?: string; blocking?: string }): "wait" | "reply" | "failed" {
+  if (job.status === "done" || job.status === "error") {
+    const reply = scoutJobReply(job.reply);
+    if ((!reply || /could not reply/i.test(reply)) && !(job.blocking || "").trim()) return "failed";
+    return "reply";
+  }
+  return "wait";
+}
+
 export const V2_LOCKED_INTRO = "Hi, I'm Scout. I've done some homework on your business already. I'll suggest who your best-fit customers are and the moments they're most likely to need you, and you tell me where I'm right or wrong. It takes about 10 minutes, and you'll see your draft build as we go. Our team checks everything before it goes live.";
 
 export const V2_READY_QUESTION = "Are you ready to start?";

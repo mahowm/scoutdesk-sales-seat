@@ -43,6 +43,7 @@ import { classifiedIndustryKey, recordV2Research, sessionIndustryKey, setSession
 import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
 import { applySignalResolution, clientVisibleStep, contactOrderRejected, ensureInsolvencySources, placeContactsAfterQualify, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
+import { isMissingSequenceRpc } from "@/lib/sequences/model";
 
 const CONFIRMATION = "Your lead pipeline is with our team for a final check.";
 
@@ -115,14 +116,6 @@ function cleanMessages(value: unknown): ScoutMessage[] {
     const content = typeof row?.content === "string" ? row.content : "";
     return role && content.trim() ? [{ role, content }] : [];
   });
-}
-
-/** Used when a draft is on screen and the model sent no words of its own. */
-export const DRAFT_STAGE_FALLBACK = "I've updated the draft on the right. Anything to change?";
-
-function spokenReply(reply: string, draftShown: boolean): string {
-  if (reply.trim()) return reply;
-  return draftShown ? DRAFT_STAGE_FALLBACK : "Who is your ideal client?";
 }
 
 function stubReply(messages: ScoutMessage[]): string {
@@ -322,7 +315,31 @@ export async function openScoutTurn(input: {
   };
 }
 
+/** Metadata only. The draft body is not stored. A missing sales log must not stop the draft. */
+async function recordDraftTool(
+  supabase: SupabaseClient,
+  sessionId: string,
+  clientId: string,
+  detail: { shown: boolean; issue_count: number; blocking_count: number },
+) {
+  if (!isScoutSessionId(sessionId)) return;
+  try {
+    const { error } = await supabase.schema("sales").rpc("scout_log_tool_call", {
+      p_session_id: sessionId,
+      p_client_id: clientId,
+      p_tool: "update_draft",
+      p_detail: detail,
+    });
+    if (error && !isMissingSequenceRpc(error.code, error.message)) {
+      console.error(`scout_log_tool_call failed: ${(error.code || "").slice(0, 20)}`);
+    }
+  } catch {
+    // Optional log.
+  }
+}
+
 export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Promise<ScoutTurnResult> {
+  const deadlineAt = Date.now() + 100_000;
   const { supabase, clientId, actAs, llm } = ready;
   const historyOn = scoutHistoryEnabled(ready.env);
   const contextArgs: Record<string, unknown> = { p_client_id: clientId, p_act_as_session: actAs };
@@ -545,6 +562,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         messages: modelMessages,
         effort: llm.effort,
         fetchImpl: ready.fetchImpl,
+        deadlineAt,
         tools: vocabulary ? buildV2Tools(vocabulary) : undefined,
         onText: hooks?.onText,
         onTool: async (tool) => {
@@ -600,6 +618,9 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             for (const line of preview.issues) if (!issues.includes(line)) issues.push(line);
             if (aligned.error && !issues.includes(aligned.error)) issues.unshift(aligned.error);
             const runnability = preview.result ? { runnability: preview.result } : {};
+            const blockingCount = Array.isArray(preview.result?.blocking_steps) ? preview.result.blocking_steps.length : 0;
+            const shown = !aligned.error && Boolean(visibleDraft(aligned.sequence).draft);
+            void recordDraftTool(supabase, ready.sessionId, clientId, { shown, issue_count: issues.length, blocking_count: blockingCount });
             if (aligned.error) return { ok: false, shown: false, error: aligned.error, issues, ...runnability };
             const parsed = visibleDraft(aligned.sequence);
             if (!parsed.draft) return { ok: false, shown: false, error: parsed.error, issues, ...runnability };
@@ -778,11 +799,23 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   if (!llm.stub) {
     const done = savedBox.current;
     const saved = done !== null && done.saved.length > 0;
+    const textBefore = completion.trim().length;
     let reply = withoutUnsavedClaims(stripForClient(completion), saved, liveDraft !== null).trim();
+    const textAfterClaims = reply.length;
     if (playbook === "v2") reply = guardClientText(reply).text;
+    const textAfter = reply.trim().length;
+    console.info(JSON.stringify({
+      event: "scout_turn",
+      text_before: textBefore,
+      text_after_claims: textAfterClaims,
+      text_after: textAfter,
+      draft: liveDraft !== null,
+      exit: textAfter > 0 ? "model_text" : (liveDraft ? "empty_with_draft" : "empty"),
+    }));
     const withDraft = (body: ScoutTurnResult["body"]): ScoutTurnResult["body"] => withEngine(body);
+    const spoken = reply.trim() ? reply : (liveDraft ? "" : "Who is your ideal client?");
     if (blocking) {
-      return { status: 200, body: withDraft(withSuggestions(spokenReply(reply, liveDraft !== null), { handoff: false, manual: true })) };
+      return { status: 200, body: withDraft(withSuggestions(spoken, { handoff: false, manual: true })) };
     }
     if (done && done.saved.length > 0) {
       return {
@@ -798,7 +831,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       reply = `${reply}\n\nScout could not save that lead pipeline. You can fill in the form instead.`.trim();
       return { status: 200, body: withDraft(withSuggestions(reply, { handoff: false, manual: true })) };
     }
-    return { status: 200, body: withDraft(withSuggestions(spokenReply(reply, liveDraft !== null), { handoff: false, manual: false })) };
+    return { status: 200, body: withDraft(withSuggestions(spoken, { handoff: false, manual: false })) };
   }
 
   const extracted = extractHandoff(completion);
