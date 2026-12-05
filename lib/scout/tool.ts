@@ -2,7 +2,7 @@ import type { HandoffSequence } from "@/lib/scout/handoff";
 
 export const SUBMIT_SEQUENCES_TOOL = {
   name: "submit_sequences",
-  description: "Save the sequence the client has just confirmed. Call this once, after they agree the recap. This is the only action you can take. You cannot send email, leave notes, or post comments. Do not say you have done any of those, and do not say anything is saved until this tool returns ok.",
+  description: "Save the lead pipeline the client has just confirmed. Call this once, after they agree the recap. This is the only action you can take. You cannot send email, leave notes, or post comments. Do not say you have done any of those, and do not say anything is saved until this tool returns ok.",
   input_schema: {
     type: "object",
     additionalProperties: false,
@@ -42,16 +42,22 @@ export function sequencesFromTool(input: unknown): HandoffSequence[] {
   return row.sequences.filter((item): item is HandoffSequence => Boolean(item) && typeof item === "object" && !Array.isArray(item));
 }
 
-/** Drop claims that a sequence exists when the tool did not save one. */
-const UNSAVED_CLAIM = /\b(built|saved|drafted)\b|draft sequence is on the right|put (that|those|it) in your draft/i;
+/** A sequence was saved. These sentences stay only after submit_sequences succeeds. */
+const SAVE_CLAIM = /\b(built|saved|drafted)\b|put (that|those|it) in your draft/i;
+/** The draft panel is on screen. These sentences stay when that panel was returned. */
+const SCREEN_CLAIM = /draft sequence is on the right|appearing on the right|on the right|on screen|draft is appearing/i;
 
-export function withoutUnsavedClaims(text: string, saved: boolean): string {
+export function withoutUnsavedClaims(text: string, saved: boolean, draftShown = false): string {
   if (saved) return text;
   return text
     .split("\n")
     .map((line) => line
       .split(/(?<=[.!?]) +/)
-      .filter((sentence) => !UNSAVED_CLAIM.test(sentence))
+      .filter((sentence) => {
+        if (SAVE_CLAIM.test(sentence)) return false;
+        if (!draftShown && SCREEN_CLAIM.test(sentence)) return false;
+        return true;
+      })
       .join(" "))
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")

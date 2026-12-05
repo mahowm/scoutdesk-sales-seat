@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ProfileForm, profileToInput } from "@/components/profile-form";
 import { useDesk } from "@/components/desk-provider";
 import { formatWhen } from "@/lib/format";
+import { companyWebsiteFields } from "@/lib/sales/profile-website";
 import { sidebarIdentity } from "@/lib/sales/routing";
 import { SeatIdentity } from "@/components/seat-identity";
 
@@ -33,13 +34,7 @@ export default function ProfilePage() {
     role: null,
     companyName: null,
   }).person;
-  const websites = websiteOn
-    ? (profile.memberships ?? []).filter((item) => item.can_edit_website).map((item) => ({
-      clientId: item.client_id,
-      clientName: item.client_name,
-      website: item.client_website ?? "",
-    }))
-    : undefined;
+  const websites = websiteOn ? companyWebsiteFields(profile.memberships) : undefined;
 
   return (
     <div className="grid max-w-2xl gap-5">
@@ -85,6 +80,7 @@ export default function ProfilePage() {
         serverError={error}
         submitLabel="Save profile"
         websites={websites}
+        companyName={profile.memberships?.[0]?.client_name}
         onSubmit={async (input, companySites) => {
           if (readOnly) {
             setError("This act-as session is read only.");

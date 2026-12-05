@@ -4,7 +4,11 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import { adminGetLead } from "@/lib/admin/api";
+import { heldDecisionRole, heldDecisionsEnabled } from "@/lib/admin/held-decisions";
+import { readHeldResearch } from "@/lib/admin/held-research";
 import { BdmPreview } from "@/components/admin/bdm-preview";
+import { HeldLeadPageActions } from "@/components/admin/held-decisions";
+import { HeldLeadPanel } from "@/components/admin/held-research";
 import { LeadActions } from "@/components/admin/lead-actions";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
@@ -13,9 +17,10 @@ import { formatGbp, formatWhen, stageLabel } from "@/lib/format";
 
 export default function AdminLeadPage() {
   const params = useParams<{ id: string }>();
-  const { supabase } = useAdmin();
+  const { supabase, whoami } = useAdmin();
   const [clientId, setClientId] = useState<string | null>(null);
   const [name, setName] = useState("Lead");
+  const [lead, setLead] = useState<Record<string, unknown> | null>(null);
   const [history, setHistory] = useState<Record<string, unknown>[]>([]);
   const [cost, setCost] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -27,7 +32,8 @@ export default function AdminLeadPage() {
         const lead = (data.lead ?? {}) as Record<string, unknown>;
         const company = (data.company ?? {}) as Record<string, unknown>;
         const client = (data.client ?? {}) as Record<string, unknown>;
-        setName(text(company.name) || text(lead.company_name) || "Lead");
+        setLead(data);
+        setName(text(company.legal_name) || text(company.name) || text(lead.company_name) || "Lead");
         setClientId(text(lead.client_id) || text(client.client_id));
         setHistory(Array.isArray(data.state_history) ? (data.state_history as Record<string, unknown>[]) : []);
         const costs = (data.costs ?? {}) as Record<string, unknown>;
@@ -40,10 +46,23 @@ export default function AdminLeadPage() {
     load();
   }, [load, tick]);
 
+  const viewed = lead ? readHeldResearch(lead) : null;
+  const held = lead ? Boolean(viewed?.held) : !error;
+  const decide = held && heldDecisionsEnabled() && heldDecisionRole(whoami.role);
+
   return (
     <AdminPage title={name} description="This is the lead the client's BDM will see. Approving it does not publish it.">
       <Link href="/admin/leads" className="text-sm text-muted hover:text-ink">All leads</Link>
       {error ? <Notice tone="danger">{error}</Notice> : null}
+      {lead ? (
+        <HeldLeadPanel
+          leadId={params.id}
+          payload={lead}
+          afterSummary={decide ? (
+            <HeldLeadPageActions leadId={params.id} company={name} decision={viewed?.decision ?? null} />
+          ) : null}
+        />
+      ) : null}
       <BdmPreview leadId={params.id} clientId={clientId} />
       <section>
         <h2 className="font-serif text-2xl">Timeline</h2>
@@ -57,7 +76,7 @@ export default function AdminLeadPage() {
         </ol>
       </section>
       <p className="text-sm">Cost to date {cost != null ? formatGbp(cost) : "—"}</p>
-      <LeadActions leadId={params.id} onDone={() => setTick((value) => value + 1)} />
+      <LeadActions leadId={params.id} held={held} onDone={() => setTick((value) => value + 1)} />
     </AdminPage>
   );
 }

@@ -15,6 +15,8 @@ import {
   staffResumeSequence,
   staffSaveDraft,
 } from "@/lib/sequences/api";
+import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
+import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import {
   APPROVAL_GOES_LIVE,
   definitionForSave,
@@ -37,7 +39,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 export function SequenceReview({ versionId }: { versionId: string }) {
   const { supabase, whoami } = useAdmin();
   const gates = staffMay(whoami.can, whoami.role);
-  const [title, setTitle] = useState("Sequence");
+  const [title, setTitle] = useState("Lead pipeline");
   const [refLine, setRefLine] = useState("");
   const [sequenceId, setSequenceId] = useState("");
   const [status, setStatus] = useState("");
@@ -72,7 +74,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         const sequence = asRecord(row.sequence);
         setSequenceId(typeof sequence.sequence_id === "string" ? sequence.sequence_id : card?.sequence_id || "");
         setStatus(typeof sequence.status === "string" ? sequence.status : card?.status || "");
-        setTitle(card ? displayTitle(card) : "Sequence");
+        setTitle(card ? displayTitle(card) : "Lead pipeline");
         setRefLine(card ? refVersion(card) : "");
         setReviewRaw(Array.isArray(asRecord(row.review_version).steps) ? asRecord(row.review_version).steps as unknown[] : []);
         if (review) {
@@ -114,7 +116,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
 
   return (
     <AdminPage title={title} description={refLine || "Review this version against the one that is live."}>
-      <Link href="/admin/sequences" className="text-sm text-muted">All versions</Link>
+      <Link href="/admin/lead-pipelines" className="text-sm text-muted">All versions</Link>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {message ? <Notice tone="good">{message}</Notice> : null}
       {own ? <Notice>You submitted this. You can still approve it.</Notice> : null}
@@ -175,7 +177,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           </Field>
           <Field label="Step" hint="Optional. Which step the change is about.">
             <select className="select" value={stepKey} onChange={(event) => setStepKey(event.target.value)}>
-              <option value="">Whole sequence</option>
+              <option value="">Whole lead pipeline</option>
               {steps.map((step) => <option key={step.key} value={step.key}>{step.client_label}</option>)}
             </select>
           </Field>
@@ -185,8 +187,11 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           <Field label="Setup tasks" hint="Optional. One task on each line.">
             <textarea className="textarea" value={tasks} onChange={(event) => setTasks(event.target.value)} />
           </Field>
-          <Field label="Reject reason">
-            <input className="input" value={reason} onChange={(event) => setReason(event.target.value)} />
+          <Field label="Reason" hint="Required when you ask for changes or reject. These are not the lead-reject reasons.">
+            <select className="select" value={reason} onChange={(event) => setReason(event.target.value)} aria-label="Review reason">
+              <option value="">Choose a reason</option>
+              {REVIEW_REASONS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
           </Field>
           <div className="flex flex-wrap gap-2">
             <Button type="button" disabled={busy} onClick={() => void decide(() => adminApproveSequence(supabase, {
@@ -198,17 +203,17 @@ export function SequenceReview({ versionId }: { versionId: string }) {
             >
               Approve and go live
             </Button>
-            <Button type="button" variant="secondary" disabled={busy || note.trim().length < 3} onClick={() => void decide(() => adminRequestChanges(supabase, { versionId, note: note.trim(), stepKey: stepKey || null }), "Sent back for changes.")}>
+            <Button type="button" variant="secondary" disabled={busy || reviewDecisionIssue({ action: "changes", reason, note }) !== null} onClick={() => void decide(() => adminRequestChanges(supabase, { versionId, note: note.trim(), stepKey: stepKey || null, reason }), "Sent back for changes.")}>
               Ask for changes
             </Button>
-            <Button type="button" variant="danger" disabled={busy || reason.trim().length < 3 || note.trim().length < 3} onClick={() => void decide(() => adminRejectSequence(supabase, { versionId, reason: reason.trim(), note: note.trim() }), "Rejected.")}>
+            <Button type="button" variant="danger" disabled={busy || reviewDecisionIssue({ action: "reject", reason, note }) !== null} onClick={() => void decide(() => adminRejectSequence(supabase, { versionId, reason, note: note.trim() }), "Rejected.")}>
               Reject
             </Button>
           </div>
         </section>
       ) : (
         <p className="text-sm text-muted">
-          {!gates.approve ? "You cannot approve sequences." : !canDecide ? "You cannot decide this version." : "This version is not waiting for a decision."}
+          {!gates.approve ? "You cannot approve lead pipelines." : !canDecide ? "You cannot decide this version." : "This version is not waiting for a decision."}
         </p>
       )}
     </AdminPage>
@@ -236,9 +241,23 @@ function StepColumn({
             const row = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
             return row?.key === step.key;
           })) : [];
+          const rawStep = raw.find((item) => {
+            const row = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
+            return row?.key === step.key;
+          });
+          const queues = staffQueueRequests(rawStep);
           return (
             <li key={step.key}>
               <p className="text-sm font-semibold">{step.client_label}</p>
+              {queues.map((badge, index) => (
+                <p key={`${badge.queueId || badge.queueRequest || "queue"}-${index}`} className="text-xs text-warn">
+                  Needs a build
+                  {badge.connectionStatus ? ` · ${badge.connectionStatus.replaceAll("_", " ")}` : ""}
+                  {badge.queueRequest ? ` · queue ${badge.queueRequest}` : badge.queueId ? ` · queue ${badge.queueId}` : ""}
+                  {badge.queueStatus ? ` · ${badge.queueStatus.replaceAll("_", " ")}` : ""}
+                  {staffKeyLine(badge) ? ` · ${staffKeyLine(badge)}` : ""}
+                </p>
+              ))}
               {sources.length > 0 ? <p className="text-xs text-muted">{sources.join(" · ")}</p> : null}
             </li>
           );

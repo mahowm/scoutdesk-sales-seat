@@ -6,8 +6,10 @@ import { adminDashboard } from "@/lib/admin/api";
 import { adminSequenceCounts } from "@/lib/sequences/api";
 import { approvalBadge } from "@/lib/sequences/model";
 import { useAdmin } from "@/components/admin/context";
+import { ProvisioningAlerts } from "@/components/admin/provisioning-alerts";
 import { AdminPage } from "@/components/admin/ui";
 import { Notice } from "@/components/ui";
+import { failureHref, leadStateHref, overviewMetricHref } from "@/lib/admin/overview-links";
 import { formatGbp } from "@/lib/format";
 
 function num(value: unknown): string {
@@ -62,48 +64,39 @@ export default function AdminDashboardPage() {
   return (
     <AdminPage title="Overview" description="Pipeline, sign-off, spend and the last day of failures. Counted from London midnight.">
       {error ? <Notice tone="danger">{error}</Notice> : null}
+      <ProvisioningAlerts />
       {!data && !error ? <p className="text-muted">Loading the overview…</p> : null}
-      <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Metric label="Leads today" value={num(created.today)} />
-        <Metric label="Leads this month" value={num(created.this_month)} />
-        <Metric label="Awaiting sign-off" value={num(review.awaiting_signoff)} />
-        <Metric label="Approved, not published" value={num(review.approved_awaiting_publish)} />
-        <Metric label="Company checks open" value={num(review.company_reviews_open)} />
-        <Metric label="Spend today" value={money(spend.today)} />
-        <Metric label="Spend this month" value={money(spend.this_month)} />
-        <Metric label="Clients" value={num(data?.clients)} />
-        <li className="card p-4">
-          <p className="text-sm text-muted">Sequences awaiting approval</p>
-          <p className="mt-2 font-serif text-3xl">{sequenceQueue === null ? "—" : String(sequenceQueue)}</p>
-          <Link href="/admin/sequences" className="mt-2 inline-block text-sm text-copper">Open the queue</Link>
-        </li>
+      <ul className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <Metric label="Leads today" value={num(created.today)} href={overviewMetricHref("leads_today")} />
+        <Metric label="Leads this month" value={num(created.this_month)} href={overviewMetricHref("leads_month")} />
+        <Metric label="Awaiting sign-off" value={num(review.awaiting_signoff)} href={overviewMetricHref("awaiting_signoff")} />
+        <Metric label="Approved, not published" value={num(review.approved_awaiting_publish)} href={overviewMetricHref("approved_unpublished")} />
+        <Metric label="Company checks open" value={num(review.company_reviews_open)} href={overviewMetricHref("company_checks")} />
+        <Metric label="Spend today" value={money(spend.today)} href={overviewMetricHref("spend_today")} />
+        <Metric label="Spend this month" value={money(spend.this_month)} href={overviewMetricHref("spend_month")} />
+        <Metric label="Clients" value={num(data?.clients)} href={overviewMetricHref("clients")} />
+        <Metric label="Lead pipelines awaiting approval" value={sequenceQueue === null ? "—" : String(sequenceQueue)} href={overviewMetricHref("sequences")} />
       </ul>
-      <section className="grid gap-3 lg:grid-cols-2">
-        <div className="card p-4">
+      <section className="grid min-w-0 gap-3 lg:grid-cols-2">
+        <div className="card min-w-0 p-4">
           <h2 className="font-serif text-2xl">Leads by state</h2>
           <ul className="mt-3 grid gap-1 text-sm">
             {Object.entries(states).map(([state, count]) => (
-              <li key={state} className="flex justify-between gap-3">
-                <span>{state.replaceAll("_", " ")}</span>
-                <span>{num(count)}</span>
-              </li>
+              <CountRow key={state} label={state.replaceAll("_", " ")} value={num(count)} href={leadStateHref(state)} />
             ))}
           </ul>
         </div>
-        <div className="card p-4">
+        <div className="card min-w-0 p-4">
           <h2 className="font-serif text-2xl">Failures in 24 hours</h2>
           <ul className="mt-3 grid gap-1 text-sm">
             {Object.entries(failures).map(([key, count]) => (
-              <li key={key} className="flex justify-between gap-3">
-                <span>{key.replaceAll("_", " ")}</span>
-                <span>{num(count)}</span>
-              </li>
+              <CountRow key={key} label={key.replaceAll("_", " ")} value={num(count)} href={failureHref(key)} />
             ))}
           </ul>
           <h3 className="mt-4 text-sm font-semibold">Switches</h3>
           <ul className="mt-2 grid gap-1 text-sm">
             {Object.entries(switches).map(([key, value]) => (
-              <li key={key}>
+              <li key={key} className="min-w-0 [overflow-wrap:anywhere]">
                 {key.replaceAll("_", " ")}: {typeof value === "boolean" ? (value ? "on" : "off") : String(value)}
               </li>
             ))}
@@ -114,11 +107,46 @@ export default function AdminDashboardPage() {
   );
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
+function Metric({ label, value, href }: { label: string; value: string; href: string | null }) {
   return (
-    <li className="card p-4">
-      <p className="text-sm text-muted">{label}</p>
-      <p className="mt-2 font-serif text-3xl">{value}</p>
+    <li className="min-w-0">
+      <OverviewTarget href={href} className="card flex min-h-28 min-w-0 flex-col p-4 transition hover:border-copper">
+        <span className="flex min-w-0 items-start justify-between gap-2">
+          <span className="min-w-0 text-sm text-muted [overflow-wrap:anywhere]">{label}</span>
+          {href ? <Chevron /> : null}
+        </span>
+        <span className="mt-2 font-serif text-3xl">{value}</span>
+      </OverviewTarget>
     </li>
+  );
+}
+
+function CountRow({ label, value, href }: { label: string; value: string; href: string | null }) {
+  return (
+    <li className="min-w-0">
+      <OverviewTarget
+        href={href}
+        className="flex min-h-11 min-w-0 items-center justify-between gap-3 rounded-lg px-2 py-2 hover:bg-paper"
+      >
+        <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
+        <span className="flex items-center gap-2">
+          {value}
+          {href ? <Chevron /> : null}
+        </span>
+      </OverviewTarget>
+    </li>
+  );
+}
+
+function OverviewTarget({ href, className, children }: { href: string | null; className: string; children: React.ReactNode }) {
+  if (!href) return <div className={className}>{children}</div>;
+  return <Link href={href} className={className}>{children}</Link>;
+}
+
+function Chevron() {
+  return (
+    <svg viewBox="0 0 20 20" className="h-4 w-4 shrink-0 text-copper" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8">
+      <path d="M7 4l6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
   );
 }

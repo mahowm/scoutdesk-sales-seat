@@ -199,6 +199,29 @@
   .scout-card {
     animation: scout-slide 420ms ease both;
   }
+
+  .scout-thinking {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .scout-thinking span {
+    width: 0.45rem;
+    height: 0.45rem;
+    border-radius: 999px;
+    background: var(--color-pine);
+    opacity: 0.35;
+    animation: scout-dot 1.2s ease-in-out infinite;
+  }
+
+  .scout-thinking span:nth-child(2) {
+    animation-delay: 0.15s;
+  }
+
+  .scout-thinking span:nth-child(3) {
+    animation-delay: 0.3s;
+  }
 }
 
 @keyframes nav-progress {
@@ -216,11 +239,21 @@
   to { opacity: 1; transform: none; }
 }
 
+@keyframes scout-dot {
+  0%, 80%, 100% { opacity: 0.25; }
+  40% { opacity: 1; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nav-progress,
   .scout-lane,
-  .scout-card {
+  .scout-card,
+  .scout-thinking span {
     animation: none;
+  }
+
+  .scout-thinking span {
+    opacity: 0.7;
   }
 
   .scout-build-bar > div {

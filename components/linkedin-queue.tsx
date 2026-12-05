@@ -8,20 +8,23 @@ import { markSentResult } from "@/lib/sales/mark-sent";
 import { allocationLabel, isOpenLead, queueCandidates, type QueuePerson } from "@/lib/sales/present";
 import type { LeadDetail, LeadSummary } from "@/lib/sales/types";
 import { seatStore } from "@/lib/seat/store";
+import { ContactHeld } from "@/components/contact-held";
 import { useDesk } from "@/components/desk-provider";
 import { Button, EmptyState, Notice } from "@/components/ui";
+import { contactsOpen, fetchFitStatuses } from "@/lib/sales/fit";
 
 const DAILY_CAP = 10;
 const SCAN_LIMIT = 15;
 
 export function LinkedInQueue({ embedded = false }: { embedded?: boolean }) {
-  const { sales, profile, readOnly } = useDesk();
+  const { sales, profile, readOnly, supabase, actAsSession } = useDesk();
   const [people, setPeople] = useState<QueuePerson[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [sentAt, setSentAt] = useState<Record<string, string>>({});
   const [success, setSuccess] = useState<string | null>(null);
+  const [held, setHeld] = useState(false);
   const today = londonDate();
 
   useEffect(() => {
@@ -45,8 +48,12 @@ export function LinkedInQueue({ embedded = false }: { embedded?: boolean }) {
           )
         ).filter((lead): lead is LeadDetail => Boolean(lead));
         if (cancelled) return;
+        const fit = await fetchFitStatuses(supabase, details.map((lead) => lead.lead_id), actAsSession);
+        if (cancelled) return;
+        const allowed = details.filter((lead) => contactsOpen(fit.get(lead.lead_id)));
+        setHeld(details.some((lead) => !contactsOpen(fit.get(lead.lead_id))));
         const sent = new Set(seatStore.linkedInSentIds(userId));
-        const available = queueCandidates(scanned, details).filter((person) => !sent.has(person.personId));
+        const available = queueCandidates(scanned, allowed).filter((person) => !sent.has(person.personId));
         const pinned = seatStore.queuePin(userId, today) ?? [];
         const byId = new Map(available.map((person) => [person.personId, person]));
         const queue: QueuePerson[] = [];
@@ -74,7 +81,7 @@ export function LinkedInQueue({ embedded = false }: { embedded?: boolean }) {
     return () => {
       cancelled = true;
     };
-  }, [sales, profile, today]);
+  }, [sales, profile, today, supabase, actAsSession]);
 
   if (!profile) return null;
   const userId = profile.user_id;
@@ -114,7 +121,7 @@ export function LinkedInQueue({ embedded = false }: { embedded?: boolean }) {
     }
   }
 
-  if (embedded && people && people.length === 0) return null;
+  if (embedded && people && people.length === 0 && !held) return null;
 
   return (
     <div className="grid gap-5">
@@ -132,7 +139,8 @@ export function LinkedInQueue({ embedded = false }: { embedded?: boolean }) {
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {readOnly ? <Notice>This act-as session is read only, so Mark sent stays disabled.</Notice> : null}
       {people === null && !error ? <p className="text-muted">Building today's queue…</p> : null}
-      {people && people.length === 0 ? (
+      {held ? <ContactHeld state="held" /> : null}
+      {people && people.length === 0 && !held ? (
         <EmptyState
           title="You're clear for today"
           body="New notes will show up here when they're ready to review and send."

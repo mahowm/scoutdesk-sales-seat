@@ -60,7 +60,8 @@ test("assistant markdown renders emphasis, lists, breaks, and safe links", () =>
   assert.match(marked, /<em>plain<\/em>/);
   assert.match(marked, /<em>short<\/em>/);
   assert.equal(textOf(marked), "A plain note and a short one.\nStill the same paragraph.\nNext paragraph.");
-  assert.match(marked, /<br\/>Still the same paragraph\./);
+  assert.match(marked, /<p>Still the same paragraph\.<\/p>/);
+  assert.equal(marked.includes("<br"), false);
   assert.match(marked, /<p>Next paragraph\.<\/p>/);
 
   const link = html("See [the notes](https://example.com/docs) and <https://example.com/more>.");
@@ -92,7 +93,7 @@ test("job recap and fixed confirmations stay readable sentences", () => {
     saved,
     both,
     again,
-    "Your sequence is with our team for a final check.",
+    "Your lead pipeline is with our team for a final check.",
     "The draft is saved. Open it and press Submit when you are ready.",
     BUILDING_DRAFT,
     STALE_JOB_ERROR,
@@ -112,6 +113,7 @@ test("job recap and fixed confirmations stay readable sentences", () => {
   assert.equal(textOf(recap), RECAP);
   assert.equal(recap.includes("<ul"), false);
   assert.equal(recap.includes("<strong"), false);
-  assert.match(recap, /Here&#x27;s what I&#x27;ve got\.<br\/>Your ideal client is roof owners\./);
+  assert.match(recap, /<p>Here&#x27;s what I&#x27;ve got\.<\/p><p>Your ideal client is roof owners\.<\/p>/);
+  assert.equal(recap.includes("<br"), false);
   assert.equal(recap.includes("**"), false);
 });

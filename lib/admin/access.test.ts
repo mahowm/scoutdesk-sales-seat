@@ -62,13 +62,17 @@ test("the menu follows the contract and hides act-as from non-admins", () => {
     "Act as",
     "Spend",
     "Connections",
-    "Sequences",
+    "Lead pipelines",
     "Connector queue",
     "Settings",
     "Activity",
     "Tasks",
   ]);
   assert.equal(labels(operator, "operator").includes("Act as"), false);
+  assert.equal(labels(admin, "admin").includes("Bots"), false);
+  assert.equal(menuFor(admin, "admin", { bots: true }).some((item) => item.href === "/admin/bots"), true);
+  assert.equal(menuFor(operator, "operator", { bots: true }).some((item) => item.href === "/admin/bots"), false);
+  assert.equal(menuFor(reader, "qa", { bots: true }).some((item) => item.href === "/admin/bots"), false);
   assert.equal(labels(qa, "qa").includes("Company checks"), true);
   assert.deepEqual(labels({ ...reader, read: false }, "qa"), []);
   assert.equal(normalizeCan({ read: true, publish: true }).publish, true);
@@ -105,7 +109,7 @@ test("settings are checked against min, max and allowed values", () => {
 });
 
 test("admin error codes become short messages and still keep the server text", () => {
-  assert.equal(friendlyAdminMessage("42501", "Opshand staff only"), "This console is for Scout Desk staff.");
+  assert.equal(friendlyAdminMessage("42501", "Opshand staff only"), "This console is for ScoutDesk staff.");
   assert.match(friendlyAdminMessage("42501", "needs staff role admin"), /needs staff role admin/);
   assert.equal(friendlyAdminMessage("22023", "p_reason needs at least 3 characters"), "p_reason needs at least 3 characters");
   assert.match(friendlyAdminMessage("55000", "client is suspended (spam sign-up); use admin_reenable_signup"), /Re-enable sign-up/);

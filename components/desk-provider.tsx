@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   clearOnboardingSkip,
@@ -23,7 +23,7 @@ import { readAccessHint } from "@/lib/auth/access-status";
 import { AAL_WAIT_MESSAGE, clientAalFailureAction, destinationFromAccess, isAalStepUpMessage } from "@/lib/auth/guard";
 import { routeForNextStep } from "@/lib/signup/flow";
 import { SecurityBanner } from "@/components/auth/security-banner";
-import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, sidebarIdentity, staffMayOpen } from "@/lib/sales/routing";
+import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, shouldListActAsHistory, sidebarIdentity, staffMayOpen } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
@@ -81,6 +81,22 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   const [unfilled, setUnfilled] = useState<string[]>([]);
   const [todayCount, setTodayCount] = useState(0);
   const [sequenceUnread, setSequenceUnread] = useState(0);
+  const unreadEpoch = useRef(0);
+  const refreshUnread = useCallback(() => {
+    if (!supabase) return;
+    const ticket = ++unreadEpoch.current;
+    void notificationCounts(supabase, actAsSession)
+      .then((counts) => {
+        if (ticket === unreadEpoch.current) setSequenceUnread(unreadCount(counts));
+      })
+      .catch(() => {
+        if (ticket === unreadEpoch.current) setSequenceUnread(0);
+      });
+  }, [supabase, actAsSession]);
+  const adjustUnread = useCallback((update: (current: number) => number) => {
+    unreadEpoch.current += 1;
+    setSequenceUnread((current) => update(current));
+  }, []);
   const [offerAuthenticator, setOfferAuthenticator] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [profileReminder, setProfileReminder] = useState<boolean | null>(null);
@@ -213,9 +229,11 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   }, [supabase, profile, actAsSession]);
 
   useEffect(() => {
-    if (!sales || staffWithoutClient || !profile) {
+    const role = profile?.memberships?.[0]?.role;
+    const actingAs = Boolean(actAsSession || profile?.acting_as);
+    if (!sales || staffWithoutClient || !profile || !shouldListActAsHistory({ role, actingAs })) {
       setShowHistory(false);
-      setHistoryChecked(staffWithoutClient);
+      setHistoryChecked(Boolean(staffWithoutClient || profile));
       return;
     }
     let cancelled = false;
@@ -236,7 +254,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [sales, staffWithoutClient, profile]);
+  }, [sales, staffWithoutClient, profile, actAsSession]);
 
   useEffect(() => {
     if (!sales || !profile) return;
@@ -277,18 +295,8 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!supabase || !profile) return;
-    let cancelled = false;
-    void notificationCounts(supabase, actAsSession)
-      .then((counts) => {
-        if (!cancelled) setSequenceUnread(unreadCount(counts));
-      })
-      .catch(() => {
-        if (!cancelled) setSequenceUnread(0);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [supabase, profile, actAsSession]);
+    refreshUnread();
+  }, [supabase, profile, refreshUnread]);
 
   useEffect(() => {
     if (historyChecked && !showHistory && profile && pathname.startsWith("/act-as/history")) {
@@ -408,19 +416,17 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
                 "block rounded-lg px-3 py-2 text-sm",
                 active ? "bg-rail-soft text-white" : "text-paper/80 hover:bg-rail-soft",
               );
-              if (item.href === "/sequences") {
+              if (item.href === "/lead-pipelines") {
                 return (
-                  <div key={item.href} className="relative flex items-center">
-                    <Link href={item.href} className={cx(className, "flex-1")}>{item.label}</Link>
+                  <div key={item.href} className="relative flex min-w-0 items-center">
+                    <Link href={item.href} className={cx(className, "min-w-0 flex-1 [overflow-wrap:anywhere]")}>{item.label}</Link>
                     <NotificationMenu
                       supabase={supabase}
                       session={actAsSession}
                       unread={sequenceUnread}
-                      onRead={() => {
-                        void notificationCounts(supabase, actAsSession)
-                          .then((counts) => setSequenceUnread(unreadCount(counts)))
-                          .catch(() => setSequenceUnread(0));
-                      }}
+                      place="client"
+                      onUnread={adjustUnread}
+                      onRead={refreshUnread}
                     />
                   </div>
                 );

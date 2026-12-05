@@ -7,8 +7,8 @@ export function pageNameForPath(pathname: string): string | null {
   if (path === "/admin" || path.startsWith("/admin/")) return "Admin";
   if (path.startsWith("/leads/")) return "Lead";
   if (path === "/leads") return "Leads";
-  if (path.startsWith("/sequences/")) return "Sequence";
-  if (path === "/sequences") return "Sequences";
+  if (path.startsWith("/lead-pipelines/") || path.startsWith("/sequences/")) return "Lead pipeline";
+  if (path === "/lead-pipelines" || path === "/sequences") return "Lead pipelines";
   if (path === "/queue" || path.startsWith("/queue/")) return "LinkedIn messages";
   if (path === "/profile" || path.startsWith("/profile/")) return "Profile";
   if (path === "/preferences" || path.startsWith("/preferences/")) return "Preferences";

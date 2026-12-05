@@ -210,11 +210,11 @@ function ConnectorRow({
       </div>
       <p className="text-sm text-muted">
         {item.kind || "source"}
-        {item.waiting ? ` · ${item.waiting} ${item.waiting === 1 ? "sequence" : "sequences"} waiting` : ""}
+        {item.waiting ? ` · ${item.waiting} ${item.waiting === 1 ? "lead pipeline" : "lead pipelines"} waiting` : ""}
         {item.requested ? ` · Requested ${formatWhen(item.requested)}` : ""}
       </p>
       {item.clients ? <p className="text-sm">Asked for by {item.clients}</p> : null}
-      {item.sequences ? <p className="text-sm">Sequences {item.sequences}</p> : null}
+      {item.sequences ? <p className="text-sm">Lead pipelines {item.sequences}</p> : null}
       {item.notes ? <p className="text-sm text-muted">{item.notes}</p> : null}
       {canUpdate && onUpdate ? (
         <form onSubmit={(event) => void save(event)} className="grid gap-2">

@@ -5,8 +5,9 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { completeScout, readScoutLlm, type FetchImpl } from "@/lib/scout/llm";
 import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMessage } from "@/lib/scout/limiter";
 import { buildSystemPrompt } from "@/lib/scout/prompt";
-import { stripForClient, stripHidden } from "@/lib/scout/redact";
+import { modelSaveError, stripForClient, stripHidden } from "@/lib/scout/redact";
 import { handoffHash, type SaveMemory, type SavedSequence, type WebsiteMemory } from "@/lib/scout/idempotency";
+import { countedSearch, homeworkIsFresh, type HomeworkMemory, type SessionHomework } from "@/lib/scout/v2/homework";
 import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
 import { isBuildIntent, splitSuggestions } from "@/lib/scout/suggestions";
 import {
@@ -16,6 +17,8 @@ import {
   historyFromContext,
   assistantClientMsgId,
   isScoutSessionId,
+  listSessionsArgs,
+  messagesForModel,
   modelMessagesFromHistory,
   recordAssistantTurn,
   scoutHistoryEnabled,
@@ -23,9 +26,18 @@ import {
 } from "@/lib/scout/history";
 import { callRequestEnabled } from "@/lib/scout/call-request";
 import { normaliseWebsite, profileWebsiteEnabled } from "@/lib/sales/profile-website";
-import { chooseWebsiteBrief, mentionedWebsite, readClientWebsite } from "@/lib/scout/website";
+import { chooseWebsiteBrief, contextWithWebsite, mentionedWebsite, publicLookup, readClientWebsite, recordedClientWebsite } from "@/lib/scout/website";
+import { guardClientText } from "@/lib/scout/v2/guard";
+import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
+import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
+import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
+import { classifiedIndustryKey, recordV2Research, sessionIndustryKey, setSessionIndustry, toolIndustryKey } from "@/lib/scout/v2/research-record";
+import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
+import { alignHandoff, applySignalResolution, clientVisibleStep, contactOrderRejected, placeContactsAfterQualify, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
+import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
+import { V2_TOOLS } from "@/lib/scout/v2/tools";
 
-const CONFIRMATION = "Your sequence is with our team for a final check.";
+const CONFIRMATION = "Your lead pipeline is with our team for a final check.";
 
 function sequenceNames(sequences: Array<{ label?: string; ref?: string }>): string[] {
   return sequences.map((item) => item.label?.trim() || item.ref?.trim() || "").filter(Boolean);
@@ -34,7 +46,7 @@ function sequenceNames(sequences: Array<{ label?: string; ref?: string }>): stri
 /** Shown as soon as a new sequence is saved. No second model call. */
 export function savedReviewConfirmation(sequences: Array<{ label?: string; ref?: string }>): string {
   const names = sequenceNames(sequences);
-  const who = names.length === 0 ? "Your sequence" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  const who = names.length === 0 ? "Your lead pipeline" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   const verb = names.length > 1 ? "are" : "is";
   return `${who} ${verb} saved and with our team for review. We'll let you know when it's approved.`;
 }
@@ -42,22 +54,24 @@ export function savedReviewConfirmation(sequences: Array<{ label?: string; ref?:
 /** Shown when this session already saved the same sequence. */
 export function alreadyWithTeam(sequences: Array<{ label?: string; ref?: string }>): string {
   const names = sequenceNames(sequences);
-  const who = names.length === 0 ? "Your sequence" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  const who = names.length === 0 ? "Your lead pipeline" : names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   const verb = names.length > 1 ? "are" : "is";
   return `${who} ${verb} already with our team for review.`;
 }
-const OPENING = "The client opened Talk to Scout from their Sequences page. Start at stage 1. One question.";
+const OPENING = "The client opened Talk to Scout from their Lead pipelines page. Start at stage 1. One question.";
 
 export type ScoutTurnResult = {
   status: number;
   body: {
     error?: string;
     manual?: boolean;
-    reply?: string;
-    suggestions?: string[];
-    handoff?: boolean;
-    sequences?: Array<{ ref: string; label: string; steps: string[] }>;
-  };
+  reply?: string;
+  suggestions?: string[];
+  handoff?: boolean;
+  playbook?: "v1" | "v2";
+  sequences?: Array<{ ref: string; label: string; steps: string[] }>;
+  draft?: ScoutDraft | null;
+};
 };
 
 function withSuggestions(reply: string, extra?: Omit<ScoutTurnResult["body"], "reply" | "suggestions">): ScoutTurnResult["body"] {
@@ -67,6 +81,15 @@ function withSuggestions(reply: string, extra?: Omit<ScoutTurnResult["body"], "r
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function researchFactLines(facts: unknown[]): string[] {
+  return facts.flatMap((item) => {
+    const fact = asRecord(item);
+    const value = fact?.value;
+    const shown = typeof value === "string" ? value : Array.isArray(value) ? value.filter((part) => typeof part === "string").join(", ") : "";
+    return shown ? [shown] : [];
+  });
 }
 
 function cleanMessages(value: unknown): ScoutMessage[] {
@@ -79,13 +102,6 @@ function cleanMessages(value: unknown): ScoutMessage[] {
   });
 }
 
-function websiteFrom(context: unknown, latestUser: string): string {
-  const client = asRecord(asRecord(context)?.client);
-  const recorded = typeof client?.website === "string" ? client.website.trim() : "";
-  if (recorded) return recorded.startsWith("http") ? recorded : `https://${recorded}`;
-  return mentionedWebsite(latestUser);
-}
-
 function stubReply(messages: ScoutMessage[]): string {
   const last = [...messages].reverse().find((item) => item.role === "user")?.content || "";
   if (/warehouse|factor|roof|own the building|build it|go ahead/i.test(last)) {
@@ -96,8 +112,13 @@ function stubReply(messages: ScoutMessage[]): string {
 
 export type ScoutHooks = {
   onText?: (delta: string) => void;
-  onPhase?: (phase: "thinking" | "building") => void;
+  onPhase?: (phase: "thinking" | "building" | "homework") => void;
+  onDraft?: (draft: ScoutDraft) => void;
 };
+
+function orderedHandoff(payload: { sequences: HandoffSequence[] }): { sequences: HandoffSequence[] } {
+  return { sequences: payload.sequences.map((entry) => placeContactsAfterQualify(entry)) };
+}
 
 async function saveHandoff(
   supabase: SupabaseClient,
@@ -106,35 +127,60 @@ async function saveHandoff(
   sequences: HandoffSequence[],
   sessionId: string | null,
   beforeSubmit?: (saved: Array<{ ref: string; label: string; steps: string[] }>) => Promise<void>,
+  stepLabels: (sequence: HandoffSequence) => string[] = clientStepLabels,
 ): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean }> {
   const saved: Array<{ ref: string; label: string; steps: string[] }> = [];
-  const versions: string[] = [];
+  const pending: Array<{ versionId: string; payload: { sequences: HandoffSequence[] } }> = [];
   let submitted = true;
-  for (const payload of handoffPayloads(sequences)) {
-    const args: Record<string, unknown> = {
-      p_client_id: clientId,
-      p_handoff: payload,
-      p_act_as_session: actAs,
+  for (const raw of handoffPayloads(sequences)) {
+    let payload = orderedHandoff(raw);
+    const argsFor = (body: { sequences: HandoffSequence[] }): Record<string, unknown> => {
+      const args: Record<string, unknown> = {
+        p_client_id: clientId,
+        p_handoff: body,
+        p_act_as_session: actAs,
+      };
+      // The server session id is what stamps first_draft_at. Never call core.scout_session_mark.
+      if (sessionId) args.p_scout_session_id = sessionId;
+      return args;
     };
-    if (sessionId) args.p_scout_session_id = sessionId;
-    const created = await supabase.schema("sales").rpc("scout_create_sequence", args);
-    if (created.error) throw new Error(created.error.message);
+    let created = await supabase.schema("sales").rpc("scout_create_sequence", argsFor(payload));
+    if (created.error && contactOrderRejected(created.error.message)) {
+      payload = orderedHandoff(payload);
+      created = await supabase.schema("sales").rpc("scout_create_sequence", argsFor(payload));
+    }
+    if (created.error) {
+      throw new Error(contactOrderRejected(created.error.message) ? "The lead pipeline was not saved." : created.error.message);
+    }
     const row = asRecord(created.data);
     const ref = typeof row?.ref === "string" ? row.ref : "";
     const versionId = typeof row?.version_id === "string" ? row.version_id : "";
     const entry = payload.sequences[0];
-    const label = typeof entry?.client_label === "string" ? entry.client_label : typeof entry?.name === "string" ? entry.name : "Sequence";
-    saved.push({ ref, label, steps: clientStepLabels(entry) });
+    const label = typeof entry?.client_label === "string" ? entry.client_label : typeof entry?.name === "string" ? entry.name : "Lead pipeline";
+    saved.push({ ref, label, steps: stepLabels(entry) });
     if (!versionId) submitted = false;
-    else versions.push(versionId);
+    else pending.push({ versionId, payload });
   }
   if (beforeSubmit && saved.length > 0) await beforeSubmit(saved);
-  for (const versionId of versions) {
-    const sent = await supabase.schema("sales").rpc("submit_sequence_for_approval", {
+  for (const item of pending) {
+    const submit = (versionId: string) => supabase.schema("sales").rpc("submit_sequence_for_approval", {
       p_version_id: versionId,
       p_note: "Sent from the Scout chat.",
       p_act_as_session: actAs,
     });
+    let sent = await submit(item.versionId);
+    if (sent.error && contactOrderRejected(sent.error.message)) {
+      const payload = orderedHandoff(item.payload);
+      const args: Record<string, unknown> = {
+        p_client_id: clientId,
+        p_handoff: payload,
+        p_act_as_session: actAs,
+      };
+      if (sessionId) args.p_scout_session_id = sessionId;
+      const again = await supabase.schema("sales").rpc("scout_create_sequence", args);
+      const nextId = typeof asRecord(again.data)?.version_id === "string" ? asRecord(again.data)?.version_id as string : "";
+      if (!again.error && nextId) sent = await submit(nextId);
+    }
     if (sent.error) submitted = false;
   }
   return { saved, submitted };
@@ -154,7 +200,12 @@ type ScoutReady = {
   callRequest: boolean;
   env?: Record<string, string | undefined>;
   websiteMemory?: WebsiteMemory;
+  homeworkMemory?: HomeworkMemory;
   jobId?: string;
+  stickyPlaybook: "v1" | "v2" | null;
+  draft: unknown;
+  playbook?: "v1" | "v2";
+  memberships: Array<{ client_id?: string; client_website?: string | null; can_edit_website?: boolean }>;
 };
 
 export async function openScoutTurn(input: {
@@ -165,6 +216,7 @@ export async function openScoutTurn(input: {
   fetchImpl?: FetchImpl;
   saveMemory?: SaveMemory;
   websiteMemory?: WebsiteMemory;
+  homeworkMemory?: HomeworkMemory;
   skipRateLimit?: boolean;
 }): Promise<ScoutTurnResult | ScoutReady> {
   const limits = scoutLimits(input.env);
@@ -186,10 +238,17 @@ export async function openScoutTurn(input: {
   const profileCall = await input.supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
   if (profileCall.error) return { status: 403, body: { error: "This sign-in cannot open Scout.", manual: true } };
   const memberships = Array.isArray(asRecord(profileCall.data)?.memberships) ? asRecord(profileCall.data)?.memberships as unknown[] : [];
-  const ids = memberships.flatMap((item) => {
-    const id = asRecord(item)?.client_id;
-    return typeof id === "string" ? [id] : [];
+  const profileMemberships = memberships.flatMap((item) => {
+    const row = asRecord(item);
+    const id = row?.client_id;
+    if (typeof id !== "string") return [];
+    return [{
+      client_id: id,
+      client_website: typeof row?.client_website === "string" ? row.client_website : null,
+      can_edit_website: row?.can_edit_website === true,
+    }];
   });
+  const ids = profileMemberships.map((item) => item.client_id);
   const requested = typeof body.clientId === "string" ? body.clientId : "";
   const clientId = requested && ids.includes(requested) ? requested : ids[0] || "";
   if (!clientId) return { status: 403, body: { error: "This sign-in is not linked to a client.", manual: true } };
@@ -208,9 +267,13 @@ export async function openScoutTurn(input: {
     llm,
     fetchImpl: input.fetchImpl,
     saveMemory: input.saveMemory,
+    homeworkMemory: input.homeworkMemory,
     callRequest: callRequestEnabled(input.env),
     env: input.env,
     websiteMemory: input.websiteMemory,
+    stickyPlaybook: body.playbook === "v1" || body.playbook === "v2" ? body.playbook : null,
+    draft: body.draft ?? null,
+    memberships: profileMemberships,
   };
 }
 
@@ -225,21 +288,32 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   }
   const context = contextCall.error ? null : contextCall.data;
   const storedHistory = historyOn ? historyFromContext(context) : null;
-  const historyMessages = storedHistory ? modelMessagesFromHistory(storedHistory.messages, HISTORY_MODEL_CAP) : [];
+  const storedDraft = latestStoredDraft(storedHistory?.messages ?? []);
+  const historyMessages = storedHistory
+    ? modelMessagesFromHistory(storedHistory.messages.map((item) => ({ ...item, content: splitStoredDraft(item.content).reply })), HISTORY_MODEL_CAP)
+    : [];
   const messages = historyOn ? historyMessages : ready.messages;
+  const playbook = resolvePlaybook({
+    flag: scoutPlaybook(ready.env),
+    sticky: ready.stickyPlaybook,
+    hasPriorAssistant: messages.some((item) => item.role === "assistant"),
+    transcript: transcriptEdition(messages),
+  });
+  ready.playbook = playbook;
   const latestFromHistory = [...historyMessages].reverse().find((item) => item.role === "user")?.content || "";
   if (historyOn) ready.latestUser = latestFromHistory;
   const stored = ready.sessionId && ready.websiteMemory
     ? await ready.websiteMemory.recall(ready.userId, ready.sessionId)
     : null;
   const given = mentionedWebsite(ready.latestUser);
-  const recorded = websiteFrom(context, "");
+  const recorded = recordedClientWebsite({ context, memberships: ready.memberships, clientId });
+  const promptContext = contextWithWebsite(context, recorded);
   const site = given || recorded || stored?.url || "";
   let fetched = "";
   const sameStored = Boolean(stored && site && stored.url.replace(/\/$/, "") === site.replace(/\/$/, "") && !given);
   if (site && !sameStored) {
     try {
-      fetched = await readClientWebsite(site);
+      fetched = await readClientWebsite(site, publicLookup, playbook === "v2" ? 7 : 2);
     } catch {
       fetched = "";
     }
@@ -248,28 +322,108 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     }
   }
   const preRead = chooseWebsiteBrief({ stored, site, given: Boolean(given), fetched });
-  if (given && profileWebsiteEnabled(ready.env)) {
+  const mayStoreWebsite = ready.memberships.some((item) => item.client_id === clientId && item.can_edit_website === true);
+  if (given && mayStoreWebsite && profileWebsiteEnabled(ready.env)) {
     try {
-      const mine = await supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
-      const memberships = Array.isArray((mine.data as { memberships?: unknown } | null)?.memberships)
-        ? (mine.data as { memberships: { client_id?: string; can_edit_website?: boolean }[] }).memberships
-        : [];
-      const editable = memberships.filter((item) => item.can_edit_website && item.client_id);
-      const target = editable.find((item) => item.client_id === clientId) || editable[0];
-      if (target?.client_id) {
-        const args: Record<string, unknown> = { p_website: normaliseWebsite(given), p_act_as_session: actAs };
-        if (memberships.length > 1) args.p_client_id = target.client_id;
-        await supabase.schema("sales").rpc("upsert_my_profile", args);
-      }
+      await supabase.schema("sales").rpc("upsert_my_profile", {
+        p_website: normaliseWebsite(given),
+        p_client_id: clientId,
+        p_act_as_session: actAs,
+      });
     } catch {
       // The chat still continues if the website could not be stored.
     }
   }
 
-  const memory = JSON.stringify(stripHidden(contextForMemory(context)) ?? {}).slice(0, 8000);
-  const system = `${buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest })}${historyOn ? `\n\n${HISTORY_DATA_NOTE}` : ""}`;
-  const modelMessages = messages.length > 0 ? messages : [{ role: "user" as const, content: OPENING }];
+  const memory = JSON.stringify(stripHidden(contextForMemory(promptContext)) ?? {}).slice(0, 8000);
+  let sessionIndustry = "";
+  if (playbook === "v2" && historyOn && isScoutSessionId(ready.sessionId)) {
+    try {
+      const listed = await supabase.schema("sales").rpc("scout_list_sessions", {
+        ...listSessionsArgs(clientId, actAs, "open"),
+        p_limit: 20,
+      });
+      if (!listed.error) sessionIndustry = sessionIndustryKey(listed.data, ready.sessionId) || "";
+    } catch {
+      sessionIndustry = "";
+    }
+  }
+  const classifiedSession = classifiedIndustryKey(sessionIndustry);
+  const salesCall = {
+    supabase,
+    clientId,
+    sessionId: ready.sessionId || null,
+    actAs,
+    industryKey: classifiedSession || (typeof asRecord(asRecord(context)?.client)?.industry_key === "string"
+      ? String(asRecord(asRecord(context)?.client)?.industry_key)
+      : null),
+  };
+  const promptContextForScout = classifiedSession
+    ? { ...(asRecord(promptContext) ?? {}), client: { ...(asRecord(asRecord(promptContext)?.client) ?? {}), industry_key: classifiedSession } }
+    : promptContext;
+  const industryState = { key: null as string | null, set: sessionIndustry.trim().length > 0 };
+  let closeResearch: (industryKey: string | null, alreadySet?: boolean) => Promise<void> = async () => undefined;
+  let shortlist: unknown[] = [];
+  let websiteSummary = preRead.startsWith("No website") ? "" : preRead;
+  let searches = 0;
+  let homework: SessionHomework | null = null;
+  if (playbook === "v2") {
+    const domain = site || "";
+    const industryKey = salesCall.industryKey || "";
+    const cached = ready.sessionId && ready.homeworkMemory
+      ? await ready.homeworkMemory.recall(ready.userId, ready.sessionId)
+      : null;
+    searches = cached?.searches ?? 0;
+    const fresh = homeworkIsFresh(cached, { domain, industryKey });
+    let facts: unknown[] = cached?.facts ?? [];
+    if (fresh && cached) {
+      shortlist = cached.shortlist;
+    } else {
+      hooks?.onPhase?.("homework");
+      const recorded = await recordV2Research({
+        supabase,
+        sessionId: ready.sessionId,
+        actAs,
+        enabled: historyOn && isScoutSessionId(ready.sessionId),
+        alreadyHasIndustry: sessionIndustry.trim().length > 0,
+        work: async () => {
+          const listed = await loadIndustryShortlist(salesCall);
+          const research = await researchCompany({ ...salesCall, purpose: "homework", domain: site || null });
+          return { listed, facts: Array.isArray(research.forModel.facts) ? research.forModel.facts : [] };
+        },
+        results: (found) => ({
+          brief: found.facts.length ? { facts: found.facts } : null,
+          internal: found.listed.length ? { shortlist: found.listed } : null,
+          hypothesis: null,
+          pagesRead: null,
+          industryKey: null,
+          error: null,
+        }),
+      });
+      closeResearch = recorded.close;
+      shortlist = recorded.value?.listed ?? [];
+      facts = recorded.value?.facts ?? [];
+    }
+    const lines = researchFactLines(facts);
+    if (lines.length > 0) websiteSummary = [websiteSummary, ...lines].filter(Boolean).join("\n");
+    homework = { domain, industryKey, shortlist, facts, searches };
+    if (!fresh && ready.sessionId && ready.homeworkMemory) {
+      await ready.homeworkMemory.remember(ready.userId, ready.sessionId, homework);
+    }
+  }
+  const system = playbook === "v2"
+    ? buildV2SystemPrompt({
+      context: promptContextForScout,
+      websiteSummary,
+      memory,
+      draft: storedDraft ?? ready.draft,
+      callRequest: ready.callRequest,
+      shortlist,
+    })
+    : `${buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest })}${historyOn ? `\n\n${HISTORY_DATA_NOTE}` : ""}`;
+  const modelMessages = messagesForModel(messages.length > 0 ? messages : [{ role: "user" as const, content: playbook === "v2" ? "The client has just opened Talk to Scout. Send your first message now." : OPENING }]);
   const attachSession = historyOn ? ready.sessionId : null;
+  let liveDraft: ScoutDraft | null = storedDraft;
   const rememberReply = async (rows: Array<{ ref: string; label: string; steps: string[] }>) => {
     if (!attachSession || !ready.jobId) return;
     await recordAssistantTurn({
@@ -277,7 +431,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       sessionId: attachSession,
       actAs,
       clientMsgId: assistantClientMsgId(ready.jobId),
-      content: savedReviewConfirmation(rows),
+      content: appendDraftFence(playbook === "v2" ? V2_SAVED_LINE : savedReviewConfirmation(rows), liveDraft),
       suggestions: [],
     });
   };
@@ -285,6 +439,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   if (ready.sessionId && ready.saveMemory && isBuildIntent(ready.latestUser)) {
     const prior = await ready.saveMemory.recallSession(ready.userId, ready.sessionId);
     if (prior && prior.length > 0) {
+      await closeResearch(industryState.key, industryState.set);
       return {
         status: 200,
         body: withSuggestions(alreadyWithTeam(prior), {
@@ -298,6 +453,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
 
   const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; duplicate: boolean } | null } = { current: null };
   let toolFailed = false;
+  const confirmSaved = (rows: Array<{ label?: string; ref?: string }>) => (playbook === "v2" ? V2_SAVED_LINE : savedReviewConfirmation(rows));
   let completion = "";
   try {
     completion = llm.stub
@@ -310,13 +466,120 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         messages: modelMessages,
         effort: llm.effort,
         fetchImpl: ready.fetchImpl,
+        tools: playbook === "v2" ? V2_TOOLS : undefined,
         onText: hooks?.onText,
         onTool: async (tool) => {
+          if (playbook === "v2" && tool.name === "search_signals") {
+            const row = asRecord(tool.input);
+            const outcome = await searchSignals({
+              ...salesCall,
+              callsSoFar: searches,
+              query: row?.query,
+              role: row?.role,
+              lane: row?.lane,
+              region: row?.region,
+              limit: row?.limit,
+            });
+            const next = countedSearch(searches, outcome.calledRpc);
+            if (next !== searches && homework && ready.sessionId && ready.homeworkMemory) {
+              homework = { ...homework, searches: next };
+              await ready.homeworkMemory.remember(ready.userId, ready.sessionId, homework);
+            }
+            searches = next;
+            return outcome.forModel;
+          }
+          if (playbook === "v2" && (tool.name === "set_industry" || tool.name === "update_draft")) {
+            const key = toolIndustryKey(tool.input);
+            if (tool.name === "set_industry" && !key) {
+              return { ok: false, note: "Leave the industry unset unless it is one of the active keys." };
+            }
+            if (key) {
+              industryState.key = key;
+              if (!industryState.set && historyOn && isScoutSessionId(ready.sessionId)) {
+                await setSessionIndustry({
+                  supabase,
+                  sessionId: ready.sessionId,
+                  actAs,
+                  industryKey: key,
+                  alreadySet: false,
+                });
+                industryState.set = true;
+              }
+            }
+            if (tool.name === "set_industry") return key ? { ok: true, industry_key: key } : { ok: false };
+          }
+          if (playbook === "v2" && tool.name === "update_draft") {
+            const parsed = visibleDraft(tool.input);
+            if (!parsed.draft) return { ok: false, shown: false, error: parsed.error };
+            liveDraft = parsed.draft;
+            hooks?.onDraft?.(parsed.draft);
+            return { ok: true, shown: true, draft: parsed.draft, ...(industryState.key ? { industry_key: industryState.key } : {}) };
+          }
+          if (playbook === "v2" && (tool.name === "propose_memory_update" || tool.name === "confirm_memory_update")) {
+            const row = asRecord(tool.input);
+            if (tool.name === "propose_memory_update") {
+              const built = proposeMemoryArgs({
+                clientId,
+                sessionId: ready.sessionId || null,
+                actAs,
+                factKey: row?.fact_key,
+                value: row?.value,
+                section: row?.section,
+                clientLabel: row?.client_label,
+                sequenceId: row?.sequence_id,
+                confidence: row?.confidence,
+                shownAs: row?.shown_as,
+                source: row?.source,
+                clientSummary: row?.client_summary,
+                sequencePatch: row?.sequence_patch,
+              });
+              if (!built.args) return { ok: false, note: MEMORY_CARRY_ON };
+              return proposeMemoryUpdate(supabase, built.args);
+            }
+            const built = confirmMemoryArgs({
+              updateIds: row?.update_ids,
+              decision: row?.decision,
+              value: row?.value,
+              note: row?.note,
+              actAs,
+              staffJwt: false,
+            });
+            if (!built.args) return { ok: false, note: built.error || MEMORY_CARRY_ON };
+            return confirmMemoryUpdate(supabase, built.args);
+          }
+          if (playbook === "v2" && tool.name === "research_company") {
+            const row = asRecord(tool.input);
+            const research = await researchCompany({
+              ...salesCall,
+              purpose: typeof row?.purpose === "string" ? row.purpose : "chat",
+              companyNumber: typeof row?.company_number === "string" ? row.company_number : null,
+              name: typeof row?.name === "string" ? row.name : null,
+              domain: typeof row?.domain === "string" ? row.domain : null,
+            });
+            return research.forModel;
+          }
+          if (playbook === "v2" && tool.name !== "submit_sequences") {
+            return { ok: false, note: "That action is not available on this database yet." };
+          }
           hooks?.onPhase?.("building");
           const sequences = sequencesFromTool(tool.input);
+          if (playbook === "v2") {
+            const issue = submitCountIssue(sequences.length);
+            if (issue) {
+              toolFailed = true;
+              return { ok: false, error: issue };
+            }
+            const aligned = alignHandoff(sequences[0]);
+            if (aligned.error) {
+              toolFailed = true;
+              return { ok: false, error: aligned.error };
+            }
+            const resolved = await resolveSignalIds(salesCall, signalIdsIn(aligned.sequence));
+            sequences[0] = applySignalResolution(aligned.sequence, resolved);
+          }
           if (sequences.length === 0) {
             toolFailed = true;
-            return { ok: false, error: "No sequence was included." };
+            return { ok: false, error: "No lead pipeline was included." };
           }
           const hash = handoffHash(tool.input);
           const prior = ready.sessionId && ready.saveMemory
@@ -336,8 +599,17 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             };
           }
           try {
-            const saved = await saveHandoff(supabase, clientId, actAs, sequences, attachSession, rememberReply);
+            const saved = await saveHandoff(
+              supabase,
+              clientId,
+              actAs,
+              sequences,
+              attachSession,
+              rememberReply,
+              playbook === "v2" ? (sequence) => (Array.isArray(sequence.steps) ? sequence.steps.map(clientVisibleStep).filter(Boolean) : []) : undefined,
+            );
             savedBox.current = { ...saved, duplicate: false };
+            if (saved.saved.length > 0) toolFailed = false;
             if (ready.sessionId && ready.saveMemory && saved.saved.length > 0) {
               const rows: SavedSequence[] = saved.saved.map((item) => ({ ...item, submitted: saved.submitted }));
               await ready.saveMemory.remember(ready.userId, ready.sessionId, hash, rows);
@@ -350,17 +622,20 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           } catch (err) {
             toolFailed = true;
             savedBox.current = null;
-            return { ok: false, error: stripForClient(err instanceof Error ? err.message : "The sequence was not saved.") };
+            const detail = modelSaveError(err instanceof Error ? err.message : "The lead pipeline was not saved.");
+            console.error(`Scout save was rejected: ${detail.slice(0, 1000)}`);
+            return { ok: false, error: detail };
           }
         },
       });
   } catch {
+    await closeResearch(industryState.key, industryState.set);
     const done = savedBox.current;
     if (done && done.saved.length > 0) {
       return {
         status: 200,
         body: {
-          ...withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : savedReviewConfirmation(done.saved), {
+          ...withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : confirmSaved(done.saved), {
             handoff: true,
             manual: false,
             sequences: done.saved,
@@ -370,26 +645,29 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     }
     return { status: 502, body: { error: "Scout could not reply just now. You can fill in the form instead.", manual: true } };
   }
+  await closeResearch(industryState.key, industryState.set);
 
   if (!llm.stub) {
     const done = savedBox.current;
     const saved = done !== null && done.saved.length > 0;
-    let reply = withoutUnsavedClaims(stripForClient(completion), saved).trim();
+    let reply = withoutUnsavedClaims(stripForClient(completion), saved, liveDraft !== null).trim();
+    if (playbook === "v2") reply = guardClientText(reply).text;
+    const withDraft = (body: ScoutTurnResult["body"]): ScoutTurnResult["body"] => (liveDraft ? { ...body, draft: liveDraft } : body);
     if (done && done.saved.length > 0) {
       return {
         status: 200,
-        body: withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : savedReviewConfirmation(done.saved), {
+        body: withDraft(withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : confirmSaved(done.saved), {
           handoff: true,
           manual: false,
           sequences: done.saved,
-        }),
+        })),
       };
     }
-    if (toolFailed) {
-      reply = `${reply}\n\nScout could not save that sequence. You can fill in the form instead.`.trim();
-      return { status: 200, body: withSuggestions(reply, { handoff: false, manual: true }) };
+    if (toolFailed && !(savedBox.current && savedBox.current.saved.length > 0)) {
+      reply = `${reply}\n\nScout could not save that lead pipeline. You can fill in the form instead.`.trim();
+      return { status: 200, body: withDraft(withSuggestions(reply, { handoff: false, manual: true })) };
     }
-    return { status: 200, body: withSuggestions(reply || "Who is your ideal client?", { handoff: false, manual: false }) };
+    return { status: 200, body: withDraft(withSuggestions(reply || "Who is your ideal client?", { handoff: false, manual: false })) };
   }
 
   const extracted = extractHandoff(completion);
@@ -403,7 +681,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   } catch {
     return {
       status: 200,
-      body: withSuggestions(`${withoutUnsavedClaims(stripForClient(extracted.visible), false)}\n\nScout could not save that sequence. You can fill in the form instead.`.trim(), {
+      body: withSuggestions(`${withoutUnsavedClaims(stripForClient(extracted.visible), false)}\n\nScout could not save that lead pipeline. You can fill in the form instead.`.trim(), {
         handoff: false,
         manual: true,
       }),
@@ -419,6 +697,7 @@ export async function runScoutTurn(input: {
   fetchImpl?: FetchImpl;
   hooks?: ScoutHooks;
   saveMemory?: SaveMemory;
+  homeworkMemory?: HomeworkMemory;
   skipRateLimit?: boolean;
 }): Promise<ScoutTurnResult> {
   const opened = await openScoutTurn(input);

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { ensureFirstMessageCompliance, fitLinkedInConnectNote, NATURAL_OPT_OUT } from "../compliance";
 import { buildMailto } from "../sender/mailto";
@@ -8,8 +9,16 @@ import {
   phoneHiddenReason,
   visibleEmail,
   visiblePhone,
+  WHY_THIS_MATTERS,
 } from "./present";
 import type { LeadDetail } from "./types";
+
+test("the lead heading does not name a client's trade", () => {
+  assert.equal(WHY_THIS_MATTERS, "Why this matters for you");
+  const source = readFileSync(new URL("../../components/lead-workspace.tsx", import.meta.url), "utf8");
+  assert.equal(/van hire/i.test(source), false);
+  assert.equal(source.includes("WHY_THIS_MATTERS"), true);
+});
 
 test("allocation warnings sit at 80 and 60 days left", () => {
   assert.equal(allocationTone(90), "calm");

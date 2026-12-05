@@ -1,6 +1,6 @@
 import { stripForClient } from "@/lib/scout/redact";
 
-export const BUILD_STATUS = "Building your draft sequence";
+export const BUILD_STATUS = "Building your draft lead pipeline";
 
 /** Generic names only. Real tool labels are used when they are already client-safe. */
 export const BUILD_LANES: { title: string; steps: string[] }[] = [
@@ -80,7 +80,7 @@ export function scoutSaveView(input: {
   if (input.status === "error") {
     return {
       mode: "error",
-      text: stripForClient(input.error || input.reply || "Scout could not save that sequence. You can fill in the form instead."),
+      text: stripForClient(input.error || input.reply || "Scout could not save that lead pipeline. You can fill in the form instead."),
       manual: true,
     };
   }

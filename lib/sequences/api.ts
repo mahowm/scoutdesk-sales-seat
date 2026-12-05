@@ -203,12 +203,16 @@ export function notificationCounts(supabase: SupabaseClient, session: string | n
 export function listNotifications(supabase: SupabaseClient, session: string | null, unreadOnly = true) {
   return clientCall(supabase, SEQUENCE_RPC.listNotifications, {
     p_unread_only: unreadOnly,
-    p_limit: 20,
+    p_limit: 50,
   }, session);
 }
 
-export function markNotificationsRead(supabase: SupabaseClient, session: string | null, ids: string[] | null) {
-  return clientCall(supabase, SEQUENCE_RPC.markNotificationsRead, { p_ids: ids }, session);
+/**
+ * Null ids mark every unread notification for the signed-in caller.
+ * Act-as is refused by the function, so this never sends p_act_as_session.
+ */
+export function markNotificationsRead(supabase: SupabaseClient, ids: string[] | null) {
+  return staffCall(supabase, SEQUENCE_RPC.markNotificationsRead, { p_ids: ids });
 }
 
 export function adminSequenceCounts(supabase: SupabaseClient) {
@@ -238,20 +242,35 @@ export function adminApproveSequence(
   });
 }
 
-export function adminRequestChanges(supabase: SupabaseClient, input: { versionId: string; note: string; stepKey?: string | null }) {
-  return staffCall(supabase, SEQUENCE_RPC.adminChanges, {
+export async function adminRequestChanges(supabase: SupabaseClient, input: { versionId: string; note: string; stepKey?: string | null; reason?: string | null }) {
+  const base = {
     p_version_id: input.versionId,
     p_note: input.note,
     p_step_key: input.stepKey || null,
-  });
+  };
+  if (!input.reason) return staffCall(supabase, SEQUENCE_RPC.adminChanges, base);
+  try {
+    return await staffCall(supabase, SEQUENCE_RPC.adminChanges, { ...base, p_review_reason_code: input.reason });
+  } catch (err) {
+    if (err instanceof SequenceError && err.missing) {
+      return staffCall(supabase, SEQUENCE_RPC.adminChanges, { ...base, p_note: `Review reason: ${input.reason}. ${input.note}` });
+    }
+    throw err;
+  }
 }
 
-export function adminRejectSequence(supabase: SupabaseClient, input: { versionId: string; reason: string; note: string }) {
-  return staffCall(supabase, SEQUENCE_RPC.adminReject, {
+export async function adminRejectSequence(supabase: SupabaseClient, input: { versionId: string; reason: string; note: string }) {
+  const base = {
     p_version_id: input.versionId,
     p_reason: input.reason,
     p_note: input.note,
-  });
+  };
+  try {
+    return await staffCall(supabase, SEQUENCE_RPC.adminReject, { ...base, p_review_reason_code: input.reason });
+  } catch (err) {
+    if (err instanceof SequenceError && err.missing) return staffCall(supabase, SEQUENCE_RPC.adminReject, base);
+    throw err;
+  }
 }
 
 export function staffPauseSequence(supabase: SupabaseClient, sequenceId: string, reason: string) {

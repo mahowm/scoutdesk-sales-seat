@@ -1,6 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { authRedirect, type Assurance } from "@/lib/auth/guard";
+import { type Assurance } from "@/lib/auth/guard";
+import { sessionRedirect } from "@/lib/routing/session-redirect";
 import { publicEnv } from "@/lib/supabase/env";
 
 const CACHE_HEADERS = ["cache-control", "expires", "pragma"];
@@ -41,9 +42,8 @@ export async function updateSession(request: NextRequest) {
   if (error) return supabaseResponse;
 
   const claims = data?.claims;
-  const path = request.nextUrl.pathname;
   const aal: Assurance = !claims ? null : claims.aal === "aal2" ? "aal2" : "aal1";
-  const redirectTo = authRedirect({ path, aal });
-  if (redirectTo) return carry(NextResponse.redirect(new URL(redirectTo, request.url)), supabaseResponse);
-  return supabaseResponse;
+  const decision = sessionRedirect({ pathname: request.nextUrl.pathname, search: request.nextUrl.search, aal });
+  if (!decision) return supabaseResponse;
+  return carry(NextResponse.redirect(new URL(decision.location, request.url), decision.permanent ? 308 : 307), supabaseResponse);
 }

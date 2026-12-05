@@ -123,8 +123,16 @@ export function contextForMemory(context: unknown): unknown {
   return copy;
 }
 
+/** Anthropic requires the first turn to be a user. A stored opening is kept after that line. */
+export const MODEL_OPENING_NOTE = "The locked opening has already been shown to the client. Do not repeat it. Continue from the next step.";
+
+export function messagesForModel(messages: ScoutMessage[]): ScoutMessage[] {
+  if (messages.length === 0 || messages[0]?.role === "user") return messages;
+  return [{ role: "user", content: MODEL_OPENING_NOTE }, ...messages];
+}
+
 export function modelMessagesFromHistory(messages: StoredScoutMessage[], cap = HISTORY_MODEL_CAP): ScoutMessage[] {
-  return messages.slice(-cap).map((item) => ({ role: item.role, content: item.content }));
+  return messagesForModel(messages.slice(-cap).map((item) => ({ role: item.role, content: item.content })));
 }
 
 /** Chips only on the latest assistant row. Older pages stay plain. */
@@ -145,8 +153,50 @@ export function beforeArg(value: string | null | undefined): number | string | n
   return value;
 }
 
-export function openSessionArgs(clientId: string, actAs: string | null) {
-  return { p_client_id: clientId, p_act_as_session: actAs };
+/**
+ * A v1 chat still opens playbook version 1. A v2 chat opens version 2, which
+ * is the active engine playbook (label v1.3). The prompt text itself stays
+ * in this repo. Scout does not read system_prompt from core.playbooks.
+ *
+ * first_draft_at is stamped inside sales.scout_create_sequence when
+ * p_scout_session_id is sent and the chat already has a message.
+ * submitted_at is stamped inside sales.submit_sequence_for_approval.
+ * The save path passes the server session id and then submits. It does not
+ * call core.scout_session_mark.
+ */
+export const SCOUT_SESSION_PLAYBOOK_VERSION = 1;
+export const SCOUT_V2_PLAYBOOK_VERSION = 2;
+
+/**
+ * open is the default when p_status is omitted. null and "all" both mean every session.
+ * "closed" is only the closed ones. Never omit the argument when every session is wanted.
+ */
+export function listSessionsArgs(
+  clientId: string,
+  actAs: string | null,
+  status: "open" | "closed" | "all" | null,
+) {
+  const args: Record<string, unknown> = {
+    p_client_id: clientId,
+    p_act_as_session: actAs,
+  };
+  if (status === null) args.p_status = null;
+  else if (status === "all") args.p_status = "all";
+  else if (status === "closed") args.p_status = "closed";
+  return args;
+}
+
+export function openSessionArgs(clientId: string, actAs: string | null, edition: "v1" | "v2" = "v1") {
+  return {
+    p_client_id: clientId,
+    p_act_as_session: actAs,
+    p_playbook_version: edition === "v2" ? SCOUT_V2_PLAYBOOK_VERSION : SCOUT_SESSION_PLAYBOOK_VERSION,
+  };
+}
+
+/** Stable id for the locked v2 opening, so a retry does not store it twice. */
+export function v2IntroClientMsgId(sessionId: string): string {
+  return assistantClientMsgId(`v2-intro:${sessionId}`);
 }
 
 export function getMessagesArgs(sessionId: string, actAs: string | null, limit = 50, before?: string | null) {
@@ -210,7 +260,7 @@ export function scoutHistoryFailure(input: { code?: string | null; message?: str
   if (code === "42501") return { message: "You can't use Scout on this account.", closed: false };
   if (code === "P0002") return { message: "That chat could not be found.", closed: false };
   if (code === "23505") return { message: "That message was already sent with different text.", closed: false };
-  if (code === "55000") return { message: "This chat is finished. Start a new sequence to continue.", closed: true };
+  if (code === "55000") return { message: "This chat is finished. Start a new lead pipeline to continue.", closed: true };
   if (code === "22023") {
     const lower = raw.toLowerCase();
     if (lower.includes("too long") || lower.includes("at most")) return { message: "That message is too long.", closed: false };

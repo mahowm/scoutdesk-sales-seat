@@ -47,6 +47,12 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** A save failure for the model keeps the field path. Client text still uses stripForClient. */
+export function modelSaveError(message: string): string {
+  const trimmed = message.trim();
+  return trimmed || "The lead pipeline was not saved.";
+}
+
 /** Remove vendor names and internal field names from text shown to a client. */
 export function stripForClient(text: string): string {
   let out = text;
@@ -74,6 +80,7 @@ const HIDDEN_KEYS = new Set([
   "providers",
   "directory_code",
   "directory_codes",
+  "connection_status",
   "custom_sources",
   "dossier_receipt",
   "starting_weight",

@@ -2,14 +2,16 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clearOnboardingSkip, readActAsCookie, writeActAsCookie } from "@/lib/act-as";
 import { menuFor, normalizeCan } from "@/lib/admin/access";
+import { showBotsNav } from "@/lib/admin/bots";
 import { clientHomeDuringActAs } from "@/lib/sales/routing";
 import { isAalStepUpMessage, STAFF_AUTHENTICATOR_PATH } from "@/lib/auth/guard";
 import { adminWhoami, type AdminWhoami } from "@/lib/admin/api";
 import { adminSequenceCounts, notificationCounts } from "@/lib/sequences/api";
 import { approvalBadge, unreadCount } from "@/lib/sequences/model";
+import { NOTIFICATIONS_CHANGED } from "@/lib/sequences/notifications";
 import { NotificationMenu } from "@/components/sequences/notification-menu";
 import { AdminProvider } from "@/components/admin/context";
 import { createClient } from "@/lib/supabase/client";
@@ -33,6 +35,22 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const [acting, setActing] = useState(false);
   const [sequenceBadge, setSequenceBadge] = useState(0);
   const [unread, setUnread] = useState(0);
+  const unreadEpoch = useRef(0);
+  const refreshUnread = useCallback(() => {
+    if (!supabase) return;
+    const ticket = ++unreadEpoch.current;
+    void notificationCounts(supabase, null)
+      .then((counts) => {
+        if (ticket === unreadEpoch.current) setUnread(unreadCount(counts));
+      })
+      .catch(() => {
+        if (ticket === unreadEpoch.current) setUnread(0);
+      });
+  }, [supabase]);
+  const adjustUnread = useCallback((update: (current: number) => number) => {
+    unreadEpoch.current += 1;
+    setUnread((current) => update(current));
+  }, []);
   const [callRequestsOn, setCallRequestsOn] = useState(false);
 
   useEffect(() => {
@@ -93,18 +111,10 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!supabase || !whoami) return;
-    let cancelled = false;
-    void notificationCounts(supabase, null)
-      .then((counts) => {
-        if (!cancelled) setUnread(unreadCount(counts));
-      })
-      .catch(() => {
-        if (!cancelled) setUnread(0);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [supabase, whoami, pathname]);
+    refreshUnread();
+    window.addEventListener(NOTIFICATIONS_CHANGED, refreshUnread);
+    return () => window.removeEventListener(NOTIFICATIONS_CHANGED, refreshUnread);
+  }, [supabase, whoami, pathname, refreshUnread]);
 
   useEffect(() => {
     let cancelled = false;
@@ -138,12 +148,12 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   if (!whoami) return <LoadingScreen label="Opening the admin console…" />;
 
   const items = [
-    ...menuFor(whoami.can, whoami.role),
+    ...menuFor(whoami.can, whoami.role, { bots: showBotsNav(whoami.role) }),
     ...(callRequestsOn ? [{ href: "/admin/call-requests", label: "Call requests" }] : []),
   ];
   const nav = (
-    <nav id="admin-nav" aria-label="Admin" className={cx("px-2 pb-4", menuOpen ? "block" : "hidden md:block")}>
-      <ul className="grid gap-1">
+    <nav id="admin-nav" aria-label="Admin" className={cx("min-w-0 px-2 pb-4", menuOpen ? "block" : "hidden md:block")}>
+      <ul className="grid min-w-0 gap-1">
         {items.map((item) => {
           const active = navActive(pathname, item.href);
           return (
@@ -152,12 +162,12 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 href={item.href}
                 aria-current={active ? "page" : undefined}
                 className={cx(
-                  "block rounded-lg px-3 py-2 text-sm",
+                  "block min-w-0 rounded-lg px-3 py-2 text-sm [overflow-wrap:anywhere]",
                   active ? "bg-rail-soft text-white" : "text-paper/80 hover:bg-rail-soft",
                 )}
               >
                 {item.label}
-                {item.href === "/admin/sequences" && sequenceBadge > 0 ? (
+                {item.href === "/admin/lead-pipelines" && sequenceBadge > 0 ? (
                   <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white">{sequenceBadge}</span>
                 ) : null}
               </Link>
@@ -170,16 +180,16 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
 
   return (
     <AdminProvider value={{ supabase, whoami }}>
-      <div className="md:grid md:grid-cols-[16rem_1fr] md:min-h-screen">
-        <aside className="bg-rail text-paper md:min-h-screen" aria-label="Admin">
-          <div className="flex items-center justify-between gap-3 px-4 py-4">
-            <div>
+      <div className="max-w-full min-w-0 md:grid md:min-h-screen md:grid-cols-[16rem_minmax(0,1fr)]">
+        <aside className="max-w-full min-w-0 bg-rail text-paper md:min-h-screen" aria-label="Admin">
+          <div className="flex min-w-0 items-center justify-between gap-3 px-4 py-4">
+            <div className="min-w-0">
               <BrandLogo tone="dark" href="/admin" />
-              <p className="mt-1 text-xs uppercase tracking-[0.16em] text-paper/70">Admin · {whoami.role}</p>
+              <p className="mt-1 min-w-0 text-xs uppercase tracking-[0.16em] text-paper/70 [overflow-wrap:anywhere]">Admin · {whoami.role}</p>
             </div>
             <button
               type="button"
-              className="btn btn-ghost text-sm text-paper md:hidden"
+              className="btn btn-ghost shrink-0 text-sm text-paper md:hidden"
               aria-expanded={menuOpen}
               aria-controls="admin-nav"
               onClick={() => setMenuOpen((open) => !open)}
@@ -194,15 +204,16 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             </button>
           </div>
         </aside>
-        <main className="min-w-0 px-4 py-6 md:px-8 md:py-8">
-          <div className="mb-4 flex justify-end">
+        <main className="max-w-full min-w-0 px-4 py-6 md:px-8 md:py-8">
+          <div className="mb-4 flex min-w-0 justify-end">
             <NotificationMenu
               supabase={supabase}
               session={null}
               unread={unread}
-              onRead={() => {
-                void notificationCounts(supabase, null).then((counts) => setUnread(unreadCount(counts))).catch(() => setUnread(0));
-              }}
+              place="staff"
+              staffRole={whoami.role}
+              onUnread={adjustUnread}
+              onRead={refreshUnread}
             />
           </div>
           {children}

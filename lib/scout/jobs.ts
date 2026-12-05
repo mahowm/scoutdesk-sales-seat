@@ -3,18 +3,22 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { saveMemoryFrom, websiteMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
 import { stripForClient } from "@/lib/scout/redact";
 import { splitSuggestions } from "@/lib/scout/suggestions";
-import { assistantClientMsgId, recordAssistantTurn, scoutHistoryEnabled } from "@/lib/scout/history";
+import { assistantClientMsgId, getMessagesArgs, parseMessagePage, recordAssistantTurn, SCOUT_HISTORY_RPC, scoutHistoryEnabled } from "@/lib/scout/history";
+import { isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover";
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
+import { appendDraftFence } from "@/lib/scout/v2/draft";
+import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
 import { publicEnv } from "@/lib/supabase/env";
 
-export const BUILDING_DRAFT = "Building your draft sequence…";
+export const BUILDING_DRAFT = "Building your draft lead pipeline…";
 export const STALE_JOB_MS = 120_000;
 export const STALE_JOB_ERROR = "Scout could not reply just now. You can fill in the form instead.";
 
 export type ScoutJob = {
   userId: string;
   status: "running" | "done" | "error";
-  phase: "thinking" | "building" | "done";
+  phase: "thinking" | "building" | "homework" | "done";
+  playbook?: "v1" | "v2";
   reply: string;
   updatedAt?: number;
   error?: string;
@@ -22,6 +26,7 @@ export type ScoutJob = {
   handoff?: boolean;
   sequences?: Array<{ ref: string; label: string; steps: string[] }>;
   suggestions?: string[];
+  draft?: { name: string; audience: string; steps: Array<{ label: string; role: string | null }> } | null;
 };
 
 export function jobKey(userId: string, jobId: string): string {
@@ -108,6 +113,7 @@ export async function executeScoutJob(input: {
     fetchImpl: input.fetchImpl,
     saveMemory: saveMemoryFrom(input.store),
     websiteMemory: websiteMemoryFrom(input.store),
+    homeworkMemory: homeworkMemoryFrom(input.store),
     skipRateLimit: true,
   });
   if ("status" in opened) {
@@ -136,7 +142,11 @@ export async function executeScoutJob(input: {
         void writer.progress({ status: "running", phase: "thinking", reply: stripForClient(reply) });
       },
       onPhase: (phase) => {
-        void writer.progress({ status: "running", phase, reply: phase === "building" ? BUILDING_DRAFT : stripForClient(reply) });
+        const shown = phase === "building" ? BUILDING_DRAFT : stripForClient(reply);
+        void writer.progress({ status: "running", phase, reply: shown });
+      },
+      onDraft: (draft) => {
+        void writer.progress({ status: "running", phase: "thinking", reply: stripForClient(reply), draft });
       },
     });
   } catch {
@@ -152,15 +162,23 @@ export async function executeScoutJob(input: {
   const sequences = result.body.sequences ?? [];
   const saved = sequences.length > 0;
   const split = splitSuggestions(stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || "")));
-  if (scoutHistoryEnabled(env) && opened.sessionId) {
-    await recordAssistantTurn({
-      supabase,
-      sessionId: opened.sessionId,
-      actAs: opened.actAs,
-      clientMsgId: assistantClientMsgId(input.jobId),
-      content: split.reply,
-      suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
-    });
+  if (scoutHistoryEnabled(env) && opened.sessionId && !isFailedReply(split.reply)) {
+    const loaded = await supabase.schema("sales").rpc(
+      SCOUT_HISTORY_RPC.get,
+      getMessagesArgs(opened.sessionId, opened.actAs, 40, null),
+    );
+    const stored = loaded.error ? null : parseMessagePage(loaded.data).messages;
+    const mayStore = stored ? shouldPersistAssistantReply(stored, split.reply) : true;
+    if (mayStore) {
+      await recordAssistantTurn({
+        supabase,
+        sessionId: opened.sessionId,
+        actAs: opened.actAs,
+        clientMsgId: assistantClientMsgId(input.jobId),
+        content: appendDraftFence(split.reply, result.body.draft ?? null),
+        suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
+      });
+    }
   }
   await writer.terminal({
     status: saved || result.status === 200 ? "done" : "error",
@@ -170,7 +188,9 @@ export async function executeScoutJob(input: {
     error: saved ? undefined : result.body.error,
     manual: saved ? false : result.body.manual,
     handoff: saved ? true : result.body.handoff,
+    playbook: opened.playbook,
     sequences: result.body.sequences,
+    draft: result.body.draft ?? null,
   });
 }
 
@@ -186,14 +206,72 @@ export function netlifyBlobStore(): ScoutStore {
   };
 }
 
-export function backgroundFunctionUrl(env: Record<string, string | undefined> = process.env): string | null {
-  const base = env.URL || env.DEPLOY_PRIME_URL || env.DEPLOY_URL;
-  if (!base) return null;
-  return `${base.replace(/\/$/, "")}/.netlify/functions/scout-turn-background`;
+const BACKGROUND_PATH = "/.netlify/functions/scout-turn-background";
+
+/** This site only: scoutdesk.co.uk, its subdomains, and the scoutdesk-app Netlify site. */
+export function backgroundHostAllowed(host: string): boolean {
+  const name = host.trim().toLowerCase().replace(/:\d+$/, "");
+  if (name === "scoutdesk.co.uk" || name.endsWith(".scoutdesk.co.uk")) return true;
+  if (name === "scoutdesk-app.netlify.app" || name.endsWith("--scoutdesk-app.netlify.app")) return true;
+  return false;
 }
 
-export async function startBackgroundJob(payload: unknown, env: Record<string, string | undefined> = process.env, fetchImpl: typeof fetch = fetch): Promise<boolean> {
-  const url = backgroundFunctionUrl(env);
+function originFrom(value: string | null | undefined, host: string | null | undefined): string | null {
+  if (!value || !host) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:") return null;
+  const headerHost = host.split(",")[0]?.trim().toLowerCase() ?? "";
+  if (!headerHost || url.host.toLowerCase() !== headerHost) return null;
+  if (!backgroundHostAllowed(url.hostname)) return null;
+  return url.origin;
+}
+
+/**
+ * Production uses URL. Every other context uses this request's own origin.
+ * A branch function does not receive DEPLOY_PRIME_URL, and URL there is the
+ * production site, so it is never used outside production.
+ */
+export function backgroundFunctionUrl(
+  env: Record<string, string | undefined> = process.env,
+  request?: { origin?: string | null; host?: string | null },
+): string | null {
+  const production = (env.CONTEXT || "").trim() === "production";
+  if (production) {
+    const base = env.URL?.replace(/\/$/, "");
+    return base ? `${base}${BACKGROUND_PATH}` : null;
+  }
+  const origin = originFrom(request?.origin, request?.host);
+  return origin ? `${origin}${BACKGROUND_PATH}` : null;
+}
+
+/** A bodyless or broken POST is not a job. Log once and let the caller stop. */
+export async function readBackgroundPayload(req: { json: () => Promise<unknown> }): Promise<{ jobId?: string; accessToken?: string; body?: unknown } | null> {
+  try {
+    const body = await req.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+    return body as { jobId?: string; accessToken?: string; body?: unknown };
+  } catch {
+    console.info("scout-turn-background: empty body");
+    return null;
+  }
+}
+
+export function newScoutJob(userId: string, now = Date.now()): ScoutJob {
+  return { userId, status: "running", phase: "thinking", reply: "", updatedAt: now };
+}
+
+export async function startBackgroundJob(
+  payload: unknown,
+  env: Record<string, string | undefined> = process.env,
+  fetchImpl: typeof fetch = fetch,
+  request?: { origin?: string | null; host?: string | null },
+): Promise<boolean> {
+  const url = backgroundFunctionUrl(env, request);
   if (!url) return false;
   const response = await fetchImpl(url, {
     method: "POST",

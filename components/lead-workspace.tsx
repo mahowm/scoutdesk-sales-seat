@@ -10,8 +10,10 @@ import {
   safeLinkedInProfileUrl,
 } from "@/lib/compliance";
 import { GlanceIcons } from "@/components/admin/glance-icons";
+import { ContactHeld } from "@/components/contact-held";
 import { LinkedInBackground } from "@/components/linkedin-background";
 import { contractLines, glanceForBrief, rankedContacts, textList } from "@/lib/sales/brief";
+import { draftRevealsContact, fetchFitStatus, glanceForFit, textRevealsContact, type ContactState, type FitStatus } from "@/lib/sales/fit";
 import { listLeadGlance } from "@/lib/sales/list-glance";
 import { formatGbp, formatWhen, stageLabel, titleCaseKey } from "@/lib/format";
 import { BRAND_NAME } from "@/lib/brand";
@@ -30,6 +32,7 @@ import {
   collectSignals,
   companyFacts,
   companySummary,
+  WHY_THIS_MATTERS,
   contactById,
   emailHiddenReason,
   personName,
@@ -49,13 +52,14 @@ import { useDesk } from "@/components/desk-provider";
 import { Button, cx, EmptyState, Field, Notice } from "@/components/ui";
 
 export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) {
-  const { sales, profile, readOnly, supabase } = useDesk();
+  const { sales, profile, readOnly, supabase, actAsSession } = useDesk();
   const reasonLoad = useFeedbackReasons(supabase);
   const [lead, setLead] = useState<LeadDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
   const [tasks, setTasks] = useState<BdmTask[]>([]);
   const [outcomes, setOutcomes] = useState<SeatOutcome[]>([]);
+  const [fit, setFit] = useState<FitStatus | "pending">("pending");
 
   function reloadSeat() {
     if (!profile) return;
@@ -94,6 +98,18 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sales, publishedLeadId, profile]);
 
+  useEffect(() => {
+    if (!lead?.lead_id) return;
+    let cancelled = false;
+    setFit("pending");
+    void fetchFitStatus(supabase, lead.lead_id, actAsSession).then((status) => {
+      if (!cancelled) setFit(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lead?.lead_id, supabase, actAsSession]);
+
   if (!profile) return null;
   const userId = profile.user_id;
   if (missing) {
@@ -102,6 +118,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
   if (error) return <Notice tone="danger">{error}</Notice>;
   if (!lead) return <p className="text-muted">Loading the lead…</p>;
 
+  const contacts: ContactState = fit === "fit" ? "open" : fit === "pending" ? "pending" : "held";
   const drafts = collectDrafts(lead);
   const placeholders = unfilledPlaceholders(lead, drafts);
   const state = lead.lead_state ?? "published";
@@ -126,7 +143,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
         event: input.event,
         at: marked.at,
         note: input.note ?? null,
-        personName: person ? personName(person.name) : null,
+        personName: contacts === "open" && person ? personName(person.name) : null,
         leadState: result.lead_state ?? null,
       });
       reloadSeat();
@@ -163,6 +180,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
 
       <LeadBrief
         lead={lead}
+        contacts={contacts}
         interactive
         readOnly={readOnly}
         onRecord={record}
@@ -182,7 +200,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
               state={state}
               locked={Boolean(lead.locked)}
               readOnly={readOnly}
-              contacts={lead.contacts ?? []}
+              contacts={contacts === "open" ? lead.contacts ?? [] : []}
               reasonLoad={reasonLoad}
               onRecord={record}
             />
@@ -203,7 +221,7 @@ export function LeadWorkspace({ publishedLeadId }: { publishedLeadId: string }) 
                       </p>
                       <p className="text-sm text-muted">
                         {formatWhen(outcome.at)}
-                        {outcome.personName ? ` · ${outcome.personName}` : ""}
+                        {contacts === "open" && outcome.personName ? ` · ${outcome.personName}` : ""}
                         {outcome.leadState ? ` · now ${stageLabel(outcome.leadState)}` : ""}
                       </p>
                       {outcome.note ? <p className="text-sm">{outcome.note}</p> : null}
@@ -266,6 +284,7 @@ type RecordInput = {
 
 export function LeadBrief({
   lead,
+  contacts = "pending",
   interactive = false,
   readOnly = true,
   showStaffNotes = false,
@@ -275,6 +294,8 @@ export function LeadBrief({
   onFeedback,
 }: {
   lead: LeadDetail;
+  /** Personal contact details stay hidden unless this is open. */
+  contacts?: ContactState;
   interactive?: boolean;
   readOnly?: boolean;
   showStaffNotes?: boolean;
@@ -283,20 +304,20 @@ export function LeadBrief({
   onRecord?: (input: RecordInput) => Promise<unknown>;
   onFeedback?: (draft: DraftView, payload: FeedbackPayload) => Promise<boolean>;
 }) {
-  const drafts = lead.locked ? [] : collectDrafts(lead);
+  const drafts = collectDrafts(lead).filter((draft) => contacts === "open" || !draftRevealsContact(draft));
   const placeholders = unfilledPlaceholders(lead, drafts);
   const signals = collectSignals(lead).filter((signal) => !textList(lead.why_now).includes(signal.text) && !textList(lead.talking_points).includes(signal.text));
-  const facts = companyFacts(lead.company_card);
+  const facts = companyFacts(lead.company_card).filter((fact) => contacts === "open" || !/email|linkedin/i.test(fact.label));
   const summary = companySummary(lead.company_card);
   const switchboards = lead.locked ? [] : officeSwitchboards(lead);
   const sources = sourceLinks(lead);
   const emailPermitted = lead.email_permitted !== false;
-  const people = rankedContacts(lead);
+  const people = contacts === "open" ? rankedContacts(lead) : [];
   const points = textList(lead.talking_points);
-  const suggested = textList(lead.suggested_message);
+  const suggested = textList(lead.suggested_message).filter((line) => contacts === "open" || !textRevealsContact(line));
   const briefing = textList(lead.why_now);
   const contract = contractLines(lead);
-  const counts = glanceForBrief(lead, listLeadGlance(lead as unknown as Record<string, unknown>).counts);
+  const counts = glanceForFit(glanceForBrief(lead, listLeadGlance(lead as unknown as Record<string, unknown>).counts), contacts === "open");
   const tone = allocationTone(lead.allocation?.days_left, Boolean(lead.allocation?.released_at));
   const state = lead.lead_state ?? "published";
   const companyVisible = Boolean(summary) || facts.length > 0 || switchboards.length > 0;
@@ -307,7 +328,7 @@ export function LeadBrief({
     { id: "glance", label: "At a glance" },
     whyVisible ? { id: "why", label: "Why now" } : null,
     companyVisible ? { id: "company", label: "Company" } : null,
-    people.length ? { id: "people", label: "Who to contact" } : null,
+    contacts === "held" || people.length ? { id: "people", label: "Who to contact" } : null,
     pointsVisible ? { id: "points", label: "Talking points" } : null,
     outreachVisible ? { id: "outreach", label: "Outreach" } : null,
     activity ? { id: "activity", label: "Activity" } : null,
@@ -347,7 +368,7 @@ export function LeadBrief({
           </dl>
         ) : null}
         {lead.branch_name ? <p className="text-sm">Nearest branch · {lead.branch_name}</p> : null}
-        <GlanceIcons counts={counts} profiles={[]} />
+        {contacts === "open" ? <GlanceIcons counts={counts} profiles={[]} /> : counts.switchboards ? <GlanceIcons counts={counts} profiles={[]} personal={false} /> : null}
       </section>
       {whyVisible ? (
         <section id="why" className="scroll-mt-16 grid gap-3">
@@ -355,7 +376,7 @@ export function LeadBrief({
           {briefing.map((line) => <p key={line} className="text-ink-soft">{line}</p>)}
           {points.length > 0 ? (
             <div>
-              <h3 className="text-sm font-semibold">Why this matters for van hire</h3>
+              <h3 className="text-sm font-semibold">{WHY_THIS_MATTERS}</h3>
               <ul className="mt-1 grid gap-1 text-sm">{points.map((point) => <li key={point}>{point}</li>)}</ul>
             </div>
           ) : null}
@@ -397,6 +418,12 @@ export function LeadBrief({
               <p className="mt-1 text-xs text-muted">Company number, not a personal direct line.</p>
             </div>
           ) : null}
+        </section>
+      ) : null}
+      {contacts === "held" ? (
+        <section id="people" className="scroll-mt-16 grid gap-3">
+          <h2 className="font-serif text-2xl">Who to contact</h2>
+          <ContactHeld state="held" />
         </section>
       ) : null}
       {people.length > 0 ? (

@@ -115,7 +115,7 @@ While a staff admin is acting as someone, a banner reads **Acting as {name}** wi
 
 All names and arguments are in `lib/sales/rpc.ts`. Calls go through `supabase.schema("sales").rpc(...)`, which POSTs. `request_redraft` is named there and refused: the control is hidden because the backend has it switched off.
 
-`get_my_profile` decides onboarding. Required fields are name, job title, area covered, and a LinkedIn `/in/` URL. Optional fields are phone, about, products focus, tone, sign-off, and languages. Saves call `upsert_my_profile`.
+`get_my_profile` decides onboarding. Required fields are name, job title, area covered, and a LinkedIn `/in/` URL. Optional fields are phone, about, products focus, tone, email signature, and languages. Saves call `upsert_my_profile`.
 
 `get_lead` supplies `locked`, `acting_as`, drafts with sender placeholders filled, and `sender.unfilled_placeholders`.
 

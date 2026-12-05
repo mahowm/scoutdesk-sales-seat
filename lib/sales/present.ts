@@ -202,6 +202,9 @@ export function companyFacts(card: unknown): { label: string; value: string }[] 
     .map(([key, value]) => ({ label: key.replaceAll("_", " "), value: asText(value) as string }));
 }
 
+/** No industry or service name is on the lead or client record the page already has. */
+export const WHY_THIS_MATTERS = "Why this matters for you";
+
 export function companySummary(card: unknown): string | null {
   return asText(card);
 }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import sample from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
 import { clientStepLabels, extractHandoff, handoffPayloads } from "@/lib/scout/handoff";
@@ -6,12 +7,13 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
-import { createJobWriter, executeScoutJob, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
+import { backgroundFunctionUrl, backgroundHostAllowed, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
+import { appendDraftFence, exclusionLabel, latestStoredDraft, parseStoredDraft, splitDraftSteps, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
 import { buildSystemPrompt, triggerReference } from "@/lib/scout/prompt";
-import { stripForClient, stripHidden } from "@/lib/scout/redact";
+import { modelSaveError, stripForClient, stripHidden } from "@/lib/scout/redact";
 import { assertPublicUrl, isBlockedIp, SsrfError } from "@/lib/scout/ssrf";
 
 test("a fenced handoff is removed from the text the client sees", () => {
@@ -50,6 +52,9 @@ test("a HANDOFF marker and a second sequence each become one call", () => {
 
 test("vendor names and internal keys are stripped", () => {
   const shown = stripForClient("We use Bright Data and Companies House Streaming, plus Adzuna and GDELT. See internal_settings.");
+  const saveError = "p_handoff.internal_settings must be a JSON object or array";
+  assert.equal(modelSaveError(saveError), saveError);
+  assert.equal(stripForClient(saveError).includes("internal_settings"), false);
   assert.equal(/bright data|companies house|adzuna|gdelt|internal_settings/i.test(shown), false);
   const hidden = stripHidden({
     client_label: "Hiring",
@@ -263,6 +268,88 @@ test("a streamed tool call is saved once and unsaved claims stay off the page", 
   assert.equal(result.body.reply, "Roof owners is saved and with our team for review. We'll let you know when it's approved.");
   assert.equal(/\bbuilt\b/i.test(result.body.reply || ""), false);
   assert.equal(withoutUnsavedClaims("I've built it. What next?", false), "What next?");
+  assert.equal(withoutUnsavedClaims("A first draft is appearing on the right. Who do you sell to?", false), "Who do you sell to?");
+  assert.equal(withoutUnsavedClaims("A first draft is appearing on the right.", true), "A first draft is appearing on the right.");
+  assert.equal(withoutUnsavedClaims("The draft is on screen. I've built it.", false, true), "The draft is on screen.");
+  const shown = visibleDraft({
+    client_label: "Roof owners",
+    audience_summary: "Contractors who just won work",
+    steps: [
+      { type: "signal", client_label: "New contract won", internal: { signal_ids: ["sig_1"] } },
+      { type: "watchlist", client_label: "Hidden", client_settings: { summary: "Yorkshire roofers" } },
+    ],
+  });
+  assert.equal(shown.error, null);
+  assert.deepEqual(shown.draft, {
+    name: "Roof owners",
+    audience: "Contractors who just won work",
+    steps: [
+      { label: "New contract won", role: null },
+      { label: "Yorkshire roofers", role: null },
+    ],
+  });
+  assert.equal(JSON.stringify(shown.draft).includes("sig_1"), false);
+  const exclusions = visibleDraft({
+    client_label: "Care providers",
+    audience_summary: "Yorkshire care providers",
+    steps: [
+      { client_label: "New contract won", internal: { role: "main" } },
+      { client_label: "Company in insolvency", internal: { role: "suppressor" } },
+      { key: "s_dissolved", client_label: "Dissolved" },
+    ],
+    settings: { signal_chain: { triggers: [{ step_key: "s_dissolved", role: "suppressor" }] } },
+  });
+  assert.deepEqual(exclusions.draft?.steps, [
+    { label: "New contract won", role: null },
+    { label: "Company in insolvency", role: "suppressor" },
+    { label: "Dissolved", role: "suppressor" },
+  ]);
+  const plain = visibleDraft({
+    client_label: "Cyber firms",
+    audience_summary: "UK firms",
+    steps: [
+      { client_label: "Cyber certificate" },
+      { client_label: "Company in insolvency" },
+      { client_label: "Check the company" },
+      { client_label: "Companies entering administration" },
+      { client_label: "Insolvency practitioners" },
+      { client_label: "Recently went into administration" },
+      { client_label: "Buying from administrators" },
+      { client_label: "Company in insolvency", role: "trigger" },
+    ],
+  });
+  assert.deepEqual(plain.draft?.steps.map((step) => step.role), [null, null, null, null, null, null, null, "trigger"]);
+  assert.equal(plain.draft?.steps[1].label, "Company in insolvency");
+  assert.deepEqual(splitDraftSteps(plain.draft?.steps || []), {
+    targets: [
+      "Cyber certificate",
+      "Check the company",
+      "Companies entering administration",
+      "Insolvency practitioners",
+      "Recently went into administration",
+      "Buying from administrators",
+      "Company in insolvency",
+    ],
+    exclusions: ["Leaves out companies in insolvency"],
+  });
+  const older = parseStoredDraft({
+    name: "Cyber firms",
+    audience: "UK firms",
+    steps: ["Cyber certificate", "Company in insolvency", "Check the company", "Dissolved", "Companies entering administration"],
+  });
+  assert.equal(older?.steps[1].role, null);
+  assert.equal(older?.steps[1].label, "Company in insolvency");
+  assert.deepEqual(splitDraftSteps(older?.steps || []), {
+    targets: ["Cyber certificate", "Check the company", "Companies entering administration"],
+    exclusions: ["Leaves out companies in insolvency", "Leaves out dissolved companies"],
+  });
+  assert.equal(exclusionLabel("Company in insolvency"), "Leaves out companies in insolvency");
+  assert.equal(exclusionLabel("Dissolved"), "Leaves out dissolved companies");
+  assert.equal(visibleDraft({}).draft, null);
+  const fenced = appendDraftFence("Here is the shape.", shown.draft);
+  const split = splitStoredDraft(fenced);
+  assert.equal(split.reply, "Here is the shape.");
+  assert.deepEqual(latestStoredDraft([{ content: "Hello" }, { content: fenced }]), shown.draft);
   const bullets = "Your sequence is ready.\n- Hiring\n- Check the fit";
   assert.equal(withoutUnsavedClaims(bullets, true), bullets);
   assert.equal(stripForClient(bullets), bullets);
@@ -338,16 +425,54 @@ test("a background job saves once, stays with its owner, and keeps line breaks",
 
 test("a background start counts only a 202 and does not follow a login redirect", async () => {
   let redirect: RequestRedirect | undefined;
-  const accepted = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async (_url, init) => {
+  const accepted = await startBackgroundJob({ jobId: "job-1" }, { CONTEXT: "production", URL: "https://app.scoutdesk.co.uk" }, async (_url, init) => {
     redirect = init?.redirect;
     return new Response(null, { status: 202 });
   });
   assert.equal(accepted, true);
   assert.equal(redirect, "manual");
-  const redirected = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async () => new Response(null, { status: 307, headers: { location: "/login" } }));
+  const redirected = await startBackgroundJob({ jobId: "job-1" }, { CONTEXT: "production", URL: "https://app.scoutdesk.co.uk" }, async () => new Response(null, { status: 307, headers: { location: "/login" } }));
   assert.equal(redirected, false);
-  const loginPage = await startBackgroundJob({ jobId: "job-1" }, { URL: "https://app.scoutdesk.co.uk" }, async () => new Response("ok", { status: 200 }));
+  const loginPage = await startBackgroundJob({ jobId: "job-1" }, { CONTEXT: "production", URL: "https://app.scoutdesk.co.uk" }, async () => new Response("ok", { status: 200 }));
   assert.equal(loginPage, false);
+});
+
+test("a branch turn accepts only this site's hosts, and production still uses URL", () => {
+  const path = "/.netlify/functions/scout-turn-background";
+  const branch = { CONTEXT: "branch-deploy", URL: "https://app.scoutdesk.co.uk" };
+  const allow = (host: string) => backgroundFunctionUrl(branch, { origin: `https://${host}`, host });
+  assert.equal(backgroundHostAllowed("scoutdesk.co.uk"), true);
+  assert.equal(backgroundHostAllowed("app.scoutdesk.co.uk"), true);
+  assert.equal(backgroundHostAllowed("scoutdesk-app.netlify.app"), true);
+  assert.equal(backgroundHostAllowed("deploy-preview-12--scoutdesk-app.netlify.app"), true);
+  assert.equal(allow("app.scoutdesk.co.uk"), `https://app.scoutdesk.co.uk${path}`);
+  assert.equal(allow("deploy-preview-12--scoutdesk-app.netlify.app"), `https://deploy-preview-12--scoutdesk-app.netlify.app${path}`);
+  assert.equal(backgroundHostAllowed("evil.netlify.app"), false);
+  assert.equal(backgroundHostAllowed("scoutdesk-app.netlify.app.evil.com"), false);
+  assert.equal(backgroundHostAllowed("foo--other-site.netlify.app"), false);
+  assert.equal(backgroundHostAllowed("scoutdesk.co.uk.evil.com"), false);
+  assert.equal(allow("evil.netlify.app"), null);
+  assert.equal(allow("scoutdesk-app.netlify.app.evil.com"), null);
+  assert.equal(allow("foo--other-site.netlify.app"), null);
+  assert.equal(backgroundFunctionUrl(branch, { origin: "http://scoutdesk-app.netlify.app", host: "scoutdesk-app.netlify.app" }), null);
+  assert.equal(backgroundFunctionUrl(branch, { origin: "https://app.scoutdesk.co.uk", host: "evil.netlify.app" }), null);
+  assert.equal(backgroundFunctionUrl({ CONTEXT: "production", URL: "https://app.scoutdesk.co.uk" }, { origin: "https://evil.netlify.app", host: "evil.netlify.app" }), `https://app.scoutdesk.co.uk${path}`);
+  assert.equal(backgroundFunctionUrl(branch), null);
+});
+
+test("a bodyless background post does not throw", async () => {
+  const lines: string[] = [];
+  const original = console.info;
+  console.info = (line?: unknown) => { lines.push(String(line)); };
+  try {
+    const empty = await readBackgroundPayload({ json: async () => { throw new SyntaxError("Unexpected end of JSON input"); } });
+    assert.equal(empty, null);
+    assert.deepEqual(lines, ["scout-turn-background: empty body"]);
+    const parsed = await readBackgroundPayload({ json: async () => ({ jobId: "job-1", accessToken: "token" }) });
+    assert.equal(parsed?.jobId, "job-1");
+  } finally {
+    console.info = original;
+  }
 });
 
 test("thinking blocks keep their signature and drop extra fields", () => {
@@ -416,6 +541,11 @@ test("a saved sequence does not call the model again", async () => {
   assert.equal(result.body.reply, "Roof owners is saved and with our team for review. We'll let you know when it's approved.");
   assert.equal((result.body.reply || "").includes("could not reply"), false);
   assert.equal(result.body.manual, false);
+  assert.equal(backgroundFunctionUrl({
+    CONTEXT: "production",
+    URL: "https://app.scoutdesk.co.uk",
+  }, { origin: "https://evil.netlify.app", host: "evil.netlify.app" }), "https://app.scoutdesk.co.uk/.netlify/functions/scout-turn-background");
+  assert.equal(newScoutJob("user-1", 1_700_000_000_000).updatedAt, 1_700_000_000_000);
   const now = 1_700_000_000_000;
   assert.equal(scoutJobResponse({
     userId: "user-1",
@@ -520,4 +650,13 @@ test("build it again returns the saved sequence without calling the model", asyn
   assert.equal(job?.status, "done");
   assert.equal(job?.reply, "Roof owners is already with our team for review.");
   assert.equal((job?.reply || "").includes("suggestions"), false);
+});
+
+test("suggestion chips stay outside the draft panel", () => {
+  const source = readFileSync(new URL("../../components/sequences/scout-chat.tsx", import.meta.url), "utf8");
+  const messages = source.slice(source.indexOf("ref={scroller}"), source.indexOf("data-scout-messages-end"));
+  assert.match(messages, /Suggested answers/);
+  assert.equal(messages.includes("Lead pipeline draft"), false);
+  assert.equal(messages.includes("sticky"), false);
+  assert.equal(source.includes('aria-label="Lead pipeline draft"'), true);
 });

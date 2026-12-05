@@ -9,6 +9,15 @@ export function isNotAClientUser(message: string | null | undefined): boolean {
   return /not a client user/i.test(message ?? "");
 }
 
+/**
+ * list_act_as_sessions is for the account owner. Members are refused, and a
+ * staff session acting as someone else is refused too, so the desk does not ask.
+ */
+export function shouldListActAsHistory(input: { role: string | null | undefined; actingAs: boolean }): boolean {
+  if (input.actingAs) return false;
+  return (input.role || "").trim().toLowerCase() === "admin";
+}
+
 /** list_act_as_sessions is for client admins. Staff, and other roles, are refused. */
 export function isActAsHistoryRefused(message: string | null | undefined): boolean {
   const text = message ?? "";
@@ -58,7 +67,7 @@ export function adminAccess(input: { isStaff: boolean; pathname: string }): Admi
 export const CLIENT_NAV = [
   { href: "/today", label: "Today" },
   { href: "/leads", label: "Leads" },
-  { href: "/sequences", label: "Sequences" },
+  { href: "/lead-pipelines", label: "Lead pipelines" },
   { href: "/queue", label: "LinkedIn messages" },
   { href: "/profile", label: "Profile" },
   { href: "/preferences", label: "Preferences" },

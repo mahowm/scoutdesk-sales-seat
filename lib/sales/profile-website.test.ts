@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normaliseWebsite, profileWebsiteEnabled, upsertProfileArgs, websiteInputIssue } from "./profile-website";
+import { companyWebsiteFields, normaliseWebsite, profileWebsiteEnabled, upsertProfileArgs, websiteInputIssue, websitesToSave } from "./profile-website";
 
 const profile = {
   display_name: "Ada",
@@ -30,4 +30,15 @@ test("the website flag stays off, and a profile save omits p_website until it is
   assert.equal(websiteInputIssue(""), null);
   assert.match(websiteInputIssue("not a url") || "", /website/);
   assert.match(websiteInputIssue("x".repeat(210)) || "", /200/);
+  const fields = companyWebsiteFields([
+    { client_id: "c1", client_name: "Qualintro", client_website: "qualintro.co.uk", can_edit_website: false },
+    { client_id: "c2", client_name: "North", client_website: "north.example", can_edit_website: true },
+    { client_id: "  ", client_name: "Skip" },
+  ]);
+  assert.deepEqual(fields, [
+    { clientId: "c1", clientName: "Qualintro", website: "qualintro.co.uk", canEdit: false },
+    { clientId: "c2", clientName: "North", website: "north.example", canEdit: true },
+  ]);
+  assert.deepEqual(websitesToSave(fields), [{ clientId: "c2", website: "north.example" }]);
+  assert.deepEqual(websitesToSave(fields.filter((item) => !item.canEdit)), []);
 });

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { authRedirect } from "@/lib/auth/guard";
-import { LEGACY_REDIRECTS } from "@/lib/routing/legacy-redirects";
+import { LEGACY_REDIRECTS, legacyLeadPipelinePath } from "@/lib/routing/legacy-redirects";
+import { sessionRedirect } from "@/lib/routing/session-redirect";
 import {
   CLIENT_NAV,
   adminAccess,
@@ -9,6 +10,7 @@ import {
   clientHomeDuringActAs,
   isInternalSpendLabel,
   isActAsHistoryRefused,
+  shouldListActAsHistory,
   postAuthDestination,
   seatHeaderLine,
   sidebarIdentity,
@@ -143,11 +145,29 @@ test("old linkedin and support addresses land on the gated pages", () => {
   assert.deepEqual(LEGACY_REDIRECTS.map((item) => [item.source, item.destination, item.permanent]), [
     ["/linkedin", "/queue", true],
     ["/support-access", "/act-as/history", true],
+    ["/sequences", "/lead-pipelines", true],
+    ["/sequences/:path*", "/lead-pipelines/:path*", true],
+    ["/admin/sequences", "/admin/lead-pipelines", true],
+    ["/admin/sequences/:path*", "/admin/lead-pipelines/:path*", true],
   ]);
   assert.equal(authRedirect({ path: "/queue", aal: null }), "/login");
   assert.equal(authRedirect({ path: "/act-as/history", aal: null }), "/login");
   assert.equal(authRedirect({ path: "/queue", aal: "aal1" }), null);
   assert.equal(authRedirect({ path: "/act-as/history", aal: "aal1" }), null);
+  assert.equal(legacyLeadPipelinePath("/sequences"), "/lead-pipelines");
+  assert.equal(legacyLeadPipelinePath("/sequences/SEQ-1"), "/lead-pipelines/SEQ-1");
+  assert.equal(legacyLeadPipelinePath("/admin/sequences"), "/admin/lead-pipelines");
+  assert.equal(legacyLeadPipelinePath("/admin/sequences/ver-1"), "/admin/lead-pipelines/ver-1");
+  assert.equal(legacyLeadPipelinePath("/lead-pipelines"), null);
+  assert.equal(legacyLeadPipelinePath("/admin/sequences-extra"), null);
+  assert.equal(sessionRedirect({ pathname: "/admin/sequences", search: "", aal: "aal1" })?.location, "/mfa?next=%2Fadmin%2Flead-pipelines");
+  assert.equal(sessionRedirect({ pathname: "/admin/sequences/ver-1", search: "", aal: "aal1" })?.location, "/mfa?next=%2Fadmin%2Flead-pipelines%2Fver-1");
+  assert.equal(sessionRedirect({ pathname: "/sequences", search: "?scout=1", aal: null })?.location, "/login?next=%2Flead-pipelines%3Fscout%3D1");
+  assert.equal(sessionRedirect({ pathname: "/sequences/SEQ-1", search: "", aal: null })?.location, "/login?next=%2Flead-pipelines%2FSEQ-1");
+  assert.equal(sessionRedirect({ pathname: "/today", search: "", aal: null })?.location, "/login");
+  assert.equal(sessionRedirect({ pathname: "/sequences", search: "?scout=1", aal: "aal1" })?.location, "/lead-pipelines?scout=1");
+  assert.equal(sessionRedirect({ pathname: "/admin/sequences/ver-1", search: "", aal: "aal2" })?.location, "/admin/lead-pipelines/ver-1");
+  assert.equal(sessionRedirect({ pathname: "/today", search: "", aal: "aal1" }), null);
   assert.equal(staffMayOpen("/queue", true), false);
   assert.equal(staffMayOpen("/act-as/history", true), false);
 });
@@ -163,4 +183,9 @@ test("act-as history is hidden when the call is refused", () => {
   assert.equal(isActAsHistoryRefused("client admins only"), true);
   assert.equal(isActAsHistoryRefused("not a client user"), true);
   assert.equal(isActAsHistoryRefused("lead not found"), false);
+  assert.equal(shouldListActAsHistory({ role: "admin", actingAs: false }), true);
+  assert.equal(shouldListActAsHistory({ role: "member", actingAs: false }), false);
+  assert.equal(shouldListActAsHistory({ role: "approver", actingAs: false }), false);
+  assert.equal(shouldListActAsHistory({ role: "admin", actingAs: true }), false);
+  assert.equal(shouldListActAsHistory({ role: null, actingAs: false }), false);
 });

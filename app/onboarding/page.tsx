@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { readActAsCookie, skipOnboarding } from "@/lib/act-as";
 import { PROFILE_BANNER, clearProfilePrompt, profilePromptHeld } from "@/lib/sales/profile-gate";
+import { companyWebsiteFields } from "@/lib/sales/profile-website";
 import { createSalesClient } from "@/lib/sales/rpc";
 import { isNotAClientUser } from "@/lib/sales/routing";
 import type { MyProfile } from "@/lib/sales/types";
@@ -91,11 +92,8 @@ export default function OnboardingPage() {
             serverError={error}
             submitLabel="Save and open leads"
             onSkip={skip}
-            websites={websiteOn ? (profile.memberships ?? []).filter((item) => item.can_edit_website).map((item) => ({
-              clientId: item.client_id,
-              clientName: item.client_name,
-              website: item.client_website ?? "",
-            })) : undefined}
+            websites={websiteOn ? companyWebsiteFields(profile.memberships) : undefined}
+            companyName={profile.memberships?.[0]?.client_name}
             onSubmit={async (input, companySites) => {
               const supabase = createClient();
               if (!supabase) return;

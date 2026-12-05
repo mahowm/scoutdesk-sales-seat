@@ -1,6 +1,6 @@
 /** Lead source sequences (0066). Client views never keep internal or vendor fields. */
 
-export const SEQUENCES_LATER = "Sequences arrive shortly";
+export const SEQUENCES_LATER = "Lead pipelines arrive shortly";
 export const SAVE_CONFLICT = "someone else edited this, reload";
 export const WRONG_STATE = "That action does not fit the current state.";
 export const LIVE_KEEPS_RUNNING = "The live version keeps running until this update is approved.";
@@ -33,6 +33,7 @@ export type SequenceLane = (typeof LANES)[number]["id"];
 
 export const STEP_TYPES = [
   { id: "signal", label: "Signal" },
+  { id: "watchlist", label: "Watchlist" },
   { id: "company_check", label: "Company check" },
   { id: "research", label: "Research" },
   { id: "find_contacts", label: "Find contacts" },
@@ -57,6 +58,9 @@ export type SequenceStep = {
   type: string;
   client_label: string;
   client_settings: Record<string, unknown>;
+  /** True when the database is still connecting this step. The status itself is not stored. */
+  setting_up?: boolean;
+  setup_estimate?: string | null;
 };
 
 export type SequenceLink = {
@@ -105,6 +109,9 @@ export type SequenceCard = {
   latest_version: number | null;
   latest_status: string | null;
   scout_session_id: string | null;
+  start_mode: string | null;
+  setting_up: boolean;
+  setup_estimate: string | null;
 };
 
 export type SequenceComment = {
@@ -152,10 +159,10 @@ export function sequenceErrorText(code?: string | null, message?: string | null,
   if (code === "55000") return WRONG_STATE;
   if (/read_only act-as/i.test(detail)) return "This session is read-only.";
   if (isMissingSequenceRpc(code, detail)) return SEQUENCES_LATER;
-  if (code === "P0002") return "That sequence could not be found.";
+  if (code === "P0002") return "That lead pipeline could not be found.";
   if (code === "22023") return detail || "That step, lane, or setting was not accepted.";
-  if (code === "42501") return "You cannot change this sequence.";
-  return detail || "The sequence could not be saved.";
+  if (code === "42501") return "You cannot change this lead pipeline.";
+  return detail || "The lead pipeline could not be saved.";
 }
 
 export function clientMayWrite(input: { role?: string | null; canEdit?: boolean; readOnly?: boolean }): boolean {
@@ -252,6 +259,9 @@ export function parseCard(value: unknown): SequenceCard | null {
     latest_version: latest.version,
     latest_status: latest.status,
     scout_session_id: text(row.scout_session_id) || null,
+    start_mode: text(row.start_mode) || text(record(row.settings)?.start_mode) || null,
+    setting_up: row.setting_up === true,
+    setup_estimate: text(row.setup_estimate) || null,
   };
 }
 
@@ -279,14 +289,18 @@ export function parseSteps(value: unknown): SequenceStep[] {
     const settings = record(row.client_settings) ?? {};
     const clean: Record<string, unknown> = {};
     for (const [field, fieldValue] of Object.entries(settings)) {
-      if (!HIDDEN_FIELD.test(field)) clean[field] = fieldValue;
+      if (HIDDEN_FIELD.test(field) || field === "connection_status" || field === "directory_codes") continue;
+      clean[field] = fieldValue;
     }
+    const estimate = text(row.setup_estimate);
     steps.push({
       key,
       lane: LANE_IDS.has(lane) ? lane : "buying_moments",
       type: text(row.type) || "qualify",
       client_label: text(row.client_label) || "Untitled step",
       client_settings: clean,
+      ...(row.setting_up === true ? { setting_up: true } : {}),
+      ...(estimate ? { setup_estimate: estimate } : {}),
     });
   }
   return steps;
@@ -309,6 +323,28 @@ export function parseVersion(value: unknown): SequenceVersion | null {
     steps: parseSteps(row.steps),
     settings: clean,
   };
+}
+
+function withoutSignalIds(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => withoutSignalIds(item));
+  const row = record(value);
+  if (!row) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(row)) {
+    if (key === "signal_id" || key === "signal_ids") continue;
+    out[key] = withoutSignalIds(item);
+  }
+  return out;
+}
+
+/** Client settings. signal_chain keeps its shape and drops signal ids. */
+export function clientSequenceSettings(settings: Record<string, unknown>): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [field, fieldValue] of Object.entries(settings)) {
+    if (HIDDEN_FIELD.test(field) || field === "connection_status" || field === "directory_codes") continue;
+    clean[field] = field === "signal_chain" ? withoutSignalIds(fieldValue) : fieldValue;
+  }
+  return clean;
 }
 
 export function definitionForSave(steps: SequenceStep[], settings: Record<string, unknown>): Record<string, unknown> {
@@ -369,6 +405,36 @@ export function stepTypeLabel(type: string): string {
   return STEP_TYPES.find((item) => item.id === type)?.label || type.replaceAll("_", " ");
 }
 
+/** Audience-led sequences rename the first lane. There is no fifth lane. */
+export function laneLabel(id: string, startMode?: string | null): string {
+  if (id === "buying_moments" && startMode === "audience_led") return "Who we watch, and when";
+  return LANES.find((lane) => lane.id === id)?.label || "Buying moments";
+}
+
+export function startModeLabel(mode: string | null | undefined): string | null {
+  if (mode === "audience_led") return "Audience-led";
+  if (mode === "event_led") return "Event-led";
+  return null;
+}
+
+export function watchlistActionLabel(action: string | null | undefined): string | null {
+  if (action === "wait_for_signal") return "Wait for a buying moment";
+  if (action === "enrich_now") return "Introduce them now";
+  return null;
+}
+
+export function settingLabel(key: string): string {
+  if (key === "start_mode") return "Start";
+  if (key === "watchlist_action") return "Next step";
+  return key.replaceAll("_", " ");
+}
+
+export function settingValueLabel(key: string, value: string): string {
+  if (key === "start_mode") return startModeLabel(value) || value;
+  if (key === "watchlist_action") return watchlistActionLabel(value) || value;
+  return value;
+}
+
 export function isStepType(type: string): type is StepTypeId {
   return TYPE_IDS.has(type);
 }
@@ -399,10 +465,13 @@ export type SeatNotification = {
   title: string;
   body: string;
   ref: string | null;
+  sequenceId: string | null;
+  versionId: string | null;
   clientId: string | null;
   bookingRef: string | null;
   callRequestId: string | null;
   at: string | null;
+  readAt: string | null;
 };
 
 export function parseNotifications(value: unknown): SeatNotification[] {
@@ -419,10 +488,13 @@ export function parseNotifications(value: unknown): SeatNotification[] {
       title: text(row.title) || "Update",
       body: text(row.body),
       ref: text(row.ref) || null,
+      sequenceId: text(row.sequence_id) || null,
+      versionId: text(row.version_id) || null,
       clientId: text(row.client_id) || null,
       bookingRef: text(row.booking_ref) || null,
       callRequestId: text(row.call_request_id) || null,
       at: text(row.created_at) || null,
+      readAt: text(row.read_at) || null,
     });
   }
   return notes;
@@ -492,7 +564,7 @@ export function sequenceCountView(card: Pick<SequenceCard, "status" | "leads_las
 }
 
 export function displayTitle(card: Pick<SequenceCard, "name" | "client_label">): string {
-  return card.client_label || card.name || "Sequence";
+  return card.client_label || card.name || "Lead pipeline";
 }
 
 export function archiveAllowed(status: string): boolean {
@@ -516,7 +588,7 @@ function linkEnd(value: unknown): string {
   if (value == null) return "no link";
   const row = record(value);
   if (!row) return "no link";
-  const name = text(row.client_label) || text(row.name) || text(row.ref) || "a sequence";
+  const name = text(row.client_label) || text(row.name) || text(row.ref) || "a lead pipeline";
   const kind = text(row.kind);
   return kind ? `${name} (${linkKindLabel(kind)})` : name;
 }
@@ -528,7 +600,7 @@ export function parsePendingLink(value: unknown): PendingLink | null {
   const to = record(row.to);
   if (!to) return { toLabel: null, kind: "" };
   return {
-    toLabel: text(to.client_label) || text(to.name) || text(to.ref) || "Another sequence",
+    toLabel: text(to.client_label) || text(to.name) || text(to.ref) || "Another lead pipeline",
     kind: text(to.kind),
   };
 }
@@ -548,7 +620,7 @@ export function linkResultNotice(data: unknown): string {
   const waiting = row.pending_approval === true || status === "pending_approval";
   const parts = [waiting ? `${LINK_AWAITING}.` : "Link saved."];
   const back = link.link_back;
-  if (back === "set" || back === true) parts.push("The other sequence links back.");
+  if (back === "set" || back === true) parts.push("The other lead pipeline links back.");
   else if (back === "pending_approval") parts.push("The link back is awaiting approval.");
   else if (typeof back === "string" && /^skipped\b/i.test(back)) {
     const reason = back.replace(/^skipped:\s*/i, "").trim();

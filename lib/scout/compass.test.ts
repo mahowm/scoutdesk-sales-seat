@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { callRequestEnabled, callRequestGuidance, requestCallArgs, requestCallOutcome } from "./call-request";
 import { buildSystemPrompt } from "./prompt";
-import { isBuildIntent, SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, TELL_ME_MORE } from "./suggestions";
-import { chooseWebsiteBrief, keyPageUrls, mentionedWebsite, websiteSummary } from "./website";
+import { isBuildIntent, NOT_SURE, SCOUT_INTRO, SKIP, SOMETHING_ELSE, splitSuggestions, staticIntro, TELL_ME_MORE } from "./suggestions";
+import { chooseWebsiteBrief, contextWithWebsite, keyPageUrls, mentionedWebsite, recordedClientWebsite, websiteSummary } from "./website";
 import { memoryStore, websiteMemoryFrom } from "./idempotency";
 
 test("a website brief stays for the session and a repeat build does not need the model", async () => {
@@ -19,17 +19,32 @@ test("a website brief stays for the session and a repeat build does not need the
   assert.equal(isBuildIntent("Who is your ideal client?"), false);
 });
 
-test("the opening card is the Compass intro", () => {
+test("the opening card is one greeting with one time estimate", () => {
   assert.match(SCOUT_INTRO, /Hi, I'm Scout/);
-  assert.match(SCOUT_INTRO, /15 to 20 minutes/);
-  assert.match(SCOUT_INTRO, /draft sequence/);
+  assert.match(SCOUT_INTRO, /ScoutDesk/);
+  assert.match(SCOUT_INTRO, /about 20 minutes/);
+  assert.equal(SCOUT_INTRO.includes("15 to 20"), false);
+  assert.equal(SCOUT_INTRO.includes("Scout Desk"), false);
+  assert.equal(staticIntro({ booting: true, edition: "v2", hasAssistant: false, hasLockedIntro: false }), "loading");
+  assert.equal(staticIntro({ booting: false, edition: "v2", hasAssistant: false, hasLockedIntro: false }), null);
+  assert.equal(staticIntro({ booting: false, edition: "v2", hasAssistant: true, hasLockedIntro: true }), null);
+  assert.equal(staticIntro({ booting: false, edition: "v1", hasAssistant: false, hasLockedIntro: false }), "v1");
+  assert.equal(staticIntro({ booting: false, edition: "v1", hasAssistant: true, hasLockedIntro: false }), null);
 });
 
 test("suggestions are stripped from the reply and the two fixed chips are added", () => {
   const split = splitSuggestions("Who do you sell to?\n```suggestions\n[\"Owners\",\"Directors\",\"Something else…\",\"Tell me more\"]\n```");
   assert.equal(split.reply, "Who do you sell to?");
   assert.deepEqual(split.suggestions, ["Owners", "Directors", SOMETHING_ELSE, TELL_ME_MORE]);
+  assert.equal(TELL_ME_MORE, "I'll add more");
   assert.equal(split.reply.includes("suggestions"), false);
+  const open = splitSuggestions("Would anyone outside the company see that happen?");
+  assert.deepEqual(open.suggestions, [NOT_SURE, SKIP, SOMETHING_ELSE, TELL_ME_MORE]);
+  assert.deepEqual(splitSuggestions("Here is the draft.").suggestions, []);
+  const move1 = splitSuggestions("Have I got that right?\n```suggestions\n[\"Yes, that's us\",\"Close, but…\",\"Not really\"]\n```");
+  assert.deepEqual(move1.suggestions, ["Yes, that's us", "Close, but…", "Not really"]);
+  const noSite = splitSuggestions("What do you sell?\n```suggestions\n[\"I'll paste the website\",\"I'll describe it\",\"We don't have a site\"]\n```");
+  assert.deepEqual(noSite.suggestions, ["I'll paste the website", "I'll describe it", "We don't have a site"]);
 });
 
 test("a homepage yields up to two key pages and a short brief", () => {
@@ -46,6 +61,19 @@ test("a homepage yields up to two key pages and a short brief", () => {
   assert.match(brief, /We fit roofs/);
   assert.equal(mentionedWebsite("https://yoursite.co.uk/about."), "https://yoursite.co.uk/about");
   assert.equal(mentionedWebsite("yoursite.co.uk"), "https://yoursite.co.uk");
+  assert.equal(recordedClientWebsite({
+    context: { client: { website: "" } },
+    memberships: [{ client_id: "75bca105-7e57-433f-8c08-8cb08e37b6ec", client_website: "qualintro.co.uk" }],
+    clientId: "75bca105-7e57-433f-8c08-8cb08e37b6ec",
+  }), "https://qualintro.co.uk");
+  assert.equal(recordedClientWebsite({
+    context: { client: { website: "https://from-context.example" } },
+    memberships: [{ client_id: "c1", client_website: "other.example" }],
+    clientId: "c1",
+  }), "https://from-context.example");
+  assert.equal(recordedClientWebsite({ context: { client: {} }, memberships: [{ client_id: "c1", client_website: "" }] }), "");
+  const filled = contextWithWebsite({ client: { name: "Qualintro" } }, "https://qualintro.co.uk") as { client: { website: string } };
+  assert.equal(filled.client.website, "https://qualintro.co.uk");
 });
 
 test("Scout is told to use the site, the call button, and choices", () => {
@@ -57,10 +85,15 @@ test("Scout is told to use the site, the call button, and choices", () => {
   assert.match(withCall, /Request a call/);
   assert.match(prompt, /```suggestions/);
   assert.match(prompt, /cannot send email/i);
-  assert.match(prompt, /Saying "build it" saves the sequence/);
+  assert.match(prompt, /Saying "build it" saves the lead pipeline/);
   assert.equal(prompt.includes("press Submit"), false);
-  assert.match(prompt, /Scout Desk setup specialist/);
-  assert.equal(prompt.includes("ScoutDesk"), false);
+  assert.match(prompt, /ScoutDesk setup specialist/);
+  assert.match(prompt, /Do not introduce yourself again/);
+  assert.match(prompt, /I'll add more/);
+  assert.equal(prompt.includes("15 to 20 minutes"), false);
+  assert.equal(prompt.includes("your ScoutDesk setup specialist. I'll build your lead sequence"), false);
+  assert.match(prompt, /ScoutDesk/);
+  assert.equal(prompt.includes("Scout Desk"), false);
   assert.match(prompt, /No website on file|Website yoursite/);
 });
 

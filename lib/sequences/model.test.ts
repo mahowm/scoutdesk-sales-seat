@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { notificationHref } from "@/lib/sequences/notifications";
 import {
   SAVE_CONFLICT,
   WRONG_STATE,
   approvalBadge,
+  clientSequenceSettings,
   clientMayWrite,
   definitionForSave,
   diffLines,
@@ -24,6 +26,8 @@ import {
   pendingLinkLine,
   placeStep,
   refVersion,
+  settingLabel,
+  settingValueLabel,
   suggestedLink,
   sequenceErrorText,
   staffMay,
@@ -175,7 +179,8 @@ test("link back sits on the link call, and a suggested partner is a chip", () =>
     link_kind: "feeds",
   });
   assert.equal(suggestedLink({}), null);
-  assert.equal(parseNotifications([{ notification_id: "n1", title: "Changes requested", ref: "SEQ-DAWS-0001", created_at: "2026-11-30T14:00:00Z" }])[0].ref, "SEQ-DAWS-0001");
+  assert.equal(parseNotifications([{ notification_id: "n1", title: "Changes requested", ref: "SEQ-DAWS-0001", version_id: "ver-1", created_at: "2026-11-30T14:00:00Z" }])[0].ref, "SEQ-DAWS-0001");
+  assert.equal(parseNotifications([{ notification_id: "n1", title: "Changes requested", ref: "SEQ-DAWS-0001", version_id: "ver-1" }])[0].versionId, "ver-1");
   const signup = parseNotifications([{
     notification_id: "n2",
     kind: "new_signup",
@@ -192,9 +197,30 @@ test("link back sits on the link call, and a suggested partner is a chip", () =>
   assert.equal(call.kind, "call_request");
   assert.equal(call.clientId, "client-9");
   assert.equal(call.callRequestId, "req-1");
+  const pipeline = parseNotifications([{
+    notification_id: "n5",
+    kind: "sequence_submitted",
+    title: "SEQ-QUAL-0004 v2 is awaiting approval",
+    ref: "SEQ-QUAL-0004",
+    version_id: "ver-4",
+  }])[0];
+  assert.equal(notificationHref(pipeline, "staff"), "/admin/lead-pipelines/ver-4");
+  assert.equal(notificationHref({ ...pipeline, versionId: null }, "staff"), null);
+  assert.equal(notificationHref(pipeline, "client"), "/lead-pipelines/SEQ-QUAL-0004");
+  assert.equal(notificationHref(signup, "staff"), "/admin/clients/client-1");
+  assert.equal(notificationHref(withoutClient, "staff"), null);
+  const botsId = "11111111-1111-4111-8111-111111111111";
+  const previousBots = process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;
+  process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = "true";
+  assert.equal(notificationHref({ ...pipeline, kind: "client_bots_connect", versionId: null, ref: null, clientId: botsId }, "staff", "admin"), `/admin/bots?client=${botsId}`);
+  process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = "false";
+  assert.equal(notificationHref({ ...pipeline, kind: "client_bots_connect", versionId: null, ref: null, clientId: botsId }, "staff", "admin"), null);
+  if (previousBots === undefined) delete process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;
+  else process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = previousBots;
+  assert.equal(notificationHref({ ...pipeline, kind: "mystery", versionId: null, ref: null, clientId: null }, "staff"), null);
   assert.equal(withoutClient.bookingRef, null);
   assert.equal(linkResultNotice({ applied: true, pending_approval: true, link: { status: "pending_approval", link_back: "skipped: already linked" } }), "Link change awaiting approval. Link back was skipped: already linked.");
-  assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "set" } }), "Link saved. The other sequence links back.");
+  assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "set" } }), "Link saved. The other lead pipeline links back.");
   assert.equal(linkResultNotice({ applied: true, link: { status: "set", link_back: "pending_approval" } }), "Link saved. The link back is awaiting approval.");
   const card = parseCard({
     sequence_id: "s1",
@@ -222,4 +248,54 @@ test("badges and diffs stay on client-facing words", () => {
     "Please shorten the check",
   ]);
   assert.equal(staffSourceLines({ internal: { directory_code: "find_a_tender" }, adapter_status: "needs_adapter" }).length, 2);
+});
+
+test("a client card and step keep the setup estimate, and a save does not send staff fields back", () => {
+  const card = parseCard({
+    sequence_id: "s1",
+    ref: "SEQ-1",
+    status: "live",
+    connection_status: "not_connected",
+    setting_up: true,
+    setup_estimate: "usually about a week",
+  });
+  assert.equal(card?.setting_up, true);
+  assert.equal(card?.setup_estimate, "usually about a week");
+  assert.equal(JSON.stringify(card).includes("connection_status"), false);
+  assert.equal(JSON.stringify(card).includes("directory_codes"), false);
+  const steps = parseSteps([{
+    key: "a",
+    lane: "buying_moments",
+    type: "signal",
+    client_label: "Inspection rating dropped",
+    connection_status: "not_connected",
+    directory_codes: ["dir:cqc"],
+    setting_up: true,
+    setup_estimate: "usually about a week",
+    queue_id: "q1",
+    queue_request: "dir:cqc",
+    key_needed: "A key",
+    client_settings: { region: "Yorkshire", connection_status: "not_connected", directory_codes: ["dir:cqc"] },
+  }]);
+  assert.equal(steps[0].setting_up, true);
+  assert.equal(steps[0].setup_estimate, "usually about a week");
+  assert.equal(JSON.stringify(steps[0]).includes("connection_status"), false);
+  assert.equal(JSON.stringify(steps[0]).includes("directory_codes"), false);
+  assert.equal(JSON.stringify(steps[0]).includes("dir:cqc"), false);
+  const saved = (definitionForSave(steps, {}).steps as Array<Record<string, unknown>>)[0];
+  assert.equal("connection_status" in saved, false);
+  assert.equal("setup_estimate" in saved, false);
+  assert.equal("queue_id" in saved, false);
+  assert.equal("key_needed" in saved, false);
+  assert.equal(settingLabel("start_mode"), "Start");
+  assert.equal(settingLabel("watchlist_action"), "Next step");
+  assert.equal(settingValueLabel("start_mode", "audience_led"), "Audience-led");
+  assert.equal(settingValueLabel("watchlist_action", "wait_for_signal"), "Wait for a buying moment");
+  assert.equal(settingValueLabel("watchlist_action", "enrich_now"), "Introduce them now");
+  const shown = clientSequenceSettings({
+    signal_chain: [{ client_label: "Hiring", signal_id: "sig_hire" }],
+    tone: "plain",
+  });
+  assert.equal(JSON.stringify(shown).includes("sig_hire"), false);
+  assert.equal(JSON.stringify(shown).includes("Hiring"), true);
 });

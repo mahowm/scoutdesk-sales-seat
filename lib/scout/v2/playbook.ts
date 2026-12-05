@@ -1,0 +1,78 @@
+/** Off unless SCOUT_PLAYBOOK is exactly v2. Live stays on v1 while this is unset. */
+export function scoutPlaybook(env: Record<string, string | undefined> = process.env): "v1" | "v2" {
+  return (env.SCOUT_PLAYBOOK || "").trim() === "v2" ? "v2" : "v1";
+}
+
+/**
+ * The flag chooses a new chat. A chat that already has Scout's replies stays
+ * on the edition it started with. Flag off never opens v2.
+ */
+export function resolvePlaybook(input: {
+  flag: "v1" | "v2";
+  sticky: "v1" | "v2" | null;
+  hasPriorAssistant: boolean;
+  /** Set from stored replies. v1 replies are never promoted. */
+  transcript?: "v1" | "v2" | null;
+}): "v1" | "v2" {
+  if (input.flag !== "v2") return "v1";
+  if (input.transcript === "v1") return "v1";
+  if (input.transcript === "v2") return "v2";
+  if (input.sticky === "v1") return "v1";
+  if (input.sticky === "v2") return "v2";
+  if (input.hasPriorAssistant) return "v1";
+  return "v2";
+}
+
+/** The locked intro marks a v2 chat. Any other stored reply stays on v1. */
+export function transcriptEdition(messages: Array<{ role: string; content: string }>): "v1" | "v2" | null {
+  const assistants = messages.filter((item) => item.role === "assistant" && item.content.trim());
+  if (assistants.length === 0) return null;
+  if (assistants.some((item) => item.content.includes(V2_LOCKED_INTRO))) return "v2";
+  return "v1";
+}
+
+export const V2_SAVED_LINE = "I've sent it to the ScoutDesk team. They check every lead pipeline before anything runs.";
+
+export const HOMEWORK_LINE = "Doing some homework on your business…";
+
+/** A real Scout reply. The status string is not a reply. */
+export function scoutJobReply(reply: string | undefined): string {
+  const text = (reply || "").trim();
+  if (!text || text === HOMEWORK_LINE) return "";
+  return text;
+}
+
+/** Shown only while this turn's research phase is still running and no reply has landed. */
+export function homeworkVisible(job: { phase?: string; status?: string; reply?: string }): boolean {
+  if (job.status !== "running") return false;
+  if (scoutJobReply(job.reply)) return false;
+  return job.phase === "homework";
+}
+
+export const V2_LOCKED_INTRO = "Hi, I'm Scout. I've done some homework on your business already. I'll suggest who your best-fit customers are and the moments they're most likely to need you, and you tell me where I'm right or wrong. It takes about 10 minutes, and you'll see your draft build as we go. Our team checks everything before it goes live.";
+
+export const V2_READY_QUESTION = "Are you ready to start?";
+
+export const V2_OPENING_CHIPS = ["Yes, let's go", "What will we cover?", "Not just now"] as const;
+
+/** The one opening the screen stores: the locked paragraph, a blank line, then the question. */
+export function v2OpeningMessage(): string {
+  return `${V2_LOCKED_INTRO}\n\n${V2_READY_QUESTION}`;
+}
+
+export const V2_COVER_REPLY = "We'll look at what you sell, who your best customers are, and the moments they're most likely to need you. Then you'll see a draft. Are you ready to start?";
+
+export const V2_LATER_REPLY = "No problem. Come back whenever you're ready and we'll pick this up.";
+
+/**
+ * Short replies for the opening chips. "Not just now" does not start the homework.
+ * A ready answer returns null so the model runs Move 1.
+ */
+export function openingHold(text: string): { reply: string; suggestions: string[] } | null {
+  const cleaned = text.trim().toLowerCase().replace(/[.!?]+$/g, "");
+  if (cleaned === "what will we cover") {
+    return { reply: V2_COVER_REPLY, suggestions: ["Yes, let's go", "Not just now"] };
+  }
+  if (cleaned === "not just now") return { reply: V2_LATER_REPLY, suggestions: [] };
+  return null;
+}

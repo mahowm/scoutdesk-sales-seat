@@ -6,6 +6,33 @@ export function profileWebsiteEnabled(env: Record<string, string | undefined> = 
   return value === "1" || value === "true";
 }
 
+export type CompanyWebsiteField = { clientId: string; clientName: string; website: string; canEdit: boolean };
+
+export const WEBSITE_READ_ONLY = "Your account admin or the ScoutDesk team can change this.";
+
+/**
+ * One field per company when the website flag is on. Only a membership with
+ * can_edit_website true can change it. Everyone else sees the address and does
+ * not send p_website.
+ */
+export function companyWebsiteFields(memberships: Array<{ client_id?: string | null; client_name?: string | null; client_website?: string | null; can_edit_website?: boolean | null }> | null | undefined): CompanyWebsiteField[] {
+  return (memberships ?? []).flatMap((item) => {
+    const clientId = item.client_id?.trim() || "";
+    if (!clientId) return [];
+    return [{
+      clientId,
+      clientName: item.client_name?.trim() || "Company",
+      website: item.client_website ?? "",
+      canEdit: item.can_edit_website === true,
+    }];
+  });
+}
+
+/** The websites this save is allowed to write. Read-only rows are left out. */
+export function websitesToSave(sites: CompanyWebsiteField[]): Array<{ clientId: string; website: string }> {
+  return sites.filter((site) => site.canEdit).map((site) => ({ clientId: site.clientId, website: site.website }));
+}
+
 /** Empty stays empty so a clear is sent as ''. A bare host gets https://. */
 export function normaliseWebsite(value: string): string {
   const trimmed = value.trim();

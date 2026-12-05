@@ -30,8 +30,8 @@ export function profileStartDone(input: { onboardingRequired: boolean; missingRe
   return stillNeededLabels(input.missingRequired).length === 0;
 }
 
-/** Cards for an empty lead list. There is no LinkedIn connect step in the app, so it is not a card. */
-export function gettingStartedCards(input: { profileDone: boolean; toldScout: boolean }): StartCard[] {
+/** Cards in checklist order. A finished step is marked done and then left off the open list. */
+export function gettingStartedCards(input: { profileDone: boolean; toldScout: boolean; hasLeads?: boolean }): StartCard[] {
   return [
     {
       id: "profile",
@@ -45,7 +45,7 @@ export function gettingStartedCards(input: { profileDone: boolean; toldScout: bo
       id: "scout",
       title: "Tell Scout what you sell",
       detail: `Scout is your ${BRAND_NAME} assistant. Tell it what you sell and it drafts how we find your leads.`,
-      href: "/sequences?scout=1",
+      href: "/lead-pipelines?scout=1",
       action: "Talk to Scout",
       done: input.toldScout,
     },
@@ -55,7 +55,12 @@ export function gettingStartedCards(input: { profileDone: boolean; toldScout: bo
       detail: "We'll email you when they're ready.",
       href: "/leads",
       action: "View leads",
-      done: false,
+      done: input.hasLeads === true,
     },
   ];
+}
+
+/** Open steps only, in the same order. An empty list means Get started is finished. */
+export function openGettingStartedCards(input: { profileDone: boolean; toldScout: boolean; hasLeads?: boolean }): StartCard[] {
+  return gettingStartedCards(input).filter((card) => !card.done);
 }

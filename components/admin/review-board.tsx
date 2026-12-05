@@ -1,15 +1,22 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { canPublish, canSignoff } from "@/lib/admin/access";
+import { isHeldLead } from "@/lib/admin/held-research";
+import { reviewQueueParam, reviewRowMatches } from "@/lib/admin/review-filter";
 import { adminPublishLead, adminReviewQueue, adminSignoffLead } from "@/lib/admin/api";
 import { cardContract, glanceFromRow } from "@/lib/admin/bdm-lead";
 import { signoffNoteError, signoffResultLabel, type SignoffDecision } from "@/lib/admin/signoff";
 import { useAdmin } from "@/components/admin/context";
-import { GlanceIcons } from "@/components/admin/glance-icons";
+import { FitGlance } from "@/components/contact-held";
 import { CareerMark } from "@/components/linkedin-background";
+import { contactState } from "@/lib/sales/fit";
 import { hasCareerHistory } from "@/lib/sales/list-glance";
+import { useLeadFit } from "@/lib/sales/use-fit";
 import { BdmPreview } from "@/components/admin/bdm-preview";
+import { HeldLeadPanel } from "@/components/admin/held-research";
+import { HeldDrawerActions } from "@/components/admin/held-decisions";
 import { LeadActions } from "@/components/admin/lead-actions";
 import { useActionConfirm } from "@/components/admin/confirm";
 import { Button, Field, Notice } from "@/components/ui";
@@ -17,7 +24,16 @@ import { asText } from "@/lib/sales/present";
 
 type Result = { id: string; company: string; ok: boolean; message: string };
 
+const REVIEW_FILTERS = [
+  { id: "", label: "All" },
+  { id: "awaiting_signoff", label: "Awaiting sign-off" },
+  { id: "approved_unpublished", label: "Approved, not published" },
+  { id: "on_hold", label: "On hold" },
+];
+
 export function ReviewBoard() {
+  const router = useRouter();
+  const pathname = usePathname();
   const { supabase, whoami } = useAdmin();
   const signoff = canSignoff(whoami.can);
   const publish = canPublish(whoami.can);
@@ -33,6 +49,10 @@ export function ReviewBoard() {
   const [results, setResults] = useState<Result[]>([]);
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
+  const [toast, setToast] = useState<{ tone: "good" | "danger"; text: string } | null>(null);
+  const [heldRpcMissing, setHeldRpcMissing] = useState(false);
+  const [state, setState] = useState("");
+  const [stateReady, setStateReady] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -49,6 +69,31 @@ export function ReviewBoard() {
   }, [supabase, tick]);
 
   useEffect(() => {
+    const read = () => setState(reviewQueueParam(new URLSearchParams(window.location.search).get("state")));
+    read();
+    setStateReady(true);
+    window.addEventListener("popstate", read);
+    return () => window.removeEventListener("popstate", read);
+  }, []);
+
+  function chooseState(next: string) {
+    const value = reviewQueueParam(next);
+    setState(value);
+    setSelected([]);
+    const params = new URLSearchParams(window.location.search);
+    if (value) params.set("state", value);
+    else params.delete("state");
+    const query = params.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname);
+  }
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
     if (!openId) return;
     const previous = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -57,7 +102,12 @@ export function ReviewBoard() {
     };
   }, [openId]);
 
-  const ids = useMemo(() => (rows ?? []).map((row) => String(row.lead_id ?? "")).filter(Boolean), [rows]);
+  const visible = useMemo(
+    () => (rows ?? []).filter((row) => reviewRowMatches(asText(row.queue), state)),
+    [rows, state],
+  );
+  const ids = useMemo(() => visible.map((row) => String(row.lead_id ?? "")).filter(Boolean), [visible]);
+  const fit = useLeadFit(supabase, ids, null);
   const openIndex = openId ? ids.indexOf(openId) : -1;
   const allSelected = ids.length > 0 && ids.every((id) => selected.includes(id));
 
@@ -79,6 +129,7 @@ export function ReviewBoard() {
     setPrompt(null);
     setReason("");
     setReasonError(null);
+    setToast(null);
     setBusy(true);
     setResults([]);
     const next: Result[] = [];
@@ -87,7 +138,9 @@ export function ReviewBoard() {
         await adminSignoffLead(supabase, { leadId: id, decision, note: note.trim() || undefined });
         next.push({ id, company: companyOf(id), ok: true, message: signoffResultLabel(decision) });
       } catch (err) {
-        next.push({ id, company: companyOf(id), ok: false, message: err instanceof Error ? err.message : "Not saved." });
+        const message = err instanceof Error ? err.message : "Not saved.";
+        next.push({ id, company: companyOf(id), ok: false, message });
+        setToast({ tone: "danger", text: message });
       }
     }
     setResults(next);
@@ -135,6 +188,11 @@ export function ReviewBoard() {
   return (
     <div className="grid gap-4">
       {dialog}
+      {toast ? (
+        <div className="fixed inset-x-4 top-4 z-[60] mx-auto max-w-md">
+          <Notice tone={toast.tone === "good" ? "good" : "danger"}>{toast.text}</Notice>
+        </div>
+      ) : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {results.length > 0 ? (
         <ul className="card grid gap-1 p-3 text-sm">
@@ -147,8 +205,13 @@ export function ReviewBoard() {
           ))}
         </ul>
       ) : null}
-      {rows && rows.length === 0 ? <p className="text-sm text-muted">Nothing is waiting.</p> : null}
-      {rows && rows.length > 0 ? (
+      <Field label="Status">
+        <select className="select max-w-xs" value={state} onChange={(event) => chooseState(event.target.value)}>
+          {REVIEW_FILTERS.map((item) => <option key={item.id || "all"} value={item.id}>{item.label}</option>)}
+        </select>
+      </Field>
+      {stateReady && rows && visible.length === 0 ? <p className="text-sm text-muted">Nothing is waiting.</p> : null}
+      {stateReady && visible.length > 0 ? (
         <div className="sticky top-0 z-10 -mx-4 border-b border-line bg-paper/95 px-4 py-3 backdrop-blur md:-mx-8 md:px-8">
           <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
             <input
@@ -162,20 +225,23 @@ export function ReviewBoard() {
           <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
             {signoff ? (
               <>
-                <Button disabled={busy || selected.length === 0} onClick={() => askSignoff("approve", selected)}>Approve selected ({selected.length})</Button>
+                {isHeldLead({ queue: state }) ? null : (
+                  <Button disabled={busy || selected.length === 0} onClick={() => askSignoff("approve", selected)}>Approve selected ({selected.length})</Button>
+                )}
                 <Button variant="secondary" disabled={busy || selected.length === 0} onClick={() => askSignoff("revise", selected)}>Send back selected ({selected.length})</Button>
                 <Button variant="danger" disabled={busy || selected.length === 0} onClick={() => askSignoff("reject", selected)}>Reject selected ({selected.length})</Button>
               </>
             ) : null}
-            {publish ? (
+            {publish && !isHeldLead({ queue: state }) ? (
               <Button variant="secondary" disabled={busy || selected.length === 0} onClick={() => askPublish(selected)}>Publish selected ({selected.length})</Button>
             ) : null}
           </div>
         </div>
       ) : null}
       <div className="grid gap-3">
-        {(rows ?? []).map((row) => {
+        {(stateReady ? visible : []).map((row) => {
           const leadId = String(row.lead_id ?? "");
+          const held = isHeldLead({ queue: asText(row.queue), state: asText(row.state) });
           const counts = glanceFromRow(row).counts;
           const contract = cardContract(row, null);
           return (
@@ -200,35 +266,41 @@ export function ReviewBoard() {
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <h2 className="flex items-center gap-2 font-semibold">
                     {asText(row.company_name) ?? "Unnamed company"}
-                    <CareerMark show={hasCareerHistory(row)} />
+                    <CareerMark show={contactState(fit, leadId) === "open" && hasCareerHistory(row)} />
                   </h2>
                     <Button variant="secondary" onClick={() => setOpenId(leadId)}>Open</Button>
                   </div>
                   <p className="text-sm text-muted">
                     {asText(row.client_name) ?? "Client"} · {queueLabel(asText(row.queue))}
                   </p>
-                  <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
-                    <Fact label="Buyer" value={contract.buyer} />
-                    <Fact label="Contract" value={contract.contract} />
-                    <Fact label="Value" value={contract.value} />
-                    <Fact label="Start date" value={contract.startDate} />
-                    <Fact label="Duration" value={contract.duration} />
-                    <Fact label="Location" value={contract.location} />
-                    <Fact label="Matched" value={matched(row)} />
-                  </dl>
+                  {held ? (
+                    <HeldLeadPanel leadId={leadId} />
+                  ) : (
+                    <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+                      <Fact label="Buyer" value={contract.buyer} />
+                      <Fact label="Contract" value={contract.contract} />
+                      <Fact label="Value" value={contract.value} />
+                      <Fact label="Start date" value={contract.startDate} />
+                      <Fact label="Duration" value={contract.duration} />
+                      <Fact label="Location" value={contract.location} />
+                      <Fact label="Matched" value={matched(row)} />
+                    </dl>
+                  )}
                   <div className="mt-3">
-                    <GlanceIcons counts={counts} profiles={[]} />
+                    <FitGlance state={contactState(fit, leadId)} counts={counts} />
                   </div>
                   <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
                     {signoff ? (
                       <>
-                        <Button disabled={busy} onClick={() => askSignoff("approve", [leadId])}>Approve</Button>
+                        {held ? null : (
+                          <Button disabled={busy} onClick={() => askSignoff("approve", [leadId])}>Approve</Button>
+                        )}
                         <Button variant="secondary" disabled={busy} onClick={() => askSignoff("revise", [leadId])}>Send back</Button>
                         <Button variant="danger" disabled={busy} onClick={() => askSignoff("reject", [leadId])}>Reject</Button>
                       </>
                     ) : null}
                   </div>
-                  {publish ? (
+                  {publish && !held ? (
                     <Button className="mt-2" variant="secondary" disabled={busy} onClick={() => askPublish([leadId])}>Publish</Button>
                   ) : null}
                   <button type="button" className="btn btn-ghost mt-2 px-0" onClick={() => setActionsId(actionsId === leadId ? null : leadId)}>
@@ -236,7 +308,12 @@ export function ReviewBoard() {
                   </button>
                   {actionsId === leadId ? (
                     <div className="mt-2">
-                      <LeadActions leadId={leadId} includeSignoff={false} includePublish={false} onDone={() => setTick((value) => value + 1)} />
+                      <LeadActions
+                        leadId={leadId}
+                        includeSignoff={false}
+                        includePublish={false}
+                        onDone={() => setTick((value) => value + 1)}
+                      />
                     </div>
                   ) : null}
                 </div>
@@ -262,6 +339,14 @@ export function ReviewBoard() {
           onRevise={() => askSignoff("revise", [openId])}
           onReject={() => askSignoff("reject", [openId])}
           onPublish={() => askPublish([openId])}
+          held={isHeldLead({ queue: asText(openRow.queue), state: asText(openRow.state) })}
+          heldRpcMissing={heldRpcMissing}
+          onHeldRpcMissing={() => setHeldRpcMissing(true)}
+          onDecided={() => {
+            setOpenId(null);
+            setTick((value) => value + 1);
+          }}
+          onToast={(tone, text) => setToast({ tone, text })}
         />
       ) : null}
       {prompt ? (
@@ -311,6 +396,11 @@ function BdmSheet({
   onRevise,
   onReject,
   onPublish,
+  held,
+  heldRpcMissing,
+  onHeldRpcMissing,
+  onDecided,
+  onToast,
 }: {
   leadId: string;
   clientId: string | null;
@@ -327,6 +417,11 @@ function BdmSheet({
   onRevise: () => void;
   onReject: () => void;
   onPublish: () => void;
+  held: boolean;
+  heldRpcMissing: boolean;
+  onHeldRpcMissing: () => void;
+  onDecided: () => void;
+  onToast: (tone: "good" | "danger", text: string) => void;
 }) {
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-paper">
@@ -339,9 +434,30 @@ function BdmSheet({
         <Button variant="secondary" disabled={index <= 0} onClick={onPrevious}>Previous</Button>
         <Button variant="secondary" disabled={index < 0 || index >= total - 1} onClick={onNext}>Next</Button>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-40">
+      <div className={`min-h-0 flex-1 overflow-y-auto px-4 py-4 ${held ? "pb-8" : "pb-40"}`}>
+        {held ? (
+          <HeldLeadPanel
+            leadId={leadId}
+            afterSummary={(research) => (
+              <HeldDrawerActions
+                leadId={leadId}
+                company={title}
+                decision={research.decision}
+                signoff={signoff}
+                busy={busy}
+                rpcMissing={heldRpcMissing}
+                onRpcMissing={onHeldRpcMissing}
+                onSendBack={onRevise}
+                onReject={onReject}
+                onDecided={onDecided}
+                onToast={onToast}
+              />
+            )}
+          />
+        ) : null}
         <BdmPreview leadId={leadId} clientId={clientId} />
       </div>
+      {held ? null : (
       <footer className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-card px-4 py-3">
         <div className="mx-auto grid max-w-3xl grid-cols-2 gap-2">
           {signoff ? (
@@ -354,6 +470,7 @@ function BdmSheet({
           {publish ? <Button variant="secondary" disabled={busy} onClick={onPublish}>Publish</Button> : null}
         </div>
       </footer>
+      )}
     </div>
   );
 }

@@ -12,10 +12,19 @@ export default function AdminSpendPage() {
   const [clientId, setClientId] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [filtersReady, setFiltersReady] = useState(false);
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    setFrom(params.get("from") || "");
+    setTo(params.get("to") || "");
+    setFiltersReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!filtersReady) return;
     let cancelled = false;
     void adminSpend(supabase, {
       clientId,
@@ -31,7 +40,7 @@ export default function AdminSpendPage() {
     return () => {
       cancelled = true;
     };
-  }, [supabase, clientId, from, to]);
+  }, [filtersReady, supabase, clientId, from, to]);
 
   const providers = Array.isArray(data?.by_provider) ? (data.by_provider as Record<string, unknown>[]) : [];
   const days = Array.isArray(data?.by_day) ? (data.by_day as Record<string, unknown>[]) : [];
