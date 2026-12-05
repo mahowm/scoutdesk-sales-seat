@@ -40,6 +40,7 @@ export function NotificationMenu({
   const [reloadKey, setReloadKey] = useState(0);
   const listEpoch = useRef(0);
   const markingAll = useRef(false);
+  const markingIds = useRef(new Set<string>());
   const canMark = canMarkNotifications(session);
 
   const reload = useCallback(() => {
@@ -80,15 +81,33 @@ export function NotificationMenu({
   }
 
   async function mark(ids: string[]) {
-    if (!canMark || ids.length === 0) return;
+    if (!canMark || ids.length === 0 || markingAll.current) return;
+    const pending = ids.filter((id) => !markingIds.current.has(id));
+    if (pending.length === 0) return;
+    for (const id of pending) markingIds.current.add(id);
+    const idSet = new Set(pending);
+    const previousItems = items;
+    const markedUnread = items.filter((item) => idSet.has(item.id) && !item.readAt).length;
+    let previousUnread = unread;
+    onUnread?.((current) => {
+      previousUnread = current;
+      return Math.max(0, current - markedUnread);
+    });
+    listEpoch.current += 1;
+    const stamp = new Date().toISOString();
+    setItems((current) => current.map((item) => (idSet.has(item.id) && !item.readAt ? { ...item, readAt: stamp } : item)));
     setError(null);
     try {
-      await markNotificationsRead(supabase, ids);
+      await markNotificationsRead(supabase, pending);
       onRead();
       notifyNotificationsChanged();
-      reload();
     } catch (err) {
+      listEpoch.current += 1;
+      setItems(previousItems);
+      onUnread?.(() => previousUnread);
       setError(err instanceof Error ? err.message : "That notification was not marked as read.");
+    } finally {
+      for (const id of pending) markingIds.current.delete(id);
     }
   }
 

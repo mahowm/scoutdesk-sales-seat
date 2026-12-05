@@ -24,6 +24,14 @@ test("staff notifications open the matching page and never the homepage", () => 
       notificationHref(item({ kind: "client_bots_failed", ref: null, versionId: null, clientId: CLIENT }), "staff", "admin"),
       `/admin/bots?client=${CLIENT}`,
     );
+    assert.equal(
+      notificationHref(item({ kind: "client_bots_ready", ref: null, versionId: null, clientId: CLIENT }), "staff", "admin"),
+      `/admin/bots?client=${CLIENT}`,
+    );
+    assert.equal(
+      notificationHref(item({ kind: "client_bots_connect", ref: null, versionId: null, clientId: CLIENT }), "staff", "admin"),
+      `/admin/bots?client=${CLIENT}`,
+    );
     assert.equal(notificationHref(item({ kind: "client_bots_connect", ref: null, versionId: null, clientId: CLIENT }), "staff", "operator"), null);
     assert.equal(notificationHref(item({ kind: "memory_update_needs_admin", ref: "SEQ-QUAL-0004", versionId: null, clientId: null }), "staff", "admin"), null);
     assert.notEqual(notificationHref(pipeline, "staff", "admin"), "/");
@@ -42,6 +50,27 @@ test("the client bell opens the lead pipeline, and act-as cannot mark read", () 
   assert.equal(notificationHref(item({ kind: "sequence_paused", ref: null, versionId: VERSION, clientId: null }), "client"), null);
   assert.equal(canMarkNotifications(null), true);
   assert.equal(canMarkNotifications("session-1"), false);
+});
+
+test("bot notifications keep client_id and open that client's bots page", () => {
+  const previous = process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;
+  process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = "true";
+  try {
+    for (const kind of ["client_bots_connect", "client_bots_ready", "client_bots_failed"]) {
+      const [row] = parseNotifications([{
+        notification_id: `n-${kind}`,
+        kind,
+        title: "Bots",
+        client_id: CLIENT,
+        read_at: null,
+      }]);
+      assert.equal(row.clientId, CLIENT);
+      assert.equal(notificationHref(row, "staff", "admin"), `/admin/bots?client=${CLIENT}`);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE;
+    else process.env.NEXT_PUBLIC_STAFF_BOTS_PAGE = previous;
+  }
 });
 
 test("a notification keeps its read mark and the pipeline ids", () => {
