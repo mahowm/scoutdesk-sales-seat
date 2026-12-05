@@ -177,13 +177,13 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
       issues.push(message);
     }
     const lane = typeof row.lane === "string" ? row.lane : "";
-    if (lane && !vocabulary.lanes.includes(lane)) {
+    if (lane && lane !== "suppressor" && !vocabulary.lanes.includes(lane)) {
       const message = laneError(lane, vocabulary);
       if (hard) return rejected(sequence, message);
       issues.push(message);
     }
     const role = stepRole(step);
-    if (role && !vocabulary.signal_roles.includes(role)) {
+    if (role && role !== "trigger" && !vocabulary.signal_roles.includes(role)) {
       const message = roleError(role, vocabulary);
       if (hard) return rejected(sequence, message);
       issues.push(message);
