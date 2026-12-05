@@ -12,6 +12,8 @@ export type SessionHomework = {
   profileFacts?: Record<string, { factKey: string; value: string }>;
   /** Last target list whose areas we could use. An unknown area must not replace it. */
   listSpec?: Record<string, unknown>;
+  /** Last full draft. A later update merges onto this instead of replacing it. */
+  sequence?: Record<string, unknown>;
 };
 
 /** Once a session has homework, it is not run again, even if the site or industry changes later. */
@@ -56,6 +58,9 @@ export function homeworkMemoryFrom(store: ScoutStore): HomeworkMemory {
         ...(found.listSpec && typeof found.listSpec === "object" && !Array.isArray(found.listSpec)
           ? { listSpec: found.listSpec }
           : {}),
+        ...(found.sequence && typeof found.sequence === "object" && !Array.isArray(found.sequence)
+          ? { sequence: found.sequence }
+          : {}),
       };
     },
     async remember(userId, sessionId, note) {
@@ -68,6 +73,7 @@ export function homeworkMemoryFrom(store: ScoutStore): HomeworkMemory {
         searches: note.searches,
         profileFacts: note.profileFacts ?? {},
         ...(note.listSpec ? { listSpec: note.listSpec } : {}),
+        ...(note.sequence ? { sequence: note.sequence } : {}),
       });
     },
   };

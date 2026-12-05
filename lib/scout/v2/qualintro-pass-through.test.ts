@@ -8,6 +8,7 @@ import { ClientChatSurface } from "@/components/sequences/scout-chat";
 import { jobKey, readScoutJob, scoutJobResponse, storedAssistantContent } from "@/lib/scout/jobs";
 import { isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover";
 import { completeScout, modelCallBudget, roomForToolRound, roomForWordsRound, TIME_CAP_REPLY, toolNeedsAnotherTurn, WORDS_ROUND_MS } from "@/lib/scout/llm";
+import { EMPTY_REPLY } from "@/lib/scout/recover";
 import { OPENING_QUESTION, replyAfterDraft, runScoutTurn } from "@/lib/scout/turn";
 import { jobPollDecision, shouldSetHomework } from "@/lib/scout/v2/playbook";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
@@ -468,7 +469,7 @@ test("a bare runnability object does not demand another turn, and the words roun
   assert.equal(replyAfterDraft(OPENING_QUESTION, true), "");
   assert.equal(replyAfterDraft("I've kept the roof check.", true), "I've kept the roof check.");
   assert.equal(replyAfterDraft("", false), OPENING_QUESTION);
-  assert.equal(replyAfterDraft("", false, true), TIME_CAP_REPLY);
+  assert.equal(replyAfterDraft("", false, true), EMPTY_REPLY);
   assert.equal(replyAfterDraft("", false, true) === OPENING_QUESTION, false);
 });
 
@@ -832,11 +833,14 @@ test("an aborted tool round is logged with elapsed time", async () => {
 });
 
 test("an empty model turn is not stored as the opening question", async () => {
-  assert.equal(replyAfterDraft("", false, true), TIME_CAP_REPLY);
+  assert.equal(replyAfterDraft("", false, true), EMPTY_REPLY);
   assert.equal(replyAfterDraft("", false, true).includes(OPENING_QUESTION), false);
   assert.equal(shouldPersistAssistantReply([{ role: "user", content: "draft it" }], TIME_CAP_REPLY), false);
+  assert.equal(shouldPersistAssistantReply([{ role: "user", content: "draft it" }], EMPTY_REPLY), false);
   assert.equal(isFailedReply(TIME_CAP_REPLY), true);
+  assert.equal(isFailedReply(EMPTY_REPLY), true);
   assert.equal(jobPollDecision({ status: "done", reply: TIME_CAP_REPLY }), "failed");
+  assert.equal(jobPollDecision({ status: "done", reply: EMPTY_REPLY }), "failed");
   resetSeqVocabularyCacheForTests();
   const result = await runScoutTurn({
     supabase: { schema: () => ({ rpc: salesRpc([], { runnability: "missing" }) }) } as never,
@@ -846,7 +850,7 @@ test("an empty model turn is not stored as the opening question", async () => {
     fetchImpl: async () => new Response(JSON.stringify({ content: [{ type: "text", text: "" }] }), { headers: { "content-type": "application/json" } }),
     body: { messages: [{ role: "user", content: "draft it" }], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
   });
-  assert.equal(result.body.reply, TIME_CAP_REPLY);
+  assert.equal(result.body.reply, EMPTY_REPLY);
   assert.equal((result.body.reply || "").includes(OPENING_QUESTION), false);
   resetSeqVocabularyCacheForTests();
 });
@@ -925,4 +929,233 @@ test("an unknown area stays out of the draft the tool shows", async () => {
   const kept = await memory.recall("narnia-tool", sessionId);
   assert.deepEqual(kept?.listSpec?.regions, ["Yorkshire"]);
   resetSeqVocabularyCacheForTests();
+});
+
+test("an update with only an invalid area keeps the rest of the draft and Yorkshire", async () => {
+  resetSeqVocabularyCacheForTests();
+  const calls: RpcCall[] = [];
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const store = new Map<string, unknown>();
+  const memory = homeworkMemoryFrom({
+    async get(key) { return store.get(key) ?? null; },
+    async set(key, value) { store.set(key, value); },
+  });
+  const stored = {
+    client_label: "Solar roofs",
+    audience_summary: "Roofing firms in Yorkshire",
+    settings: {
+      start_mode: "event_led",
+      pipeline_settings: { refuse_insolvent: true, match_strictness: "open", daily_intake_limit: 50 },
+      qualification_rules: { list_spec: { sic_prefixes: ["4120"], regions: ["Yorkshire"] } },
+    },
+    steps: [
+      { key: "s_award", type: "signal", lane: "buying_moments", role: "main", client_label: "New contract won" },
+      { key: "s_hire", type: "signal", lane: "buying_moments", role: "confirming", client_label: "Hiring a buyer" },
+    ],
+  };
+  await memory.remember("narnia-patch", sessionId, {
+    domain: "",
+    industryKey: "",
+    shortlist: [],
+    facts: [],
+    searches: 0,
+    listSpec: { sic_prefixes: ["4120"], regions: ["Yorkshire"] },
+    sequence: stored,
+  });
+  let round = 0;
+  const base = salesRpc(calls, { runnability: "missing" });
+  const result = await runScoutTurn({
+    supabase: {
+      schema: () => ({
+        rpc: async (name: string, args: Record<string, unknown> = {}) => {
+          if (name === "list_spec_validate") {
+            calls.push({ name, args });
+            const regions = Array.isArray((args.p_spec as { regions?: unknown })?.regions) ? (args.p_spec as { regions: string[] }).regions : [];
+            return { data: { usable: true, problems: [], unknown_regions: regions.filter((region) => region.toLowerCase() === "narnia") }, error: null };
+          }
+          return base(name, args);
+        },
+      }),
+    } as never,
+    userId: "narnia-patch",
+    skipRateLimit: true,
+    homeworkMemory: memory,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async () => {
+      round += 1;
+      if (round === 1) {
+        return new Response(JSON.stringify({
+          content: [{
+            type: "tool_use",
+            id: "toolu_area",
+            name: "update_draft",
+            input: { settings: { qualification_rules: { list_spec: { regions: ["Narnia"] } } } },
+          }],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "I've kept Yorkshire." }] }), { headers: { "content-type": "application/json" } });
+    },
+    body: { messages: [{ role: "user", content: "Cover Narnia." }], clientId: "c1", sessionId },
+  });
+  assert.equal(result.body.draft?.name, "Solar roofs");
+  assert.match(result.body.draft?.audience || "", /Yorkshire/);
+  assert.equal((result.body.draft?.audience || "").includes("Narnia"), false);
+  const labels = (result.body.draft?.steps || []).map((step) => step.label);
+  assert.equal(labels.includes("New contract won"), true);
+  assert.equal(labels.includes("Hiring a buyer"), true);
+  const kept = await memory.recall("narnia-patch", sessionId);
+  assert.deepEqual(kept?.listSpec?.regions, ["Yorkshire"]);
+  assert.equal(kept?.sequence?.client_label, "Solar roofs");
+  const keptSteps = Array.isArray(kept?.sequence?.steps) ? kept.sequence.steps as Array<{ client_label?: string }> : [];
+  assert.equal(keptSteps.some((step) => step.client_label === "New contract won"), true);
+  assert.equal(keptSteps.some((step) => step.client_label === "Hiring a buyer"), true);
+  resetSeqVocabularyCacheForTests();
+});
+
+test("draft it calls update_draft when no draft exists", async () => {
+  resetSeqVocabularyCacheForTests();
+  let forced = false;
+  const result = await runScoutTurn({
+    supabase: { schema: () => ({ rpc: salesRpc([], { runnability: "missing" }) }) } as never,
+    userId: "draft-it",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { tool_choice?: { type?: string; name?: string } };
+      if (body.tool_choice?.type === "tool" && body.tool_choice.name === "update_draft") {
+        forced = true;
+        return new Response(JSON.stringify({
+          content: [{
+            type: "tool_use",
+            id: "toolu_draft",
+            name: "update_draft",
+            input: {
+              client_label: "Solar roofs",
+              audience_summary: "Roofing firms in Yorkshire",
+              settings: {
+                start_mode: "event_led",
+                pipeline_settings: { refuse_insolvent: false, match_strictness: "open" },
+                qualification_rules: { list_spec: { sic_prefixes: ["4120"], regions: ["Yorkshire"] } },
+              },
+              steps: [{ key: "s_award", type: "signal", lane: "buying_moments", role: "main", client_label: "New contract won" }],
+            },
+          }],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "The draft is on screen." }] }), { headers: { "content-type": "application/json" } });
+    },
+    body: { messages: [{ role: "user", content: "draft it" }], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
+  });
+  assert.equal(forced, true);
+  assert.equal(result.body.draft?.name, "Solar roofs");
+  assert.equal((result.body.reply || "").includes("coming"), false);
+  resetSeqVocabularyCacheForTests();
+});
+
+test("an empty words round is not the time-cap line", async () => {
+  let thinkingOff = false;
+  let retryKeptThinking = false;
+  const reply = await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-fable-5-2",
+    system: "sys",
+    messages: [{ role: "user", content: "Hello" }],
+    deadlineAt: Date.now() + 90_000,
+    tools: [{ name: "search_signals", input_schema: { type: "object" } }],
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as {
+        tool_choice?: { type?: string };
+        thinking?: { type?: string };
+        messages?: unknown;
+      };
+      if (body.tool_choice?.type === "none") {
+        if (body.thinking?.type === "disabled") thinkingOff = true;
+        const encoded = JSON.stringify(body.messages ?? []);
+        if (encoded.includes("two or three sentences") && encoded.includes("\"type\":\"thinking\"")) retryKeptThinking = true;
+        if (encoded.includes("two or three sentences")) {
+          return new Response(JSON.stringify({ content: [{ type: "text", text: "" }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ content: [{ type: "thinking", thinking: "still thinking" }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "" }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(thinkingOff, true);
+  assert.equal(retryKeptThinking, false);
+  assert.equal(reply, EMPTY_REPLY);
+});
+
+test("a real deadline still uses the time-cap line", async () => {
+  const reply = await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-fable-5-2",
+    system: "sys",
+    messages: [{ role: "user", content: "Hello" }],
+    deadlineAt: Date.now() - 1,
+    fetchImpl: async () => new Response("no", { status: 500 }),
+  });
+  assert.equal(reply, TIME_CAP_REPLY);
+});
+
+test("a text-less tool round can call another tool while time remains", async () => {
+  let secondChoice: string | undefined;
+  let round = 0;
+  const reply = await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-fable-5-2",
+    system: "sys",
+    messages: [{ role: "user", content: "Find the firms, then draft it." }],
+    deadlineAt: Date.now() + 100_000,
+    tools: [
+      { name: "search_signals", input_schema: { type: "object" } },
+      { name: "update_draft", input_schema: { type: "object" } },
+    ],
+    onTool: async () => ({ ok: true }),
+    fetchImpl: async (_url, init) => {
+      round += 1;
+      const body = JSON.parse(String(init?.body)) as { tool_choice?: { type?: string } };
+      if (round === 2) secondChoice = body.tool_choice?.type;
+      if (round === 1) {
+        return new Response(JSON.stringify({
+          content: [{ type: "tool_use", id: "toolu_search", name: "search_signals", input: { query: "roofs" } }],
+          stop_reason: "tool_use",
+        }), { headers: { "content-type": "application/json" } });
+      }
+      if (round === 2) {
+        return new Response(JSON.stringify({
+          content: [{ type: "tool_use", id: "toolu_draft", name: "update_draft", input: { client_label: "Roofs" } }],
+          stop_reason: "tool_use",
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "Here is the draft." }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(secondChoice, undefined);
+  assert.equal(reply, "Here is the draft.");
+});
+
+test("a cancelled job does not start the next tool", async () => {
+  let called = false;
+  await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-fable-5-2",
+    system: "sys",
+    messages: [{ role: "user", content: "Hello" }],
+    deadlineAt: Date.now() + 100_000,
+    tools: [{ name: "search_signals", input_schema: { type: "object" } }],
+    cancelled: async () => true,
+    onTool: async () => {
+      called = true;
+      return { ok: true };
+    },
+    fetchImpl: async () => new Response(JSON.stringify({
+      content: [{ type: "tool_use", id: "toolu_search", name: "search_signals", input: { query: "roofs" } }],
+      stop_reason: "tool_use",
+    }), { headers: { "content-type": "application/json" } }),
+  });
+  assert.equal(called, false);
 });

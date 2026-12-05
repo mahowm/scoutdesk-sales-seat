@@ -2,6 +2,7 @@ import { getStore } from "@netlify/blobs";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { supabaseWithSignal } from "@/lib/scout/abort";
 import { turnClock, TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
+import { hashJobId } from "@/lib/scout/log-id";
 import { saveMemoryFrom, websiteMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
 import { TIME_CAP_REPLY } from "@/lib/scout/llm";
 import { stripForClient } from "@/lib/scout/vendor-redact";
@@ -81,10 +82,34 @@ export type ScoutJob = {
   blocking?: string;
   /** Set when the client starts a new chat. The running turn must not write after this. */
   cancelled?: boolean;
+  /** The chat this job belongs to, so a second turn can be refused while it is running. */
+  sessionId?: string;
 };
 
 export function jobKey(userId: string, jobId: string): string {
   return `job/${userId}/${jobId}`;
+}
+
+export function sessionJobKey(userId: string, sessionId: string): string {
+  return `session-job/${userId}/${sessionId}`;
+}
+
+/** One running turn per chat. A second start is refused until this one finishes or goes stale. */
+export async function claimSessionJob(store: ScoutStore, userId: string, sessionId: string, jobId: string, now = Date.now()): Promise<boolean> {
+  const key = sessionJobKey(userId, sessionId);
+  const currentId = await store.get(key);
+  if (typeof currentId === "string" && currentId && currentId !== jobId) {
+    const existing = await store.get(jobKey(userId, currentId)) as ScoutJob | null;
+    const running = existing?.status === "running" && existing.cancelled !== true && now - (existing.updatedAt ?? 0) <= STALE_JOB_MS;
+    if (running) return false;
+  }
+  await store.set(key, jobId);
+  return true;
+}
+
+export async function releaseSessionJob(store: ScoutStore, userId: string, sessionId: string, jobId: string): Promise<void> {
+  const key = sessionJobKey(userId, sessionId);
+  if ((await store.get(key)) === jobId) await store.set(key, "");
 }
 
 export async function readScoutJob(store: ScoutStore, userId: string, jobId: string): Promise<ScoutJob | null> {
@@ -103,8 +128,10 @@ export function scoutJobResponse(job: ScoutJob, now = Date.now()): Omit<ScoutJob
   return rest;
 }
 
+const liveTurns = new Map<string, AbortController>();
+
 /** Progress writes share one chain. A finished or sealed job drops anything that arrives later. */
-export function createJobWriter(store: ScoutStore, key: string, userId: string) {
+export function createJobWriter(store: ScoutStore, key: string, userId: string, onCancel?: () => void) {
   let chain = Promise.resolve();
   let finished = false;
   let sealed = false;
@@ -115,6 +142,12 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string) 
   };
   const blank = (): ScoutJob => ({ userId, status: "running", phase: "thinking", reply: "", updatedAt: Date.now() });
   const closed = (current: ScoutJob) => sealed || finished || current.cancelled || current.status === "done" || current.status === "error";
+  let cancelNoted = false;
+  const noteCancel = (current: ScoutJob) => {
+    if (!current.cancelled || cancelNoted) return;
+    cancelNoted = true;
+    onCancel?.();
+  };
   return {
     get sealed() {
       return sealed;
@@ -125,10 +158,25 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string) 
         const current = (await store.get(key) as ScoutJob | null) ?? blank();
         if (closed(current)) {
           finished = true;
+          noteCancel(current);
           return;
         }
+        if (sealed) return;
         await store.set(key, { ...blank(), ...current, ...patch, userId, status: "running", updatedAt: Date.now() });
-      });
+        if (sealed) {
+          await store.set(key, {
+            ...blank(),
+            ...current,
+            userId,
+            status: "error",
+            phase: "done",
+            manual: true,
+            error: TIME_CAP_REPLY,
+            reply: TIME_CAP_REPLY,
+            updatedAt: Date.now(),
+          });
+        }
+      }).catch(() => undefined);
     },
     async terminal(patch: Partial<ScoutJob>) {
       if (sealed) return;
@@ -136,9 +184,12 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string) 
       await enqueue(async () => {
         if (sealed) return;
         const current = (await store.get(key) as ScoutJob | null) ?? blank();
-        if (current.cancelled || current.status === "done" || current.status === "error") return;
+        if (current.cancelled || current.status === "done" || current.status === "error") {
+          noteCancel(current);
+          return;
+        }
         await store.set(key, { ...blank(), ...current, ...patch, userId, updatedAt: Date.now() });
-      });
+      }).catch(() => undefined);
     },
     /** The watchdog. Writes immediately so a stuck progress call cannot hold it. */
     async seal(patch: Partial<ScoutJob> = {}) {
@@ -146,7 +197,10 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string) 
       finished = true;
       try {
         const current = (await store.get(key) as ScoutJob | null) ?? blank();
-        if (current.cancelled || current.status === "done" || current.status === "error") return;
+        if (current.cancelled || current.status === "done" || current.status === "error") {
+          noteCancel(current);
+          return;
+        }
         await store.set(key, {
           ...blank(),
           ...current,
@@ -177,6 +231,15 @@ export async function executeScoutJob(input: {
   supabase?: SupabaseClient;
 }): Promise<void> {
   const controller = new AbortController();
+  liveTurns.set(input.jobId, controller);
+  let cancelTimer: ReturnType<typeof setInterval> | undefined;
+  let cancelLogged = false;
+  const noteCancel = () => {
+    if (cancelLogged) return;
+    cancelLogged = true;
+    console.info(JSON.stringify({ event: "scout_cancel", job: hashJobId(input.jobId) }));
+    controller.abort();
+  };
   const env = input.env ?? process.env;
   const url = env.NEXT_PUBLIC_SUPABASE_URL?.trim() || publicEnv()?.url || "";
   const anonKey = env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() || publicEnv()?.anonKey || "";
@@ -192,6 +255,8 @@ export async function executeScoutJob(input: {
     if (writer) void writer.seal();
   };
   let watchdog = setTimeout(expire, TURN_WATCHDOG_MS);
+  let userId = "";
+  let sessionForJob = "";
   try {
   let userCall: Awaited<ReturnType<typeof supabase.auth.getUser>>;
   try {
@@ -199,16 +264,27 @@ export async function executeScoutJob(input: {
   } catch {
     return;
   }
-  const userId = userCall.data.user?.id;
+  userId = userCall.data.user?.id || "";
   if (userCall.error || !userId) return;
 
   const key = jobKey(userId, input.jobId);
   const existing = await store.get(key).catch(() => null) as ScoutJob | null;
-  const createdAt = existing?.createdAt ?? existing?.updatedAt ?? Date.now();
-  const clock = turnClock(createdAt, Date.now());
+  const createdStamp = typeof existing?.createdAt === "number" && Number.isFinite(existing.createdAt)
+    ? existing.createdAt
+    : typeof existing?.updatedAt === "number" && Number.isFinite(existing.updatedAt)
+      ? existing.updatedAt
+      : Date.now();
+  const clock = turnClock(createdStamp, Date.now());
+  const watchdogDelay = Number.isFinite(clock.watchdogMs) ? Math.min(Math.max(0, clock.watchdogMs), TURN_WATCHDOG_MS) : TURN_WATCHDOG_MS;
   clearTimeout(watchdog);
-  watchdog = setTimeout(expire, clock.watchdogMs);
-  writer = createJobWriter(store, key, userId);
+  watchdog = setTimeout(expire, watchdogDelay);
+  sessionForJob = typeof existing?.sessionId === "string" ? existing.sessionId : "";
+  cancelTimer = setInterval(() => {
+    void input.store.get(key).then((row) => {
+      if ((row as ScoutJob | null)?.cancelled) noteCancel();
+    }).catch(() => undefined);
+  }, 1_000);
+  writer = createJobWriter(store, key, userId, noteCancel);
   const jobWriter = writer;
 
   const opened = await openScoutTurn({
@@ -235,6 +311,12 @@ export async function executeScoutJob(input: {
   opened.jobId = input.jobId;
   opened.deadlineAt = clock.deadlineAt;
   opened.signal = controller.signal;
+  opened.cancelled = async () => {
+    const row = await input.store.get(key) as ScoutJob | null;
+    if (!row?.cancelled) return false;
+    noteCancel();
+    return true;
+  };
 
   await writer.progress({ status: "running", phase: "thinking", reply: "" });
   let reply = "";
@@ -257,7 +339,13 @@ export async function executeScoutJob(input: {
         void jobWriter.progress({ status: "running", phase: "thinking", reply: stripForClient(reply), draft });
       },
       onHeartbeat: () => {
-        void writer?.progress({ status: "running", phase: "thinking", reply: stripForClient(reply) });
+        void input.store.get(key).then((row) => {
+          if ((row as ScoutJob | null)?.cancelled) {
+            noteCancel();
+            return;
+          }
+          void writer?.progress({ status: "running", phase: "thinking", reply: stripForClient(reply) });
+        }).catch(() => undefined);
       },
     });
   } catch {
@@ -311,6 +399,9 @@ export async function executeScoutJob(input: {
   });
   } finally {
     clearTimeout(watchdog);
+    if (cancelTimer) clearInterval(cancelTimer);
+    liveTurns.delete(input.jobId);
+    if (userId && sessionForJob) await releaseSessionJob(input.store, userId, sessionForJob, input.jobId).catch(() => undefined);
   }
 }
 
@@ -319,6 +410,7 @@ export async function cancelScoutJob(store: ScoutStore, userId: string, jobId: s
   const current = await store.get(jobKey(userId, jobId)) as ScoutJob | null;
   if (!current || current.userId !== userId) return false;
   if (current.cancelled || current.status !== "running") return true;
+  liveTurns.get(jobId)?.abort();
   await store.set(jobKey(userId, jobId), {
     ...current,
     cancelled: true,

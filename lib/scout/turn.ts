@@ -5,6 +5,8 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { supabaseWithSignal } from "@/lib/scout/abort";
 import { TURN_BUDGET_MS } from "@/lib/scout/deadline";
 import { completeScout, readScoutLlm, TIME_CAP_REPLY, type FetchImpl } from "@/lib/scout/llm";
+import { hashJobId } from "@/lib/scout/log-id";
+import { EMPTY_REPLY } from "@/lib/scout/recover";
 import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMessage } from "@/lib/scout/limiter";
 import { buildSystemPrompt } from "@/lib/scout/prompt";
 import { modelSaveError, stripHidden } from "@/lib/scout/redact";
@@ -43,7 +45,7 @@ import { buildV2Tools } from "@/lib/scout/v2/tools";
 import { getServerSeqVocabulary } from "@/lib/scout/v2/provider-fallback";
 import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { classifiedIndustryKey, recordV2Research, sessionIndustryKey, setSessionIndustry, toolIndustryKey } from "@/lib/scout/v2/research-record";
-import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
+import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
 import { applySignalResolution, clientVisibleStep, contactOrderRejected, ensureInsolvencySources, placeContactsAfterQualify, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
 const CONFIRMATION = "Your lead pipeline is with our team for a final check.";
@@ -124,28 +126,55 @@ export const OPENING_QUESTION = "Who is your ideal client?";
 /** The opening question is only for a chat that has no draft yet. */
 export function replyAfterDraft(reply: string, hasDraft: boolean, modelRan = false): string {
   const text = reply.trim();
-  if (text === TIME_CAP_REPLY) return hasDraft ? "" : text;
+  if (text === TIME_CAP_REPLY || text === EMPTY_REPLY) return hasDraft ? "" : text;
   if (hasDraft && (text === "" || text === OPENING_QUESTION)) return "";
   if (text) return text;
-  if (modelRan) return TIME_CAP_REPLY;
+  if (modelRan) return EMPTY_REPLY;
   return OPENING_QUESTION;
 }
 
-function mergeDraftPatch(previous: HandoffSequence | null, patch: HandoffSequence): HandoffSequence {
+function stepKeyOf(step: unknown): string {
+  const row = step && typeof step === "object" && !Array.isArray(step) ? step as Record<string, unknown> : null;
+  const key = row?.key ?? row?.step_key;
+  return typeof key === "string" ? key.trim() : "";
+}
+
+/** A later update_draft merges onto the stored draft. Omitted fields, including steps, stay. */
+export function mergeDraftPatch(previous: HandoffSequence | null, patch: HandoffSequence): HandoffSequence {
   if (!previous) return patch;
-  const merge = (base: unknown, next: unknown): unknown => {
+  const merge = (base: unknown, next: unknown, key = ""): unknown => {
     if (next == null) return base;
+    if (key === "steps" && Array.isArray(next)) {
+      const prior = Array.isArray(base) ? base : [];
+      const used = new Set<number>();
+      const merged = prior.map((step) => {
+        const stepKey = stepKeyOf(step);
+        if (!stepKey) return step;
+        const index = next.findIndex((item, itemIndex) => !used.has(itemIndex) && stepKeyOf(item) === stepKey);
+        if (index < 0) return step;
+        used.add(index);
+        return merge(step, next[index]);
+      });
+      next.forEach((step, index) => {
+        if (!used.has(index)) merged.push(step);
+      });
+      return merged;
+    }
     if (Array.isArray(next)) return next;
     if (typeof next !== "object") return next;
     const prior = base && typeof base === "object" && !Array.isArray(base) ? base as Record<string, unknown> : {};
     const out: Record<string, unknown> = { ...prior };
-    for (const [key, value] of Object.entries(next as Record<string, unknown>)) {
+    for (const [child, value] of Object.entries(next as Record<string, unknown>)) {
       if (value === undefined) continue;
-      out[key] = merge(prior[key], value);
+      out[child] = merge(prior[child], value, child);
     }
     return out;
   };
   return merge(previous, patch) as HandoffSequence;
+}
+
+export function clientWantsDraft(text: string): boolean {
+  return /\bdraft\b|\bbuild it\b|\bgo ahead\b/i.test(text);
 }
 
 function fixBeforeSaving(message: string): string {
@@ -280,6 +309,8 @@ type ScoutReady = {
   /** Absolute deadline measured from job start. */
   deadlineAt?: number;
   signal?: AbortSignal;
+  /** True once the client has cancelled this job. Checked before each tool. */
+  cancelled?: () => Promise<boolean>;
 };
 
 export async function openScoutTurn(input: {
@@ -480,6 +511,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   let shortlist: unknown[] = [];
   let websiteSummary = preRead.startsWith("No website") ? "" : preRead;
   let searches = 0;
+  let researchCapped = false;
   let homework: SessionHomework | null = null;
   if (playbook === "v2") {
     const cached = ready.sessionId && ready.homeworkMemory
@@ -509,6 +541,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           const scoped = { ...salesCall, supabase: supabaseWithSignal(supabase, signal) };
           const listed = await loadIndustryShortlist(scoped);
           const research = await researchCompany({ ...scoped, purpose: "homework", domain: site || null });
+          if (/cap reached/i.test(String(research.forModel.note || ""))) researchCapped = true;
           return { listed, facts: Array.isArray(research.forModel.facts) ? research.forModel.facts : [] };
         },
         results: (found) => ({
@@ -537,6 +570,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       searches,
       profileFacts: cached?.profileFacts ?? {},
       ...(cached?.listSpec ? { listSpec: cached.listSpec } : {}),
+      ...(cached?.sequence ? { sequence: cached.sequence } : {}),
     };
     if (!fresh && ready.sessionId && ready.homeworkMemory) {
       await ready.homeworkMemory.remember(ready.userId, ready.sessionId, homework);
@@ -555,7 +589,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const modelMessages = messagesForModel(messages.length > 0 ? messages : [{ role: "user" as const, content: playbook === "v2" ? "The client has just opened Talk to Scout. Send your first message now." : OPENING }]);
   const attachSession = historyOn ? ready.sessionId : null;
   let liveDraft: ScoutDraft | null = storedDraft;
-  let lastDefinition: HandoffSequence | null = null;
+  let lastDefinition: HandoffSequence | null = homework?.sequence ?? null;
   const rememberReply = async (rows: Array<{ ref: string; label: string; steps: string[] }>) => {
     if (!attachSession || !ready.jobId) return;
     await recordAssistantTurn({
@@ -633,6 +667,13 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         fetchImpl: ready.fetchImpl,
         deadlineAt,
         signal: ready.signal,
+        jobLogId: hashJobId(ready.jobId || ""),
+        requireTool: playbook === "v2" && clientWantsDraft(ready.latestUser) && !storedDraft && !lastDefinition ? "update_draft" : undefined,
+        cancelled: ready.cancelled,
+        omitTools: () => [
+          ...(searchCapReached(searches) ? ["search_signals"] : []),
+          ...(researchCapped ? ["research_company"] : []),
+        ],
         tools: vocabulary ? buildV2Tools(vocabulary) : undefined,
         onText: hooks?.onText,
         onHeartbeat: hooks?.onHeartbeat,
@@ -679,15 +720,17 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             if (tool.name === "set_industry") return key ? { ok: true, industry_key: key } : { ok: false };
           }
           if (playbook === "v2" && tool.name === "update_draft") {
-            const sequence = mergeDraftPatch(lastDefinition, draftSequence(tool.input));
-            lastDefinition = sequence;
+            const prior = lastDefinition;
+            const sequence = mergeDraftPatch(prior, draftSequence(tool.input));
+            const priorRules = asRecord(asRecord(prior?.settings)?.qualification_rules);
+            const priorSpec = asRecord(priorRules?.list_spec) ?? homework?.listSpec ?? null;
             const preview = await loadStepRunnability(supabase, sequence, actAs);
             const aligned = await finishAlignment(sequence, {
               supabase,
               vocabulary: vocabulary ?? undefined,
               explicitSettings,
               mode: "draft",
-              previousListSpec: homework?.listSpec ?? null,
+              previousListSpec: priorSpec,
             });
             const issues = [...aligned.issues];
             if (aligned.error && !issues.includes(aligned.error)) issues.unshift(aligned.error);
@@ -713,12 +756,13 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             if (aligned.error) return { ok: false, shown: false, error: aligned.error, issues, ...info, ...runnability, ...(keptSpec ? { list_spec: keptSpec } : {}) };
             const parsed = visibleDraft(aligned.sequence);
             if (!parsed.draft) return { ok: false, shown: false, error: parsed.error, issues, ...info, ...runnability };
-            liveDraft = parsed.draft;
-            hooks?.onDraft?.(parsed.draft);
-            if (keptSpec && homework && ready.sessionId && ready.homeworkMemory) {
-              homework = { ...homework, listSpec: keptSpec };
+            lastDefinition = aligned.sequence;
+            if (homework && ready.sessionId && ready.homeworkMemory) {
+              homework = { ...homework, sequence: aligned.sequence, ...(keptSpec ? { listSpec: keptSpec } : {}) };
               await ready.homeworkMemory.remember(ready.userId, ready.sessionId, homework);
             }
+            liveDraft = parsed.draft;
+            hooks?.onDraft?.(parsed.draft);
             return { ok: true, shown: true, issues, draft: parsed.draft, ...info, ...runnability, ...(keptSpec ? { list_spec: keptSpec } : {}), ...(industryState.key ? { industry_key: industryState.key } : {}) };
           }
           if (playbook === "v2" && (tool.name === "propose_memory_update" || tool.name === "confirm_memory_update")) {
@@ -766,6 +810,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               name: typeof row?.name === "string" ? row.name : null,
               domain: typeof row?.domain === "string" ? row.domain : null,
             });
+            if (/cap reached/i.test(String(research.forModel.note || ""))) researchCapped = true;
             return research.forModel;
           }
           if (playbook === "v2" && tool.name !== "submit_sequences") {
@@ -901,6 +946,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     const textAfter = reply.trim().length;
     console.info(JSON.stringify({
       event: "scout_turn",
+      ...(ready.jobId ? { job: hashJobId(ready.jobId) } : {}),
       text_before: textBefore,
       text_after_claims: textAfterClaims,
       text_after: textAfter,

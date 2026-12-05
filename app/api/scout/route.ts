@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createClient as createSupabase } from "@supabase/supabase-js";
 import { scoutHttpError } from "@/lib/scout/http";
-import { jobKey, netlifyBlobStore, newScoutJob, startBackgroundJob } from "@/lib/scout/jobs";
+import { claimSessionJob, jobKey, netlifyBlobStore, newScoutJob, releaseSessionJob, startBackgroundJob } from "@/lib/scout/jobs";
 import { openScoutTurn } from "@/lib/scout/turn";
 import { scoutPlaybook } from "@/lib/scout/v2/playbook";
 import { publicEnv } from "@/lib/supabase/env";
@@ -54,15 +54,22 @@ export async function POST(request: Request) {
   if ("status" in opened) return json(opened.status, opened.body);
 
   const jobId = randomUUID();
-  const job = newScoutJob(userId);
+  const sessionId = body && typeof body === "object" && typeof (body as { sessionId?: unknown }).sessionId === "string"
+    ? (body as { sessionId: string }).sessionId
+    : "";
+  const job = { ...newScoutJob(userId), ...(sessionId ? { sessionId } : {}) };
   try {
     const store = netlifyBlobStore();
+    if (sessionId && !(await claimSessionJob(store, userId, sessionId, jobId))) {
+      return json(409, { error: "Scout is still replying to your last message." });
+    }
     await store.set(jobKey(userId, jobId), job);
     const started = await startBackgroundJob({ jobId, accessToken, body }, process.env, fetch, {
       origin: new URL(request.url).origin,
       host: request.headers.get("host"),
     });
     if (!started) {
+      if (sessionId) await releaseSessionJob(store, userId, sessionId, jobId);
       await store.set(jobKey(userId, jobId), { ...job, status: "error", phase: "done", error: "Scout could not reply just now. You can fill in the form instead.", manual: true });
       return json(503, scoutHttpError("missing_key").body);
     }

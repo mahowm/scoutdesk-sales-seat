@@ -30,6 +30,7 @@ import {
   readPending,
   stalledTurnAction,
   SCOUT_TRY_AGAIN,
+  tryAgainCopy,
   turnAwaitingReply,
   writePending,
   type JobView,
@@ -209,6 +210,7 @@ export function ScoutChat({
   const [edition, setEdition] = useState<"v1" | "v2" | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [tryAgain, setTryAgain] = useState(false);
+  const [failLine, setFailLine] = useState(SCOUT_TRY_AGAIN);
   const [steps, setSteps] = useState<string[]>([]);
   const [liveDraft, setLiveDraft] = useState<ScoutDraft | null>(null);
   const [draftOpen, setDraftOpen] = useState(false);
@@ -415,7 +417,10 @@ export function ScoutChat({
         inFlight.current = false;
         if (await reconcileHistory()) return "superseded";
         const blocking = typeof job.blocking === "string" && job.blocking.trim() ? job.blocking : undefined;
-        if (decision === "failed") return "failed";
+        if (decision === "failed") {
+          setFailLine(tryAgainCopy(reply || (typeof job.error === "string" ? job.error : "")));
+          return "failed";
+        }
         applyReply(history, {
           reply: reply && !isFailedReply(reply) ? reply : "",
           suggestions: job.suggestions,
@@ -439,6 +444,7 @@ export function ScoutChat({
     setBuilding(false);
     setHomework(false);
     setWaiting(true);
+    setFailLine(SCOUT_TRY_AGAIN);
     setEngineBlock(null);
     inFlight.current = true;
     let paused = false;
@@ -882,7 +888,8 @@ export function ScoutChat({
     const response = await fetch(`/api/scout/jobs/${jobId}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     if (response.status === 404) return "missing";
     if (!response.ok) return "failed";
-    const job = await response.json() as { status?: string };
+    const job = await response.json() as { status?: string; reply?: string; error?: string };
+    setFailLine(tryAgainCopy(typeof job.reply === "string" ? job.reply : job.error));
     if (job.status === "running") return "running";
     if (job.status === "done") return "done";
     if (job.status === "error") return "error";
@@ -1135,7 +1142,7 @@ export function ScoutChat({
         {waiting && !tryAgain && !building && !homework ? <ScoutThinking /> : null}
         {tryAgain ? (
           <div className="grid justify-items-start gap-2">
-            <p className="text-sm text-muted">{SCOUT_TRY_AGAIN}</p>
+            <p className="text-sm text-muted">{failLine}</p>
             <Button
               type="button"
               onClick={() => {

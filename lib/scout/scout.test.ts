@@ -7,8 +7,9 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic, toolRoundCap, WORDS_ROUND_MS } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
+import { signalWithTimeout } from "@/lib/scout/abort";
 import { turnClock, TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
-import { backgroundFunctionUrl, backgroundHostAllowed, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
+import { backgroundFunctionUrl, backgroundHostAllowed, cancelScoutJob, claimSessionJob, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { appendDraftFence, exclusionLabel, latestStoredDraft, parseStoredDraft, splitDraftSteps, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { runScoutTurn } from "@/lib/scout/turn";
@@ -675,6 +676,76 @@ test("suggestion chips stay outside the draft panel", () => {
   assert.equal(messages.includes("Lead pipeline draft"), false);
   assert.equal(messages.includes("sticky"), false);
   assert.equal(source.includes('aria-label="Lead pipeline draft"'), true);
+});
+
+test("a cancelled write stops the turn", async () => {
+  const store = memoryStore();
+  let stopped = false;
+  const writer = createJobWriter(store, "job/user-1/job-1", "user-1", () => { stopped = true; });
+  await store.set("job/user-1/job-1", { userId: "user-1", status: "running", phase: "thinking", reply: "", cancelled: true, updatedAt: Date.now() });
+  await writer.progress({ reply: "still going" });
+  assert.equal(stopped, true);
+});
+
+test("a second turn is refused while the first is still running", async () => {
+  const store = memoryStore();
+  const running = { ...newScoutJob("user-1"), status: "running" as const, updatedAt: Date.now() };
+  await store.set("job/user-1/job-1", running);
+  assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-1"), true);
+  assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-2"), false);
+});
+
+test("a page timeout does not abort the turn signal", async () => {
+  const parent = new AbortController();
+  const child = signalWithTimeout(parent.signal, 20);
+  await new Promise((resolve) => child.addEventListener("abort", () => resolve(undefined), { once: true }));
+  assert.equal(child.aborted, true);
+  assert.equal(parent.signal.aborted, false);
+  const follow = new AbortController();
+  const linked = signalWithTimeout(follow.signal, 10_000);
+  follow.abort();
+  assert.equal(linked.aborted, true);
+});
+
+test("cancelling a job aborts the turn", async () => {
+  const store = memoryStore();
+  let aborted = false;
+  let started: () => void = () => undefined;
+  const pending = new Promise<void>((resolve) => { started = resolve; });
+  const running = executeScoutJob({
+    jobId: "job-cancel",
+    accessToken: "token",
+    body: { messages: [{ role: "user", content: "Hello" }], clientId: "c1", sessionId: "session-1" },
+    store,
+    env: { SCOUT_LLM_API_KEY: "test-key", NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon" },
+    fetchImpl: (_url, init) => new Promise((_resolve, reject) => {
+      started();
+      const fail = () => {
+        aborted = true;
+        const err = new Error("aborted");
+        err.name = "AbortError";
+        reject(err);
+      };
+      if (init?.signal?.aborted) fail();
+      else init?.signal?.addEventListener("abort", fail, { once: true });
+    }),
+    supabase: {
+      auth: { getUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) },
+      schema() {
+        return {
+          rpc: async (name: string) => {
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") return { data: { client: {} }, error: null };
+            return { data: null, error: { message: "no" } };
+          },
+        };
+      },
+    } as never,
+  });
+  await pending;
+  assert.equal(await cancelScoutJob(store, "user-1", "job-cancel"), true);
+  await running;
+  assert.equal(aborted, true);
 });
 
 test("a late function start still ends inside the stale window", () => {
