@@ -98,6 +98,9 @@ test("desk client modules do not carry vendor names or admin rpc names", () => {
     for (const needle of FORBIDDEN) {
       if (source.includes(needle)) hits.push(`${path.relative(root, file)} contains ${needle}`);
     }
+    if (/from\s+["']@\/lib\/scout\/vendor-redact["']/.test(source) || /from\s+["']@\/lib\/scout\/save-view["']/.test(source)) {
+      hits.push(`${path.relative(root, file)} imports a server redaction module`);
+    }
   }
   assert.deepEqual(hits, []);
   const guard = [...clientFiles].find((file) => file.endsWith(`${path.sep}lib${path.sep}scout${path.sep}v2${path.sep}guard.ts`));

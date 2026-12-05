@@ -1,4 +1,3 @@
-import "server-only";
 import { appendDraftFence, splitStoredDraft, type ScoutDraft } from "@/lib/scout/v2/draft";
 import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
 import { CLIENT_NOT_RUNNING_LINE } from "@/lib/scout/v2/pipeline-settings";

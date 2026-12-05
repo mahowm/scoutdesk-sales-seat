@@ -17,7 +17,7 @@ import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
 import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";
 import { CLIENT_NOT_RUNNING_LINE, mapRunnability } from "@/lib/scout/v2/pipeline-settings";
 import { loadVersionBuildPlan } from "@/lib/admin/build-plan";
-import { heldLeadLine, heldStepsFrom, issuesFromRunnability, runnabilitySubmitNote } from "@/lib/scout/v2/runnability";
+import { heldLeadLine, heldStepsFrom, issuesFromRunnability, runnabilitySubmitNote, spendRuleLines } from "@/lib/scout/v2/runnability";
 import { staffPlainReason, stepsStillToConnect } from "@/lib/scout/v2/pipeline-settings";
 import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
 import { buildV2Tools, stepTypeRunnabilityClause } from "@/lib/scout/v2/tools";
@@ -666,7 +666,24 @@ test("needs-building and waiting steps save and submit, and the result keeps eve
     { step_key: "s_team", status: "runs_now", client_label: "Assign to a BDM", reason: "No engine step runs this. Your team carries it out.", team: true },
   ]);
   assert.deepEqual(gaps.map((step) => step.client_label), ["Hiring", "Company in insolvency"]);
-  assert.equal(gaps.every((step) => step.reason === "This step still needs building."), true);
+  assert.equal(gaps.every((step) => step.reason === "We need to build this source before it runs."), true);
+  const hiring = visibleText(renderToStaticMarkup(createElement(BuildPlanList, {
+    steps: [
+      { step_key: "s_hire", status: "needs_build", client_label: "Hiring", reason: "step_needs_build" },
+      { step_key: "s_ins", status: "needs_build", client_label: "Company in insolvency", reason: "" },
+    ],
+  })));
+  assert.match(hiring, /Hiring/);
+  assert.match(hiring, /Company in insolvency/);
+  assert.match(hiring, /We need to build this source before it runs/);
+  const spend = spendRuleLines({
+    warnings: [{ code: "contact_before_fit", level: "spend_rule", message: "g_contacts (find_contacts, reach_out) is before the fit step.", step_key: "g_contacts" }],
+    steps: [{ step_key: "g_contacts", step_type: "find_contacts", lane: "reach_out", client_label: "Find the right person" }],
+  });
+  assert.deepEqual(spend, ["Fix before saving: Find the right person (Find contacts, Reach out) is before the fit step."]);
+  assert.equal(spend.join(" ").includes("g_contacts"), false);
+  assert.equal(spend.join(" ").includes("find_contacts"), false);
+  assert.equal(spend.join(" ").includes("reach_out"), false);
   assert.equal(staging.find((step) => step.step_key === "s_wait")?.status, "pending_connect");
   assert.equal(staging.find((step) => step.step_key === "s_build")?.status, "needs_build");
   assert.equal(staging.find((step) => step.step_key === "s_award")?.status, "runs_now");

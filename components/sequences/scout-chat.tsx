@@ -508,9 +508,36 @@ export function ScoutChat({
     }
   }
 
+  async function releaseFinishedTurn(chat: Array<{ role: string; content: string }>) {
+    if (!turnAwaitingReply(chat)) {
+      setWaiting(false);
+      setTryAgain(false);
+      return;
+    }
+    const pending = readPending(sessionStorage, turnSessionId());
+    let job: JobView | null = null;
+    if (pending?.jobId) {
+      try {
+        job = await jobView(pending.jobId);
+      } catch {
+        job = "failed";
+      }
+    }
+    if (job === "running") {
+      setWaiting(true);
+      return;
+    }
+    inFlight.current = false;
+    setWaiting(false);
+    setHomework(false);
+    setBuilding(false);
+    setTryAgain(true);
+  }
+
   async function resumeChat() {
     historyMode.current = true;
     setBusy(true);
+    try {
     const flagBody = await fetch("/api/scout").then((response) => response.json()).catch(() => ({})) as { playbook?: string };
     const flag = flagBody.playbook === "v2" ? "v2" : "v1";
     const opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession, flag));
@@ -567,13 +594,18 @@ export function ScoutChat({
     if (chat.length === 0) {
       if (legacy) setBanner(legacy);
       setMessages([]);
-      setBusy(false);
-      setBooting(false);
       return;
     }
     setMessages(chat);
-    setBusy(false);
-    setBooting(false);
+    messagesRef.current = chat;
+    await releaseFinishedTurn(chat);
+    } catch {
+      setBanner("Scout could not open this chat.");
+      setTryAgain(true);
+    } finally {
+      setBusy(false);
+      setBooting(false);
+    }
   }
 
   useEffect(() => {
@@ -868,11 +900,11 @@ export function ScoutChat({
         forgetTurn();
         waitingSince.current = null;
         setWaiting(false);
+        setBusy(false);
         setTryAgain(false);
         return;
       }
       if (waitingSince.current == null) waitingSince.current = Date.now();
-      setWaiting(true);
       setTryAgain(false);
       const transcript = messagesRef.current.filter((item) => !(item.role === "assistant" && isFailedReply(item.content)));
       const pending = readPending(sessionStorage, turnSessionId());
@@ -892,7 +924,18 @@ export function ScoutChat({
         waitedMs: Date.now() - (waitingSince.current ?? Date.now()),
         returned,
       });
-      const finished = job === "done" || job === "error";
+      if (job === "error" || job === "failed" || job === "missing") {
+        inFlight.current = false;
+        waitingSince.current = null;
+        setWaiting(false);
+        setBusy(false);
+        setHomework(false);
+        setBuilding(false);
+        setTryAgain(true);
+        return;
+      }
+      const finished = job === "done";
+      if (step === "poll") setWaiting(true);
       if (step === "poll" && pending?.jobId && (!inFlight.current || finished)) {
         inFlight.current = false;
         const { data } = await supabase.auth.getSession();
@@ -914,6 +957,7 @@ export function ScoutChat({
       if (step === "try-again") {
         waitingSince.current = null;
         setWaiting(false);
+        setBusy(false);
         setTryAgain(true);
         return;
       }
@@ -1015,7 +1059,7 @@ export function ScoutChat({
             <Button type="button" variant="secondary" onClick={() => { setCallOpen((open) => !open); setCallNote(null); }}>Request a call</Button>
           ) : null}
           {historyFlag ? (
-            <button type="button" className="text-sm text-muted underline disabled:opacity-50" disabled={busy || booting} onClick={() => setConfirmNew(true)}>Start a new lead pipeline</button>
+            <button type="button" className="text-sm text-muted underline disabled:opacity-50" disabled={booting} onClick={() => setConfirmNew(true)}>Start a new lead pipeline</button>
           ) : null}
           {liveDraft && !draftOpen ? (
             <button type="button" className="hidden text-sm text-muted underline md:inline" onClick={() => setDraftOpen(true)}>Show lead pipeline</button>

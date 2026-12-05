@@ -90,12 +90,72 @@ export function blockingWarningCount(data: unknown): number {
   return warningItems(data).filter(isSpendWarning).length;
 }
 
+const LANE_LABEL: Record<string, string> = {
+  buying_moments: "Buying moments",
+  get_to_know_them: "Get to know them",
+  good_fit: "Good fit",
+  reach_out: "Reach out",
+};
+
+const TYPE_LABEL: Record<string, string> = {
+  find_contacts: "Find contacts",
+  qualify: "Check the fit",
+  assign_bdm: "Assign to a BDM",
+  company_check: "Company check",
+  research: "Research",
+  signal: "Signal",
+  watchlist: "Watchlist",
+  email_draft: "Email draft",
+  linkedin_draft: "LinkedIn draft",
+  call_brief: "Call brief",
+  wait: "Wait",
+  branch: "Branch",
+  stop: "Finish",
+};
+
+function stepRows(data: unknown): Array<{ key: string; type: string; lane: string; label: string }> {
+  const row = record(data);
+  const listed = Array.isArray(row?.steps) ? row.steps : [];
+  const out: Array<{ key: string; type: string; lane: string; label: string }> = [];
+  for (const item of listed) {
+    const step = record(item);
+    if (!step) continue;
+    out.push({
+      key: text(step.step_key) || text(step.key),
+      type: text(step.step_type) || text(step.type),
+      lane: text(step.lane),
+      label: text(step.client_label),
+    });
+  }
+  return out;
+}
+
+/** Engine keys in a spend-rule sentence become the step's display name. */
+export function plainSpendMessage(message: string, data: unknown): string {
+  const replacements: Array<[string, string]> = [];
+  for (const step of stepRows(data)) {
+    const label = step.label || TYPE_LABEL[step.type] || "";
+    if (step.key && label) replacements.push([step.key, label]);
+  }
+  for (const [key, label] of Object.entries(TYPE_LABEL)) replacements.push([key, label]);
+  for (const [key, label] of Object.entries(LANE_LABEL)) replacements.push([key, label]);
+  replacements.sort((left, right) => right[0].length - left[0].length);
+  let text = message;
+  const used = new Set<string>();
+  for (const [key, label] of replacements) {
+    if (!key || used.has(key)) continue;
+    used.add(key);
+    text = text.replace(new RegExp(`\\b${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "g"), label);
+  }
+  return text.replace(/[ ]{2,}/g, " ").trim();
+}
+
 /** Staff and Scout see this as something to fix. Info warnings are not included. */
 export function spendRuleLines(data: unknown): string[] {
   const lines: string[] = [];
   for (const item of warningItems(data)) {
     if (!isSpendWarning(item)) continue;
-    const message = item.message || "Paid contact lookup comes before the fit step.";
+    const message = plainSpendMessage(item.message || "Paid contact lookup comes before the fit step.", data);
     pushUnique(lines, /^fix before saving/i.test(message) ? message : `Fix before saving: ${message}`);
   }
   return lines;

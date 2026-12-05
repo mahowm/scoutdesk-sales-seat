@@ -23,7 +23,7 @@ import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { BuildPlanList, RunnabilityStatusChip } from "@/components/admin/runnability-notice";
 import { IntakeEditor, IntakeLine } from "@/components/sequences/intake-line";
 import { intakeFromStaffSave, type PipelineIntake } from "@/lib/sequences/intake";
-import { mapRunnability, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
+import { mapRunnability, withPlainStepReasons, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
 import { loadVersionRunnability, spendRuleLines } from "@/lib/scout/v2/runnability";
 import { getSeqVocabulary } from "@/lib/scout/v2/vocabulary";
 import {
@@ -193,7 +193,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         </ul>
       ) : <p className="text-sm text-muted">No labelled changes.</p>}
       {spendRuleLines(runnability).map((line) => <Notice key={line} tone="warn">{line}</Notice>)}
-      {buildPlan ? <BuildPlanList steps={buildPlan} heldByStep={heldByStep} /> : null}
+      {buildPlan ? <BuildPlanList steps={withPlainStepReasons(buildPlan, runnability)} heldByStep={heldByStep} /> : null}
       {intake && sequenceId ? (
         <section className="card grid gap-2 p-4">
           <h2 className="font-semibold">New leads a day</h2>

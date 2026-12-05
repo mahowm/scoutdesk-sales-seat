@@ -179,8 +179,19 @@ export function staffPlainReason(reason: string): string | null {
 
 const PLAIN_STEP_GAP: Record<Exclude<RunnabilityStatus, "runs_now">, string> = {
   pending_connect: "This step is waiting to connect.",
-  needs_build: "This step still needs building.",
+  needs_build: "We need to build this source before it runs.",
 };
+
+/** Prefer a plain runnability reason when the build-plan line is empty or full of engine keys. */
+export function withPlainStepReasons(plan: StepRunnabilityInfo[], engine: unknown): StepRunnabilityInfo[] {
+  const extra = mapRunnability(engine);
+  return plan.map((step) => {
+    if (staffPlainReason(step.reason)) return step;
+    const match = extra.find((item) => item.step_key === step.step_key);
+    if (match && staffPlainReason(match.reason)) return { ...step, reason: match.reason };
+    return { ...step, reason: "" };
+  });
+}
 
 /** The build list shows steps that are not running yet, with a plain reason when the engine sent none. */
 export function stepsStillToConnect(steps: StepRunnabilityInfo[]): StepRunnabilityInfo[] {

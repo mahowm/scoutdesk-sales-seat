@@ -22,7 +22,10 @@ export function BuildPlanList({
       <h3 className="font-semibold">Steps still to connect or build</h3>
       <ul className="grid gap-2">
         {shown.map((step) => {
-          const reason = staffPlainReason(step.reason);
+          const reason = staffPlainReason(step.reason)
+            || (step.status === "pending_connect"
+              ? "This step is waiting to connect."
+              : "We need to build this source before it runs.");
           const held = heldByStep[step.step_key] ?? 0;
           return (
             <li key={step.step_key}>

@@ -1,4 +1,3 @@
-import "server-only";
 import { buildProgress, type ShownLane } from "@/lib/scout/build-view";
 import { stripForClient } from "@/lib/scout/vendor-redact";
 
