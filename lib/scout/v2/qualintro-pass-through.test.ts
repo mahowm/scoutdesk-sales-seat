@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createElement, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { RunnabilityStatusChip } from "@/components/admin/runnability-notice";
+import { BuildPlanList, RunnabilityStatusChip } from "@/components/admin/runnability-notice";
 import { ClientChatSurface } from "@/components/sequences/scout-chat";
 import { jobKey, readScoutJob, scoutJobResponse, storedAssistantContent } from "@/lib/scout/jobs";
 import { isFailedReply } from "@/lib/scout/recover";
@@ -16,7 +16,8 @@ import { splitStoredDraft } from "@/lib/scout/v2/draft";
 import { clientSurfaceLeak, guardClientText } from "@/lib/scout/v2/guard";
 import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";
 import { CLIENT_NOT_RUNNING_LINE, mapRunnability } from "@/lib/scout/v2/pipeline-settings";
-import { issuesFromRunnability, runnabilitySubmitNote } from "@/lib/scout/v2/runnability";
+import { heldLeadLine, heldStepsFrom, issuesFromRunnability, loadVersionBuildPlan, runnabilitySubmitNote } from "@/lib/scout/v2/runnability";
+import { staffPlainReason } from "@/lib/scout/v2/pipeline-settings";
 import { buildV2Tools, stepTypeRunnabilityClause } from "@/lib/scout/v2/tools";
 import { fallbackVocabulary, resetSeqVocabularyCacheForTests, vocabularyFromPayload } from "@/lib/scout/v2/vocabulary";
 import type { ScoutStore } from "@/lib/scout/idempotency";
@@ -87,6 +88,7 @@ function runnabilityResult(name: string, submittable: boolean) {
       has_engine_hook: step.step_type !== "assign_bdm",
       handled_by: "engine",
       needs_source: step.step_type === "signal",
+      state: "needs_build",
       runnable: false,
       runnable_now: false,
       runnable_pending: false,
@@ -112,19 +114,19 @@ test("vocabulary keeps step_type_runnability and still parses when it is absent"
   const withField = vocabularyFromPayload({
     step_types: ["signal", "assign_bdm"],
     step_type_runnability: {
-      signal: { has_engine_hook: true, handled_by: "engine", needs_source: true, runnable_now: false, reason: "The signal switch is off." },
-      assign_bdm: { has_engine_hook: false, handled_by: "your_team", needs_source: false, runnable_now: true, reason: "Your team handles this step." },
+      signal: { has_engine_hook: true, handled_by: "engine", needs_source: true, runs_now: false, reason: "The signal switch is off." },
+      assign_bdm: { has_engine_hook: false, handled_by: "your_team", needs_source: false, runs_now: true, reason: "Your team handles this step." },
     },
   });
   assert.equal(withField?.step_type_runnability?.signal.has_engine_hook, true);
   assert.equal(withField?.step_type_runnability?.signal.needs_source, true);
-  assert.equal(withField?.step_type_runnability?.signal.runnable_now, false);
+  assert.equal(withField?.step_type_runnability?.signal.runs_now, false);
   assert.equal(withField?.step_type_runnability?.signal.reason, "The signal switch is off.");
   assert.equal(withField?.step_type_runnability?.assign_bdm.handled_by, "your_team");
-  assert.equal(withField?.step_type_runnability?.assign_bdm.runnable_now, true);
+  assert.equal(withField?.step_type_runnability?.assign_bdm.runs_now, true);
   const clause = stepTypeRunnabilityClause(withField || fallbackVocabulary());
   assert.match(clause, /step_type_runnability/);
-  assert.match(clause, /runnable_now false/);
+  assert.match(clause, /runs_now false/);
   const tools = buildV2Tools(withField || fallbackVocabulary());
   assert.equal(String(tools.find((tool) => tool.name === "update_draft")?.description).includes("step_type_runnability"), false);
   assert.match(String(tools.find((tool) => tool.name === "update_draft")?.description), /48-hour setup/);
@@ -143,7 +145,7 @@ test("a PT422 payload maps to per-step statuses and does not ask Scout to change
   assert.equal(isFailedReply(note || ""), false);
   const mapped = mapRunnability(runnabilityResult("qualintro-0002.json", false));
   assert.deepEqual(mapped.map((item) => item.step_key), ["site_work", "site_check"]);
-  assert.equal(mapped.every((item) => item.status === "needs_building"), true);
+  assert.equal(mapped.every((item) => item.status === "needs_build"), true);
   const issues = issuesFromRunnability(runnabilityResult("qualintro-0002.json", false));
   assert.equal(issues.join(" ").includes("internal.optional"), false);
   assert.equal(issues.join(" ").includes("mark it optional"), false);
@@ -291,7 +293,7 @@ test("Qualintro drafts feed seq_step_runnability warnings into Scout's issues", 
     assert.equal("notices" in result.body, false);
     const run = told?.runnability as Array<{ step_key: string; status: string }>;
     assert.deepEqual(run.map((step) => step.step_key), documentedSteps(name).map((step) => step.step_key));
-    assert.equal(run.every((step) => step.status === "needs_building"), true);
+    assert.equal(run.every((step) => step.status === "needs_build"), true);
     assert.deepEqual(told?.warnings, [CLIENT_NOT_RUNNING_LINE]);
     assert.equal(JSON.stringify(told).includes("not_connected"), false);
     assert.equal((result.body.reply || "").includes(GENERIC), false);
@@ -334,7 +336,7 @@ test("a Qualintro save shows plain warnings, and a PT422 submit names the steps"
   assert.equal(told?.ok, true);
   assert.equal(told?.submitted, true);
   const statuses = told?.runnability as Array<{ step_key: string; status: string }>;
-  assert.equal(statuses.some((step) => step.step_key === "salesperson_in_post" && step.status === "needs_building"), true);
+  assert.equal(statuses.some((step) => step.step_key === "salesperson_in_post" && step.status === "needs_build"), true);
   assert.equal(JSON.stringify(told).includes("seq_step_not_runnable"), false);
   assert.equal(refusedResult.body.blocking, undefined);
   assert.equal(refusedResult.body.handoff, true);
@@ -410,7 +412,7 @@ test("the client chat, stored reply and draft hide issue text that Scout still r
     assert.equal(issues.includes(leak), true, leak);
   }
   const statuses = told?.runnability as Array<{ step_key: string; status: string }>;
-  assert.equal(statuses.some((step) => step.step_key === "site_work" && step.status === "needs_building"), true);
+  assert.equal(statuses.some((step) => step.step_key === "site_work" && step.status === "needs_build"), true);
   const reply = result.body.reply || "";
   const stored = storedAssistantContent(reply, result.body.draft ?? null);
   const chat = visibleText(renderToStaticMarkup(ClientChatSurface({
@@ -447,7 +449,7 @@ const SOLAR_DRAFT = {
 
 test("a bare runnability object does not demand another turn, and the words round is reserved", () => {
   assert.equal(toolNeedsAnotherTurn({ runnability: { submittable: true, blocking_steps: [], warnings: [] } }), false);
-  assert.equal(toolNeedsAnotherTurn({ runnability: { blocking_steps: [{ step_key: "m_roof" }] } }), true);
+  assert.equal(toolNeedsAnotherTurn({ runnability: { steps: [{ step_key: "m_roof", state: "needs_build" }] } }), true);
   assert.equal(toolNeedsAnotherTurn({ issues: ["no_sic_codes"] }), true);
   assert.equal(roomForToolRound(0, 100_000), true);
   assert.equal(roomForToolRound(80_000, 100_000), false);
@@ -563,10 +565,10 @@ test("needs-building and waiting steps save and submit, and the result keeps eve
   const definition = fixture(name);
   const mixed = {
     steps: [
-      { step_key: "s_now", runnable_now: true },
-      { step_key: "s_wait", runnable_pending: true, runnable_now: false, runnable: false },
+      { step_key: "s_now", state: "runs_now", client_label: "Award won", reason: "This step runs today." },
+      { step_key: "s_wait", state: "pending_connect", client_label: "Website check", reason: "This connects on its own." },
+      { step_key: "salesperson_in_post", state: "needs_build", client_label: "Salesperson in post", reason: "This step still needs building." },
     ],
-    blocking_steps: [{ step_key: "salesperson_in_post", step_type: "signal", reason: SALESPERSON_REASON }],
   };
   const calls: RpcCall[] = [];
   const harness = turn(name, calls, { name: "submit_sequences", input: { sequences: [definition] } }, salesRpc(calls, {
@@ -578,10 +580,10 @@ test("needs-building and waiting steps save and submit, and the result keeps eve
   assert.equal(told?.ok, true);
   assert.equal(told?.submitted, true);
   assert.equal(told?.error, undefined);
-  assert.deepEqual(told?.runnability, [
+  assert.deepEqual((told?.runnability as Array<{ step_key: string; status: string }>).map((step) => ({ step_key: step.step_key, status: step.status })), [
     { step_key: "s_now", status: "runs_now" },
-    { step_key: "s_wait", status: "waiting_to_connect" },
-    { step_key: "salesperson_in_post", status: "needs_building" },
+    { step_key: "s_wait", status: "pending_connect" },
+    { step_key: "salesperson_in_post", status: "needs_build" },
   ]);
   assert.equal(result.body.handoff, true);
   assert.equal(result.body.blocking, undefined);
@@ -589,8 +591,8 @@ test("needs-building and waiting steps save and submit, and the result keeps eve
   assert.equal(JSON.stringify(created?.args).includes("salesperson_in_post"), true);
   const html = visibleText(renderToStaticMarkup(createElement(Fragment, null,
     createElement(RunnabilityStatusChip, { status: "runs_now" }),
-    createElement(RunnabilityStatusChip, { status: "waiting_to_connect" }),
-    createElement(RunnabilityStatusChip, { status: "needs_building" }),
+    createElement(RunnabilityStatusChip, { status: "pending_connect" }),
+    createElement(RunnabilityStatusChip, { status: "needs_build" }),
   )));
   assert.match(html, /Runs now/);
   assert.match(html, /Waiting to connect/);
@@ -598,5 +600,35 @@ test("needs-building and waiting steps save and submit, and the result keeps eve
   assert.equal(html.includes("seq_step_not_runnable"), false);
   assert.equal(html.includes("not_connected"), false);
   assert.equal(html.includes("apollo"), false);
+  const plan = mapRunnability({
+    steps: [
+      { step_key: "s_now", state: "runs_now", client_label: "Award won", reason: "This step runs today." },
+      { step_key: "s_wait", state: "pending_connect", client_label: "Website check", reason: "This connects on its own." },
+      { step_key: "s_build", state: "needs_build", client_label: "Roof check", reason: "apollo is not connected.", needs_build: [{ code: "apollo", source_key: "provider:apollo" }] },
+    ],
+  });
+  assert.equal(staffPlainReason("apollo is not connected."), null);
+  assert.equal(staffPlainReason("This connects on its own."), "This connects on its own.");
+  const list = visibleText(renderToStaticMarkup(createElement(BuildPlanList, {
+    steps: plan,
+    heldByStep: { s_build: 14 },
+  })));
+  assert.match(list, /Steps still to connect or build/);
+  assert.match(list, /Runs now/);
+  assert.match(list, /Waiting to connect/);
+  assert.match(list, /Needs building/);
+  assert.match(list, /This connects on its own/);
+  assert.match(list, /14 leads waiting at this step/);
+  assert.equal(list.includes("apollo"), false);
+  assert.equal(list.includes("provider:apollo"), false);
+  assert.equal(list.includes("s_build"), false);
+  assert.equal(heldLeadLine(1), "1 lead waiting at this step");
+  assert.deepEqual(heldStepsFrom({ by_step: [{ sequence_id: "seq", step_key: "s_build", held_leads: 14, reason: "Waiting until apollo is connected." }] }), [
+    { sequenceId: "seq", stepKey: "s_build", heldLeads: 14 },
+  ]);
+  const missing = await loadVersionBuildPlan({
+    schema: () => ({ rpc: async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function sales.admin_version_build_plan" } }) }),
+  } as never, "ver-1");
+  assert.equal(missing, null);
   resetSeqVocabularyCacheForTests();
 });

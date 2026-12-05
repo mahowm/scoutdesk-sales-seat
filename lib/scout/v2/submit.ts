@@ -1,4 +1,5 @@
 import type { HandoffSequence } from "@/lib/scout/handoff";
+import { SCOUT_INTAKE_DEFAULT, SCOUT_INTAKE_MAX, wholeIntake } from "@/lib/sequences/intake";
 import { audienceAgreementIssue, normaliseListSpec } from "@/lib/scout/v2/list-spec";
 import {
   DEFAULT_MATCH_STRICTNESS,
@@ -251,6 +252,18 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
   if (agreement) issues.push(agreement);
 
   const internal = { ...(asRecord(coerceInternalSettings(sequence.internal_settings)) ?? {}) };
+  let intake = SCOUT_INTAKE_DEFAULT;
+  if (kept("daily_intake_limit")) {
+    const stored = wholeIntake(explicit?.daily_intake_limit, SCOUT_INTAKE_MAX);
+    if (stored !== null) intake = stored;
+  } else if (pipelineIn.daily_intake_limit == null || pipelineIn.daily_intake_limit === "") {
+    defaults.push("daily_intake_limit");
+  } else {
+    const sent = wholeIntake(pipelineIn.daily_intake_limit, SCOUT_INTAKE_MAX);
+    if (sent === null) return rejected(sequence, "daily_intake_limit must be a whole number from 0 to 1000.");
+    intake = sent;
+  }
+  pipelineSettings.daily_intake_limit = intake;
   if (defaults.length) internal.defaults_applied = defaults;
   if (kept("match_strictness") && explicit?.match_strictness === "strict") internal.staff_strict_preserved = true;
 

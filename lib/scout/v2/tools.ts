@@ -27,6 +27,7 @@ export const pipelineSettingsSchema = {
   properties: {
     refuse_insolvent: { type: "boolean" },
     match_strictness: { type: "string", enum: [...SCOUT_MATCH_STRICTNESS] },
+    daily_intake_limit: { type: "integer", minimum: 0, maximum: 1000 },
   },
 } as const;
 
@@ -97,7 +98,7 @@ export function stepTypeRunnabilityClause(vocabulary: SeqVocabulary): string {
   if (!map) return "";
   const parts = Object.entries(map).map(([type, row]) => {
     const reason = row.reason ? ` ${row.reason}` : "";
-    return `${type} has_engine_hook ${row.has_engine_hook} handled_by ${row.handled_by} needs_source ${row.needs_source} runnable_now ${row.runnable_now}.${reason}`;
+    return `${type} has_engine_hook ${row.has_engine_hook} handled_by ${row.handled_by} needs_source ${row.needs_source} runs_now ${row.runs_now}.${reason}`;
   });
   return parts.length ? ` step_type_runnability: ${parts.join(" ")}` : "";
 }
@@ -126,7 +127,7 @@ export function buildV2Tools(vocabulary: SeqVocabulary = fallbackVocabulary()) {
   };
   const submit = {
     ...SUBMIT_SEQUENCES_TOOL,
-    description: `Save the one lead pipeline the client has just confirmed. Step type is one of: ${vocabulary.step_types.join(", ")}. watchlist is the audience-led start and belongs in buying_moments, with internal.audience. Exclusion steps must carry role suppressor. settings.start_mode is event_led or audience_led. settings.watchlist_action is wait_for_signal or enrich_now, and only for audience_led. settings.pipeline_settings.refuse_insolvent is true or false. settings.pipeline_settings.match_strictness is events_only, signals_only or open. Never send strict. When refuse_insolvent is true, include a signal step with key x_insolvency, role suppressor and the client label for leaving out companies in insolvency. The portal attaches that step's sources only when they are active. settings.qualification_rules.list_spec is the target list: sector codes, areas, company types, age, size and exclusions. Do not send tier keys. internal_settings.source_notes is an object { note } or an array of strings, never a bare string. internal_settings.coverage is the staff note { level, weak_steps, fallback, note }. List each source ref or directory code once per step. Call this once. Do not say anything is saved until this tool returns ok. A step that is not connected yet is still a valid choice. Never mention connection status.`,
+    description: `Save the one lead pipeline the client has just confirmed. Step type is one of: ${vocabulary.step_types.join(", ")}. watchlist is the audience-led start and belongs in buying_moments, with internal.audience. Exclusion steps must carry role suppressor. settings.start_mode is event_led or audience_led. settings.watchlist_action is wait_for_signal or enrich_now, and only for audience_led. settings.pipeline_settings.refuse_insolvent is true or false. settings.pipeline_settings.match_strictness is events_only, signals_only or open. Never send strict. settings.pipeline_settings.daily_intake_limit is a whole number from 0 to 1000. The usual number is 50. 0 pauses intake. Only send it when the client asks for a different number. When refuse_insolvent is true, include a signal step with key x_insolvency, role suppressor and the client label for leaving out companies in insolvency. The portal attaches that step's sources only when they are active. settings.qualification_rules.list_spec is the target list: sector codes, areas, company types, age, size and exclusions. Do not send tier keys. internal_settings.source_notes is an object { note } or an array of strings, never a bare string. internal_settings.coverage is the staff note { level, weak_steps, fallback, note }. List each source ref or directory code once per step. Call this once. Do not say anything is saved until this tool returns ok. A step that is not connected yet is still a valid choice. Never mention connection status.`,
     input_schema: {
       ...SUBMIT_SEQUENCES_TOOL.input_schema,
       properties: {
@@ -166,7 +167,7 @@ export function buildV2Tools(vocabulary: SeqVocabulary = fallbackVocabulary()) {
     },
     {
       name: "update_draft",
-      description: `Show the draft in the chat. Send client_label or name, audience_summary, steps with client_label, settings.pipeline_settings and settings.qualification_rules.list_spec. Exclusion steps must carry role suppressor. Put industry_key on this call, or on the sequence, when it is one of the active keys. A later call that omits it leaves the recorded key as it is. This does not save the lead pipeline. shown is true only when that draft will appear on screen. If shown is false, do not say a draft is on screen. You may say it is coming. issues lists problems for you, such as an unknown step type or a target-list problem. Tell the client what you did in plain words. Do not quote issue codes. Pick the signal that fits the client, including one that is not connected yet. Never mention connection status. If a step is not running yet, tell the client once: "${CLIENT_NOT_RUNNING_LINE}." Do not name the source.`,
+      description: `Show the draft in the chat. Send client_label or name, audience_summary, steps with client_label, settings.pipeline_settings and settings.qualification_rules.list_spec. Exclusion steps must carry role suppressor. Put industry_key on this call, or on the sequence, when it is one of the active keys. A later call that omits it leaves the recorded key as it is. This does not save the lead pipeline. shown is true only when that draft will appear on screen. If shown is false, do not say a draft is on screen. You may say it is coming. issues lists problems for you, such as an unknown step type, a target-list problem, or a daily intake limit outside 0 to 1000. daily_intake_limit is a whole number from 0 to 1000. The usual number is 50 and 0 pauses intake. Only send it when the client asks for a different number. Tell the client what you did in plain words. Do not quote issue codes. Pick the signal that fits the client, including one that is not connected yet. Never mention connection status. If a step is not running yet, tell the client once: "${CLIENT_NOT_RUNNING_LINE}." Do not name the source.`,
       input_schema: {
         type: "object",
         additionalProperties: true,

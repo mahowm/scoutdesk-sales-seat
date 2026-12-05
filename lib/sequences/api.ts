@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { dailyIntakeLimitArgs, intakeLimitError } from "@/lib/sequences/intake";
 import {
   isMissingSequenceRpc,
   linkCallArgs,
@@ -33,6 +34,7 @@ export const SEQUENCE_RPC = {
   adminReject: "admin_reject_sequence_version",
   connectorQueue: "admin_connector_queue",
   updateConnector: "admin_update_connector_queue",
+  setDailyIntake: "admin_set_daily_intake_limit",
 } as const;
 
 export class SequenceError extends Error {
@@ -287,6 +289,18 @@ export function adminUpdateConnector(supabase: SupabaseClient, input: { id: stri
     p_status: input.status,
     p_note: input.note || null,
   });
+}
+
+export async function setDailyIntakeLimit(
+  supabase: SupabaseClient,
+  input: { sequenceId: string; limit: number; reason: string },
+) {
+  const { data, error } = await supabase.schema("sales").rpc(
+    SEQUENCE_RPC.setDailyIntake,
+    dailyIntakeLimitArgs(input),
+  );
+  if (error) throw new SequenceError(intakeLimitError(error.code, error.message), error.code);
+  return data;
 }
 
 export function staffResumeSequence(supabase: SupabaseClient, sequenceId: string, note: string) {

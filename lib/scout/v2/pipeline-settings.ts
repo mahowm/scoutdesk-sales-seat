@@ -6,6 +6,8 @@
  * Scout may send events_only, signals_only or open. strict is staff-only.
  */
 
+import { SCOUT_INTAKE_MAX, intakeDraftLine, wholeIntake } from "@/lib/sequences/intake";
+
 export const REFUSE_INSOLVENT_FIELD = "refuse_insolvent";
 export const MATCH_STRICTNESS_FIELD = "match_strictness";
 
@@ -73,6 +75,8 @@ export const SALES_PIPELINE_RPC = {
   versionSourceCoverage: "version_source_coverage",
   listSpecValidate: "list_spec_validate",
   seqStepRunnability: "seq_step_runnability",
+  adminVersionBuildPlan: "admin_version_build_plan",
+  adminSeqHeldLeads: "admin_seq_held_leads",
 } as const;
 
 const STRICT_MESSAGE = "strict is not available. Use events_only, signals_only or open.";
@@ -92,6 +96,8 @@ export function draftChoiceLines(settings: unknown): string[] {
   if (match === "events_only" || match === "signals_only" || match === "open" || match === "strict") {
     lines.push(MATCH_CLIENT_LINE[match]);
   }
+  const limit = wholeIntake(pipeline.daily_intake_limit, SCOUT_INTAKE_MAX);
+  if (limit !== null) lines.push(intakeDraftLine(limit));
   return lines;
 }
 
@@ -122,18 +128,22 @@ export function readExplicitPipelineSettings(context: unknown): Record<string, u
 }
 
 /**
- * TODO: SD's final 0136 field names are not in yet.
- * This is the only place the runnability shape is named.
- * runnability[] = { step_key, status }.
+ * The only place the 0136 step state is named.
+ * Each step is { step_key, state, reason }. state is runs_now, pending_connect or needs_build.
  */
-export const RUNNABILITY_STATUSES = ["runs_now", "waiting_to_connect", "needs_building"] as const;
+export const RUNNABILITY_STATUSES = ["runs_now", "pending_connect", "needs_build"] as const;
 export type RunnabilityStatus = (typeof RUNNABILITY_STATUSES)[number];
-export type StepRunnabilityInfo = { step_key: string; status: RunnabilityStatus };
+export type StepRunnabilityInfo = {
+  step_key: string;
+  status: RunnabilityStatus;
+  reason: string;
+  client_label: string;
+};
 
 export const RUNNABILITY_CHIP: Record<RunnabilityStatus, string> = {
   runs_now: "Runs now",
-  waiting_to_connect: "Waiting to connect",
-  needs_building: "Needs building",
+  pending_connect: "Waiting to connect",
+  needs_build: "Needs building",
 };
 
 /** One client line for a step that is not running yet. No source name and no other date. */
@@ -158,47 +168,55 @@ function isRunnabilityStatus(value: string): value is RunnabilityStatus {
   return (RUNNABILITY_STATUSES as readonly string[]).includes(value);
 }
 
+/** A plain reason. Connector codes and engine field names are left off the screen. */
+export function staffPlainReason(reason: string): string | null {
+  const text = reason.trim();
+  if (!text) return null;
+  if (/\b[a-z]+_[a-z0-9_]+\b/.test(text)) return null;
+  if (/\b(apollo|lusha|hunter|brightdata|directory:|provider:|source_key)\b/i.test(text)) return null;
+  return text;
+}
+
 /**
- * The only mapper from an engine payload into the placeholder list.
- * It reads the 0136 fields already published. Unrecognised fields are ignored.
+ * The only mapper from a runnability or build-plan payload.
+ * It reads `state` and `reason` on each step. Other fields are ignored.
  */
 export function mapRunnability(engine: unknown): StepRunnabilityInfo[] {
   const row = record(engine);
-  const ranked = new Map<string, RunnabilityStatus>();
-  const rank: Record<RunnabilityStatus, number> = { runs_now: 0, waiting_to_connect: 1, needs_building: 2 };
-  const put = (key: string, status: RunnabilityStatus) => {
+  const ranked = new Map<string, StepRunnabilityInfo>();
+  const rank: Record<RunnabilityStatus, number> = { runs_now: 0, pending_connect: 1, needs_build: 2 };
+  const put = (key: string, status: RunnabilityStatus, reason: string, label: string) => {
     const current = ranked.get(key);
-    if (!current || rank[status] >= rank[current]) ranked.set(key, status);
+    if (current && rank[status] < rank[current.status]) return;
+    ranked.set(key, {
+      step_key: key,
+      status,
+      reason: reason || current?.reason || "",
+      client_label: label || current?.client_label || "",
+    });
   };
-  const takePlaceholder = (value: unknown) => {
+  const takeSteps = (value: unknown) => {
     if (!Array.isArray(value)) return;
     for (const item of value) {
       const step = record(item);
       const key = typeof step?.step_key === "string" ? step.step_key.trim() : "";
-      const status = typeof step?.status === "string" ? step.status.trim() : "";
-      if (key && isRunnabilityStatus(status)) put(key, status);
+      const raw = typeof step?.state === "string" ? step.state.trim() : typeof step?.status === "string" ? step.status.trim() : "";
+      if (!key || !isRunnabilityStatus(raw)) continue;
+      const reason = typeof step?.reason === "string" ? step.reason.trim() : "";
+      const label = typeof step?.client_label === "string" ? step.client_label.trim() : "";
+      put(key, raw, reason, label);
     }
   };
-  takePlaceholder(engine);
-  if (row) takePlaceholder(row.runnability);
-  if (row && Array.isArray(row.steps)) {
-    for (const item of row.steps) {
-      const step = record(item);
-      const key = typeof step?.step_key === "string" ? step.step_key.trim() : "";
-      if (!key) continue;
-      if (step?.runnable_now === true) put(key, "runs_now");
-      else if (step?.runnable_pending === true) put(key, "waiting_to_connect");
-      else if (step?.runnable === false) put(key, "needs_building");
-    }
+  takeSteps(engine);
+  if (row) {
+    takeSteps(row.runnability);
+    takeSteps(row.steps);
+    const nested = record(row.runnability);
+    if (nested) takeSteps(nested.steps);
+    const plan = record(row.build_plan);
+    if (plan) takeSteps(plan.steps);
   }
-  if (row && Array.isArray(row.blocking_steps)) {
-    for (const item of row.blocking_steps) {
-      const step = record(item);
-      const key = typeof step?.step_key === "string" ? step.step_key.trim() : "";
-      if (key) put(key, "needs_building");
-    }
-  }
-  return [...ranked.entries()].map(([step_key, status]) => ({ step_key, status }));
+  return [...ranked.values()];
 }
 
 function record(value: unknown): Record<string, unknown> | null {

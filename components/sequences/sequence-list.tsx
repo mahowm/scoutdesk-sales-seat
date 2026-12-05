@@ -23,6 +23,7 @@ import {
   startModeLabel,
   canEditFlag,
 } from "@/lib/sequences/model";
+import { IntakeLine } from "@/components/sequences/intake-line";
 import { clientSetupLine } from "@/lib/scout/v2/setup";
 
 export function SequenceList() {
@@ -125,6 +126,7 @@ export function SequenceList() {
                 {clientSetupLine({ setting_up: card.setting_up, setup_estimate: card.setup_estimate }) ? (
                   <p className="mt-1 text-sm text-muted">{clientSetupLine({ setting_up: card.setting_up, setup_estimate: card.setup_estimate })}</p>
                 ) : null}
+                <IntakeLine intake={card.intake} />
                 {card.audience_summary ? <p className="mt-2 text-sm">{card.audience_summary}</p> : null}
                 <p className="mt-3 text-sm text-muted">
                   {card.step_count} {card.step_count === 1 ? "step" : "steps"}

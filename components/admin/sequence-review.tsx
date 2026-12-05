@@ -18,9 +18,12 @@ import {
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { INSOLVENCY_INACTIVE_LINE, INSOLVENCY_STEP_KEY } from "@/lib/scout/v2/pipeline-settings";
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
-import { RunnabilityStatusChip } from "@/components/admin/runnability-notice";
+import { BuildPlanList, RunnabilityStatusChip } from "@/components/admin/runnability-notice";
+import { IntakeEditor, IntakeLine } from "@/components/sequences/intake-line";
+import { setDailyIntakeLimit } from "@/lib/sequences/api";
+import type { PipelineIntake } from "@/lib/sequences/intake";
 import { mapRunnability, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
-import { loadVersionRunnability } from "@/lib/scout/v2/runnability";
+import { loadHeldSteps, loadVersionBuildPlan, loadVersionRunnability } from "@/lib/scout/v2/runnability";
 import { getSeqVocabulary } from "@/lib/scout/v2/vocabulary";
 import {
   loadVersionSourceCoverage,
@@ -67,6 +70,9 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   const [snapshot, setSnapshot] = useState<ThinCoverage | null>(null);
   const [insolvencySourcesActive, setInsolvencySourcesActive] = useState(false);
   const [runnability, setRunnability] = useState<Record<string, unknown> | null>(null);
+  const [buildPlan, setBuildPlan] = useState<StepRunnabilityInfo[] | null>(null);
+  const [heldByStep, setHeldByStep] = useState<Record<string, number>>({});
+  const [intake, setIntake] = useState<PipelineIntake | null>(null);
   const [reviewRaw, setReviewRaw] = useState<unknown[]>([]);
   const [diff, setDiff] = useState<DiffLine[]>([]);
   const [showSources, setShowSources] = useState(false);
@@ -90,7 +96,9 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         const review = parseVersion(row.review_version);
         const base = parseVersion(row.base_version);
         const sequence = asRecord(row.sequence);
-        setSequenceId(typeof sequence.sequence_id === "string" ? sequence.sequence_id : card?.sequence_id || "");
+        const nextSequenceId = typeof sequence.sequence_id === "string" ? sequence.sequence_id : card?.sequence_id || "";
+        setSequenceId(nextSequenceId);
+        setIntake(card?.intake ?? null);
         setStatus(typeof sequence.status === "string" ? sequence.status : card?.status || "");
         setTitle(card ? displayTitle(card) : "Lead pipeline");
         setRefLine(card ? refVersion(card) : "");
@@ -101,6 +109,15 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         setLiveCoverage(null);
         void loadVersionSourceCoverage(supabase, versionId).then((next) => setLiveCoverage(next));
         void loadVersionRunnability(supabase, versionId).then((next) => setRunnability(next));
+        void loadVersionBuildPlan(supabase, versionId).then((next) => setBuildPlan(next));
+        void loadHeldSteps(supabase, nextSequenceId || null).then((rows) => {
+          const counts: Record<string, number> = {};
+          for (const row of rows) {
+            if (nextSequenceId && row.sequenceId && row.sequenceId !== nextSequenceId) continue;
+            counts[row.stepKey] = (counts[row.stepKey] ?? 0) + row.heldLeads;
+          }
+          setHeldByStep(counts);
+        });
         void getSeqVocabulary(supabase).then((vocabulary) => setInsolvencySourcesActive(vocabulary.insolvency_sources_active));
         if (review) {
           setSteps(review.steps);
@@ -171,6 +188,22 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           {diff.map((line) => <li key={`${line.kind}-${line.text}`}>{line.kind === "link" ? line.text : `${line.kind}: ${line.text}`}</li>)}
         </ul>
       ) : <p className="text-sm text-muted">No labelled changes.</p>}
+      {buildPlan ? <BuildPlanList steps={buildPlan} heldByStep={heldByStep} /> : null}
+      {intake && sequenceId ? (
+        <section className="card grid gap-2 p-4">
+          <h2 className="font-semibold">New leads a day</h2>
+          <IntakeLine intake={intake} staff />
+          <IntakeEditor
+            intake={intake}
+            disabled={busy}
+            onSave={async (limit, reason) => {
+              await setDailyIntakeLimit(supabase, { sequenceId, limit, reason });
+              setMessage("Daily limit saved.");
+              load();
+            }}
+          />
+        </section>
+      ) : null}
       <PipelineStaffSummary
         settings={settings}
         internal={internal}
@@ -180,7 +213,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
       />
       <div className="grid gap-3 lg:grid-cols-2">
         <StepColumn title="Live" steps={baseSteps} raw={[]} showSources={false} insolvencySourcesActive={insolvencySourcesActive} statuses={[]} />
-        <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} insolvencySourcesActive={insolvencySourcesActive} statuses={mapRunnability(runnability)} />
+        <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} insolvencySourcesActive={insolvencySourcesActive} statuses={buildPlan ?? mapRunnability(runnability)} />
       </div>
 
       {mayEdit ? (

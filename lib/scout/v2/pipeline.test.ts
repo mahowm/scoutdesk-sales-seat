@@ -15,7 +15,7 @@ import {
   withCoverageSnapshot,
   type CoverageStep,
 } from "@/lib/scout/v2/coverage";
-import { profileQuestions } from "@/lib/scout/v2/pipeline-settings";
+import { draftChoiceLines, profileQuestions } from "@/lib/scout/v2/pipeline-settings";
 import { searchSignals } from "@/lib/scout/v2/signals";
 import { alignHandoff, V2_STEP_TYPES } from "@/lib/scout/v2/submit";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
@@ -52,10 +52,11 @@ test("alignHandoff fills defaults, rejects bad enums, and keeps staff strict", (
     steps: [signal("s_award", "main", "New contract won")],
   });
   assert.equal(filled.error, null);
-  const pipeline = (filled.sequence.settings as { pipeline_settings: { refuse_insolvent: boolean; match_strictness: string } }).pipeline_settings;
+  const pipeline = (filled.sequence.settings as { pipeline_settings: { refuse_insolvent: boolean; match_strictness: string; daily_intake_limit: number } }).pipeline_settings;
   assert.equal(pipeline.refuse_insolvent, true);
   assert.equal(pipeline.match_strictness, "signals_only");
-  assert.deepEqual((filled.sequence.internal_settings as { defaults_applied: string[] }).defaults_applied, ["refuse_insolvent", "match_strictness"]);
+  assert.deepEqual((filled.sequence.internal_settings as { defaults_applied: string[] }).defaults_applied, ["refuse_insolvent", "match_strictness", "daily_intake_limit"]);
+  assert.equal(pipeline.daily_intake_limit, 50);
   assert.equal(alignHandoff({ settings: { pipeline_settings: { match_strictness: "events_only", refuse_insolvent: true } }, steps: [signal("s1", "main", "Hiring")] }).error, null);
   assert.match(alignHandoff({ settings: { pipeline_settings: { match_strictness: "strict", refuse_insolvent: true } }, steps: [signal("s1", "main", "Hiring")] }).error || "", /strict is not available/);
   assert.match(alignHandoff({ settings: { pipeline_settings: { match_strictness: "loose", refuse_insolvent: true } }, steps: [] }).error || "", /match_strictness/);
@@ -363,6 +364,22 @@ test("tool schemas expose the Scout settings and not staff-only strict", () => {
   assert.equal((submit?.description || "").includes("the_gazette"), false);
   const internal = (submit?.input_schema.properties.sequences as { items: { properties: { internal_settings: { properties: Record<string, unknown> } } } }).items.properties.internal_settings.properties;
   assert.equal("coverage" in internal, true);
+  const intake = (updateSettings.pipeline_settings.properties as { daily_intake_limit?: { minimum: number; maximum: number } }).daily_intake_limit;
+  assert.equal(intake?.minimum, 0);
+  assert.equal(intake?.maximum, 1000);
+});
+
+test("daily intake defaults to 50, pauses at 0, and rejects a number above 1000", () => {
+  const paused = alignHandoff({
+    settings: { pipeline_settings: { refuse_insolvent: true, match_strictness: "signals_only", daily_intake_limit: 0 } },
+    steps: [signal("s1", "main", "Hiring")],
+  });
+  assert.equal((paused.sequence.settings as { pipeline_settings: { daily_intake_limit: number } }).pipeline_settings.daily_intake_limit, 0);
+  assert.match(alignHandoff({ settings: { pipeline_settings: { daily_intake_limit: 1001, refuse_insolvent: true } }, steps: [signal("s1", "main", "Hiring")] }).error || "", /0 to 1000/);
+  assert.match(alignHandoff({ settings: { pipeline_settings: { daily_intake_limit: 1.5, refuse_insolvent: true } }, steps: [signal("s1", "main", "Hiring")] }).error || "", /0 to 1000/);
+  const lines = draftChoiceLines({ pipeline_settings: { daily_intake_limit: 50, refuse_insolvent: true, match_strictness: "signals_only" } });
+  assert.match(lines.join(" "), /Up to 50 new leads a day/);
+  assert.equal(lines.join(" ").includes("daily_intake_limit"), false);
 });
 
 test("the client draft, a client notification and the chat reply stay free of staff detail", () => {

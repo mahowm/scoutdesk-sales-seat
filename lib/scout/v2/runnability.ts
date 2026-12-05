@@ -1,4 +1,4 @@
-import { SALES_PIPELINE_RPC, SALES_PIPELINE_RPC_ENABLED } from "@/lib/scout/v2/pipeline-settings";
+import { mapRunnability, SALES_PIPELINE_RPC, SALES_PIPELINE_RPC_ENABLED, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
 import type { RpcClient } from "@/lib/scout/v2/vocabulary";
 import { isMissingSequenceRpc } from "@/lib/sequences/model";
 
@@ -167,5 +167,70 @@ export async function loadStepRunnability(
     return { available: true, issues: [], result };
   } catch {
     return empty;
+  }
+}
+
+export function heldLeadLine(count: number): string {
+  const leads = Math.max(0, Math.floor(count));
+  if (leads === 1) return "1 lead waiting at this step";
+  return `${leads} leads waiting at this step`;
+}
+
+export type HeldStep = { sequenceId: string; stepKey: string; heldLeads: number };
+
+/** Staff counts from sales.admin_seq_held_leads. Empty when the call is missing. */
+export function heldStepsFrom(data: unknown): HeldStep[] {
+  const row = record(data);
+  const list = Array.isArray(row?.by_step) ? row.by_step : [];
+  const steps: HeldStep[] = [];
+  for (const item of list) {
+    const step = record(item);
+    const stepKey = typeof step?.step_key === "string" ? step.step_key.trim() : "";
+    const heldLeads = typeof step?.held_leads === "number" ? step.held_leads : 0;
+    if (!stepKey || heldLeads <= 0) continue;
+    steps.push({
+      sequenceId: typeof step?.sequence_id === "string" ? step.sequence_id : "",
+      stepKey,
+      heldLeads,
+    });
+  }
+  return steps;
+}
+
+/** Null when the function is missing or fails. An empty list means the version has no step states. */
+export async function loadVersionBuildPlan(supabase: RpcClient, versionId: string): Promise<StepRunnabilityInfo[] | null> {
+  if (!SALES_PIPELINE_RPC_ENABLED || !versionId) return null;
+  try {
+    const { data, error } = await supabase.schema("sales").rpc(SALES_PIPELINE_RPC.adminVersionBuildPlan, {
+      p_version_id: versionId,
+    });
+    if (error) {
+      if (!isMissingSequenceRpc(error.code, error.message)) {
+        console.error(`sales.admin_version_build_plan failed: ${(error.code || "").slice(0, 20)}`);
+      }
+      return null;
+    }
+    return mapRunnability(data);
+  } catch {
+    return null;
+  }
+}
+
+/** Empty when the function is missing. Pass no sequence to read every pipeline the caller can see. */
+export async function loadHeldSteps(supabase: RpcClient, sequenceId?: string | null): Promise<HeldStep[]> {
+  if (!SALES_PIPELINE_RPC_ENABLED) return [];
+  try {
+    const args: Record<string, unknown> = {};
+    if (sequenceId) args.p_sequence_id = sequenceId;
+    const { data, error } = await supabase.schema("sales").rpc(SALES_PIPELINE_RPC.adminSeqHeldLeads, args);
+    if (error) {
+      if (!isMissingSequenceRpc(error.code, error.message)) {
+        console.error(`sales.admin_seq_held_leads failed: ${(error.code || "").slice(0, 20)}`);
+      }
+      return [];
+    }
+    return heldStepsFrom(data);
+  } catch {
+    return [];
   }
 }

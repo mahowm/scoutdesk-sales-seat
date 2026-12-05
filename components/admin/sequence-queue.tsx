@@ -6,7 +6,10 @@ import { adminListClients } from "@/lib/admin/api";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
 import { EmptyState, Notice } from "@/components/ui";
-import { adminSequenceQueue } from "@/lib/sequences/api";
+import { BuildPlanList } from "@/components/admin/runnability-notice";
+import { IntakeEditor, IntakeLine } from "@/components/sequences/intake-line";
+import { adminSequenceQueue, setDailyIntakeLimit } from "@/lib/sequences/api";
+import { mapRunnability, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
 import { queueCoverageBadge } from "@/lib/scout/v2/coverage";
 import {
   displayTitle,
@@ -24,6 +27,7 @@ type QueueItem = {
   summary: string;
   own: boolean;
   coverage: "Thin coverage" | "No coverage" | null;
+  buildPlan: StepRunnabilityInfo[];
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -51,6 +55,7 @@ function parseItems(value: unknown): { items: QueueItem[]; counts: unknown } {
       summary: [added ? `${added} added` : "", removed ? `${removed} removed` : "", changed ? `${changed} changed` : ""].filter(Boolean).join(", "),
       own: entry.is_own_submission === true,
       coverage: queueCoverageBadge(entry),
+      buildPlan: mapRunnability(entry.build_plan),
     };
   }).filter((item): item is QueueItem => item !== null && item.versionId !== "");
   return { items, counts: row.counts };
@@ -65,6 +70,7 @@ export function SequenceQueue() {
   const [tabs, setTabs] = useState(queueTabs(null));
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
     void adminListClients(supabase)
@@ -99,7 +105,7 @@ export function SequenceQueue() {
     return () => {
       cancelled = true;
     };
-  }, [clientId, status, supabase]);
+  }, [clientId, reloadToken, status, supabase]);
 
   return (
     <AdminPage title="Lead pipelines" description="Versions waiting for a decision. Approving puts that version live.">
@@ -140,6 +146,22 @@ export function SequenceQueue() {
               {item.summary ? <p className="mt-2 text-sm">{item.summary}</p> : null}
               {item.own ? <p className="mt-2 text-sm">You submitted this. You can still approve it.</p> : null}
             </Link>
+            {item.card.intake || item.buildPlan.length > 0 ? (
+              <div className="card mt-2 p-4">
+                <IntakeLine intake={item.card.intake} staff />
+                {item.card.intake && item.card.sequence_id ? (
+                  <IntakeEditor
+                    intake={item.card.intake}
+                    disabled={loading}
+                    onSave={async (limit, reason) => {
+                      await setDailyIntakeLimit(supabase, { sequenceId: item.card.sequence_id, limit, reason });
+                      setReloadToken((token) => token + 1);
+                    }}
+                  />
+                ) : null}
+                <BuildPlanList steps={item.buildPlan} />
+              </div>
+            ) : null}
           </li>
         ))}
       </ul>

@@ -25,7 +25,7 @@ export type StepTypeRunnability = {
   has_engine_hook: boolean;
   handled_by: string;
   needs_source: boolean;
-  runnable_now: boolean;
+  runs_now: boolean;
   reason: string;
 };
 
@@ -155,7 +155,7 @@ function stepTypeRunnabilityFrom(value: unknown): Record<string, StepTypeRunnabi
       has_engine_hook: row.has_engine_hook === true,
       handled_by: typeof row.handled_by === "string" ? row.handled_by : "",
       needs_source: row.needs_source === true,
-      runnable_now: row.runnable_now === true,
+      runs_now: row.runs_now === true,
       reason: typeof row.reason === "string" ? row.reason : "",
     };
   }

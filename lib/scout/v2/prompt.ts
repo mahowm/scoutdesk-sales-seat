@@ -72,6 +72,7 @@ export function effectivePipelineNote(context: unknown): string {
   if (typeof effective.refuse_insolvent === "boolean") lines.push(`refuse_insolvent: ${effective.refuse_insolvent}`);
   const match = text(effective.match_strictness);
   if (match) lines.push(`match_strictness: ${match}`);
+  if (typeof effective.daily_intake_limit === "number") lines.push(`daily_intake_limit: ${effective.daily_intake_limit}`);
   if (lines.length === 1) return "";
   lines.push("When you save, keep every key that is already stored. Do not say these field names to the client.");
   return lines.join("\n");

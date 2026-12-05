@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { createElement } from "react";
+import { IntakeLine } from "@/components/sequences/intake-line";
+import { dailyIntakeLimitArgs, intakeClientLine, intakeLimitError, parseIntake } from "@/lib/sequences/intake";
 import { notificationHref } from "@/lib/sequences/notifications";
 import {
   SAVE_CONFLICT,
@@ -248,6 +252,47 @@ test("badges and diffs stay on client-facing words", () => {
     "Please shorten the check",
   ]);
   assert.equal(staffSourceLines({ internal: { directory_code: "find_a_tender" }, adapter_status: "needs_adapter" }).length, 2);
+});
+
+test("intake is hidden when missing, and the client line never carries the reason or ref", () => {
+  const without = parseCard({ sequence_id: "s1", ref: "SEQ-1", status: "live" });
+  assert.equal(without?.intake, undefined);
+  const card = parseCard({
+    sequence_id: "s1",
+    ref: "SEQ-1",
+    status: "live",
+    intake: {
+      daily_limit: 50,
+      today_count: 12,
+      remaining: 38,
+      paused: false,
+      limit_reached: false,
+      uk_day: "2026-12-05",
+      resets_at: "2026-12-06T00:00:00.000Z",
+      set_by: "Ada",
+      reason: "Client asked for more",
+      approval_ref: "COMPASS-12",
+    },
+  });
+  assert.ok(card?.intake);
+  assert.equal(intakeClientLine(card!.intake!), "Up to 50 new leads a day, 12 so far today");
+  assert.equal(intakeClientLine({ ...card!.intake!, paused: true, dailyLimit: 0 }), "Paused");
+  assert.equal(intakeClientLine({ ...card!.intake!, paused: false, dailyLimit: 50, limitReached: true, todayCount: 50 }), "Today's limit reached, more from 00:00");
+  const client = renderToStaticMarkup(createElement(IntakeLine, { intake: card!.intake }));
+  assert.match(client, /12 so far today/);
+  assert.equal(client.includes("Client asked for more"), false);
+  assert.equal(client.includes("COMPASS-12"), false);
+  const staff = renderToStaticMarkup(createElement(IntakeLine, { intake: card!.intake, staff: true }));
+  assert.match(staff, /Client asked for more/);
+  assert.match(staff, /COMPASS-12/);
+  assert.equal(parseIntake(null), null);
+  assert.equal(intakeLimitError("42501", "aal2 required"), "Confirm your authenticator, then try again.");
+  assert.equal(intakeLimitError("22023", "daily_intake_limit out of range"), "Enter a whole number from 0 to 100000. 0 pauses intake.");
+  assert.deepEqual(dailyIntakeLimitArgs({ sequenceId: "s1", limit: 80, reason: " Busy week " }), {
+    p_sequence_id: "s1",
+    p_daily_limit: 80,
+    p_reason: "Busy week",
+  });
 });
 
 test("a client card and step keep the setup estimate, and a save does not send staff fields back", () => {
