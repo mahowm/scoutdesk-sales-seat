@@ -209,15 +209,27 @@ export async function finishScoutResearch(input: {
   }
 }
 
-async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("Research timed out.")), ms);
-  });
+async function withTimeout<T>(work: (signal: AbortSignal) => Promise<T>, ms: number, parent?: AbortSignal): Promise<T> {
+  const child = new AbortController();
+  const timer = setTimeout(() => child.abort(), ms);
+  const onParent = () => child.abort();
+  parent?.addEventListener("abort", onParent);
   try {
-    return await Promise.race([work, timeout]);
+    return await new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(new Error(parent?.aborted ? "The turn timed out." : "Research timed out."));
+      if (child.signal.aborted) {
+        onAbort();
+        return;
+      }
+      child.signal.addEventListener("abort", onAbort, { once: true });
+      work(child.signal).then((value) => {
+        child.signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      }, reject);
+    });
   } finally {
-    if (timer) clearTimeout(timer);
+    clearTimeout(timer);
+    parent?.removeEventListener("abort", onParent);
   }
 }
 
@@ -231,9 +243,10 @@ export async function recordV2Research<T>(input: {
   actAs: string | null;
   enabled: boolean;
   alreadyHasIndustry?: boolean;
-  work: () => Promise<T>;
+  work: (signal: AbortSignal) => Promise<T>;
   results: (value: T) => ResearchResults;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<{ value: T | null; close: (industryKey: string | null, alreadySet?: boolean) => Promise<void> }> {
   const job = input.enabled
     ? await startScoutResearch(input)
@@ -261,7 +274,7 @@ export async function recordV2Research<T>(input: {
     });
   };
   try {
-    const value = await withTimeout(input.work(), input.timeoutMs ?? RESEARCH_TIMEOUT_MS);
+    const value = await withTimeout(input.work, input.timeoutMs ?? RESEARCH_TIMEOUT_MS, input.signal);
     const results = input.results(value);
     return {
       value,

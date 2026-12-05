@@ -2,6 +2,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import sampleHandoff from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
 import { clientStepLabels, extractHandoff, handoffPayloads, type HandoffSequence } from "@/lib/scout/handoff";
 import { scoutHttpError } from "@/lib/scout/http";
+import { supabaseWithSignal } from "@/lib/scout/abort";
+import { TURN_BUDGET_MS } from "@/lib/scout/deadline";
 import { completeScout, readScoutLlm, TIME_CAP_REPLY, type FetchImpl } from "@/lib/scout/llm";
 import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMessage } from "@/lib/scout/limiter";
 import { buildSystemPrompt } from "@/lib/scout/prompt";
@@ -164,6 +166,8 @@ export type ScoutHooks = {
   onText?: (delta: string) => void;
   onPhase?: (phase: "thinking" | "building" | "homework") => void;
   onDraft?: (draft: ScoutDraft) => void;
+  /** Keeps the job from looking stale while a tool is still running. */
+  onHeartbeat?: () => void;
 };
 
 function orderedHandoff(payload: { sequences: HandoffSequence[] }): { sequences: HandoffSequence[] } {
@@ -273,6 +277,9 @@ type ScoutReady = {
   playbook?: "v1" | "v2";
   memberships: Array<{ client_id?: string; client_website?: string | null; can_edit_website?: boolean }>;
   profile: { area_covered: string; linkedin_url: string };
+  /** Absolute deadline measured from job start. */
+  deadlineAt?: number;
+  signal?: AbortSignal;
 };
 
 export async function openScoutTurn(input: {
@@ -379,8 +386,9 @@ async function recordDraftTool(
 }
 
 export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Promise<ScoutTurnResult> {
-  const deadlineAt = Date.now() + 100_000;
-  const { supabase, clientId, actAs, llm } = ready;
+  const deadlineAt = ready.deadlineAt ?? Date.now() + TURN_BUDGET_MS;
+  const supabase = supabaseWithSignal(ready.supabase, ready.signal);
+  const { clientId, actAs, llm } = ready;
   const historyOn = scoutHistoryEnabled(ready.env);
   const contextArgs: Record<string, unknown> = { p_client_id: clientId, p_act_as_session: actAs };
   if (historyOn) contextArgs.p_scout_session_id = ready.sessionId;
@@ -392,7 +400,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const storedHistory = historyOn ? historyFromContext(context) : null;
   const storedDraft = latestStoredDraft(storedHistory?.messages ?? []);
   const historyMessages = storedHistory
-    ? modelMessagesFromHistory(storedHistory.messages.map((item) => ({ ...item, content: splitStoredDraft(item.content).reply })), HISTORY_MODEL_CAP)
+    ? modelMessagesFromHistory(storedHistory.messages.map((item) => {
+      const split = splitStoredDraft(item.content);
+      return { ...item, content: item.role === "assistant" ? stripForClient(split.reply) : split.reply };
+    }), HISTORY_MODEL_CAP)
     : [];
   const messages = historyOn ? historyMessages : ready.messages;
   const playbook = resolvePlaybook({
@@ -415,7 +426,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const sameStored = Boolean(stored && site && stored.url.replace(/\/$/, "") === site.replace(/\/$/, "") && !given);
   if (site && !sameStored) {
     try {
-      fetched = await readClientWebsite(site, publicLookup, playbook === "v2" ? 7 : 2);
+      fetched = await readClientWebsite(site, publicLookup, playbook === "v2" ? 7 : 2, ready.signal);
     } catch {
       fetched = "";
     }
@@ -489,9 +500,11 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         actAs,
         enabled: historyOn && isScoutSessionId(ready.sessionId),
         alreadyHasIndustry: sessionIndustry.trim().length > 0,
-        work: async () => {
-          const listed = await loadIndustryShortlist(salesCall);
-          const research = await researchCompany({ ...salesCall, purpose: "homework", domain: site || null });
+        signal: ready.signal,
+        work: async (signal) => {
+          const scoped = { ...salesCall, supabase: supabaseWithSignal(supabase, signal) };
+          const listed = await loadIndustryShortlist(scoped);
+          const research = await researchCompany({ ...scoped, purpose: "homework", domain: site || null });
           return { listed, facts: Array.isArray(research.forModel.facts) ? research.forModel.facts : [] };
         },
         results: (found) => ({
@@ -612,13 +625,17 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         effort: llm.effort,
         fetchImpl: ready.fetchImpl,
         deadlineAt,
+        signal: ready.signal,
         tools: vocabulary ? buildV2Tools(vocabulary) : undefined,
         onText: hooks?.onText,
-        onTool: async (tool) => {
+        onHeartbeat: hooks?.onHeartbeat,
+        onTool: async (tool, signal) => {
+          const supabase = supabaseWithSignal(ready.supabase, signal);
+          const salesCallNow = { ...salesCall, supabase };
           if (playbook === "v2" && tool.name === "search_signals") {
             const row = asRecord(tool.input);
             const outcome = await searchSignals({
-              ...salesCall,
+              ...salesCallNow,
               callsSoFar: searches,
               query: row?.query,
               role: row?.role,
@@ -736,7 +753,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           if (playbook === "v2" && tool.name === "research_company") {
             const row = asRecord(tool.input);
             const research = await researchCompany({
-              ...salesCall,
+              ...salesCallNow,
               purpose: typeof row?.purpose === "string" ? row.purpose : "chat",
               companyNumber: typeof row?.company_number === "string" ? row.company_number : null,
               name: typeof row?.name === "string" ? row.name : null,
@@ -770,7 +787,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               const mapped = mapRunnability(preview.result);
               return { ok: false, error: aligned.error, issues, ...(mapped.length ? { runnability: mapped } : {}) };
             }
-            const resolved = await resolveSignalIds(salesCall, signalIdsIn(aligned.sequence));
+            const resolved = await resolveSignalIds(salesCallNow, signalIdsIn(aligned.sequence));
             sequences[0] = withCoverageSnapshot(
               ensureInsolvencySources(applySignalResolution(aligned.sequence, resolved), vocabulary?.insolvency_sources_active === true),
               { listSpecUsable: aligned.listSpecUsable },

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { adminDisableSignup, adminGetClientSuspension, adminReenableSignup } from "@/lib/admin/api";
+import { adminGetClientSuspension, adminReenableSignup } from "@/lib/admin/api";
+import { disableClientSignup } from "@/lib/admin/disable-signup";
 import { useAdmin } from "@/components/admin/context";
 import { banChecklist, suspensionNoteError, type BanRow } from "@/lib/signup/flow";
 import { Button, Field, Notice } from "@/components/ui";
@@ -55,7 +56,7 @@ export function SignupSuspension({
     try {
       const result = enable
         ? await adminReenableSignup(supabase, { clientId, note })
-        : await adminDisableSignup(supabase, { clientId, note });
+        : await disableClientSignup(supabase, { clientId, note });
       const nextBans = banChecklist(result.bans ?? result.still_banned);
       setBans(nextBans);
       setSuspended(!enable);

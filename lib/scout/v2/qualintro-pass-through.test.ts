@@ -698,6 +698,39 @@ test("an empty opening still gets a words round before the fallback question", a
   resetSeqVocabularyCacheForTests();
 });
 
+test("a hung tool returns inside the deadline", async () => {
+  let t = 1_000_000;
+  const deadline = t + 100_000;
+  const start = Date.now();
+  let sawTimeout = false;
+  const reply = await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-fable-5-2",
+    system: "sys",
+    messages: [{ role: "user", content: "draft it" }],
+    deadlineAt: deadline,
+    clock: () => t,
+    tools: [{ name: "search_signals", input_schema: { type: "object" } }],
+    onTool: () => new Promise(() => undefined),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { tool_choice?: { type?: string }; messages?: unknown };
+      if (JSON.stringify(body.messages ?? "").includes("timed_out")) sawTimeout = true;
+      if (body.tool_choice?.type === "none") {
+        return new Response(JSON.stringify({ content: [{ type: "text", text: "I can carry on from here." }] }), { headers: { "content-type": "application/json" } });
+      }
+      t = deadline - 8_000 - 20;
+      return new Response(JSON.stringify({
+        content: [{ type: "tool_use", id: "toolu_hang", name: "search_signals", input: { query: "roofs" } }],
+      }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.ok(Date.now() - start < 5_000);
+  assert.equal(sawTimeout, true);
+  assert.equal(reply, "I can carry on from here.");
+  assert.equal(reply.includes(OPENING_QUESTION), false);
+});
+
 test("a tool round that will not fit still gets a words round when eight seconds remain", async () => {
   let t = 0;
   let words = false;

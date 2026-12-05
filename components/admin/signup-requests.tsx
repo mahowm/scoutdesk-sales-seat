@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { adminGetClient, adminListClients, adminListUsers, type AdminUserRow } from "@/lib/admin/api";
 import { branchChoices, clientChoices, roleLabel, rolesForKind, type NamedId } from "@/lib/admin/preregister";
-import { APPROVALS_LATER, approveSignup, rejectSignup } from "@/lib/signup/api";
+import { approveSignup, rejectSignup } from "@/lib/admin/signup-staff";
+import { APPROVALS_LATER } from "@/lib/signup/api";
 import { isSelfSignup, signupChoiceError } from "@/lib/signup/flow";
 import { useAdmin } from "@/components/admin/context";
 import { Button, Field, Notice } from "@/components/ui";

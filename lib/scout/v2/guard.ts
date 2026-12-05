@@ -9,6 +9,6 @@ function withoutApprovedLine(text: string): string {
 /** True when text destined for a client names staff-only pipeline detail. */
 export function clientSurfaceLeak(text: string): boolean {
   const rest = withoutApprovedLine(text);
-  return BANNED.test(rest) || /\b(lusha|apollo|hunter|fullenrich|brightdata|tpscheck|companies house|bright data)\b/i.test(rest);
+  return BANNED.test(rest);
 }
 

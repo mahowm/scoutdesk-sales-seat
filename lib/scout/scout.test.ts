@@ -616,6 +616,15 @@ test("a saved sequence does not call the model again", async () => {
   const saved = await store.get("job/u/1") as { status?: string; reply?: string };
   assert.equal(saved.status, "done");
   assert.match(saved.reply || "", /saved and with our team for review/);
+
+  const watchedStore = memoryStore();
+  const sealed = createJobWriter(watchedStore, "job/u/watch", "u");
+  await sealed.seal();
+  await sealed.progress({ reply: "late", phase: "thinking" });
+  await sealed.terminal({ status: "done", phase: "done", reply: "also late" });
+  const afterWatch = await watchedStore.get("job/u/watch") as { status?: string; reply?: string };
+  assert.equal(afterWatch.status, "error");
+  assert.match(afterWatch.reply || "", /took too long/);
 });
 
 test("build it again returns the saved sequence without calling the model", async () => {

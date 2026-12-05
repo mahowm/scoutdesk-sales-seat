@@ -1,6 +1,9 @@
 import { getStore } from "@netlify/blobs";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { supabaseWithSignal } from "@/lib/scout/abort";
+import { TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
 import { saveMemoryFrom, websiteMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
+import { TIME_CAP_REPLY } from "@/lib/scout/llm";
 import { stripForClient } from "@/lib/scout/vendor-redact";
 import { splitSuggestions } from "@/lib/scout/suggestions";
 import { assistantClientMsgId, getMessagesArgs, parseMessagePage, recordAssistantTurn, SCOUT_HISTORY_RPC, scoutHistoryEnabled } from "@/lib/scout/history";
@@ -16,6 +19,7 @@ export function storedAssistantContent(reply: string, draft: Parameters<typeof a
 }
 
 export const BUILDING_DRAFT = "Building your draft lead pipeline…";
+export { TURN_BUDGET_MS, TURN_WATCHDOG_MS };
 export const STALE_JOB_MS = 120_000;
 export const STALE_JOB_ERROR = "Scout could not reply just now. You can fill in the form instead.";
 
@@ -58,22 +62,27 @@ export function scoutJobResponse(job: ScoutJob, now = Date.now()): Omit<ScoutJob
   return rest;
 }
 
-/** Progress writes share one chain. A finished job drops anything that arrives later. */
+/** Progress writes share one chain. A finished or sealed job drops anything that arrives later. */
 export function createJobWriter(store: ScoutStore, key: string, userId: string) {
   let chain = Promise.resolve();
   let finished = false;
+  let sealed = false;
   const enqueue = (task: () => Promise<void>) => {
     const run = chain.then(task, task);
     chain = run.then(() => undefined, () => undefined);
     return run;
   };
   const blank = (): ScoutJob => ({ userId, status: "running", phase: "thinking", reply: "", updatedAt: Date.now() });
+  const closed = (current: ScoutJob) => sealed || finished || current.cancelled || current.status === "done" || current.status === "error";
   return {
+    get sealed() {
+      return sealed;
+    },
     progress(patch: Partial<ScoutJob>) {
       return enqueue(async () => {
-        if (finished) return;
+        if (sealed || finished) return;
         const current = (await store.get(key) as ScoutJob | null) ?? blank();
-        if (finished || current.cancelled || current.status === "done" || current.status === "error") {
+        if (closed(current)) {
           finished = true;
           return;
         }
@@ -81,11 +90,34 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string) 
       });
     },
     async terminal(patch: Partial<ScoutJob>) {
+      if (sealed) return;
+      finished = true;
+      await enqueue(async () => {
+        if (sealed) return;
+        const current = (await store.get(key) as ScoutJob | null) ?? blank();
+        if (current.cancelled || current.status === "done" || current.status === "error") return;
+        await store.set(key, { ...blank(), ...current, ...patch, userId, updatedAt: Date.now() });
+      });
+    },
+    /** The 110s watchdog. Later progress and terminal writes do not land. */
+    async seal(patch: Partial<ScoutJob> = {}) {
+      sealed = true;
       finished = true;
       await enqueue(async () => {
         const current = (await store.get(key) as ScoutJob | null) ?? blank();
         if (current.cancelled || current.status === "done" || current.status === "error") return;
-        await store.set(key, { ...blank(), ...current, ...patch, userId, updatedAt: Date.now() });
+        await store.set(key, {
+          ...blank(),
+          ...current,
+          ...patch,
+          userId,
+          status: "error",
+          phase: "done",
+          manual: true,
+          error: TIME_CAP_REPLY,
+          reply: TIME_CAP_REPLY,
+          updatedAt: Date.now(),
+        });
       });
     },
   };
@@ -100,19 +132,29 @@ export async function executeScoutJob(input: {
   fetchImpl?: typeof fetch;
   supabase?: SupabaseClient;
 }): Promise<void> {
+  const startedAt = Date.now();
+  const controller = new AbortController();
   const env = input.env ?? process.env;
   const url = env.NEXT_PUBLIC_SUPABASE_URL?.trim() || publicEnv()?.url || "";
   const anonKey = env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() || publicEnv()?.anonKey || "";
-  const supabase = input.supabase ?? createClient(url, anonKey, {
+  const rawSupabase = input.supabase ?? createClient(url, anonKey, {
     global: { headers: { Authorization: `Bearer ${input.accessToken}` } },
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  const supabase = supabaseWithSignal(rawSupabase, controller.signal);
+  let writer: ReturnType<typeof createJobWriter> | null = null;
+  const watchdog = setTimeout(() => {
+    controller.abort();
+    if (writer) void writer.seal();
+  }, TURN_WATCHDOG_MS);
+  try {
   const userCall = await supabase.auth.getUser(input.accessToken);
   const userId = userCall.data.user?.id;
   if (userCall.error || !userId) return;
 
   const key = jobKey(userId, input.jobId);
-  const writer = createJobWriter(input.store, key, userId);
+  writer = createJobWriter(input.store, key, userId);
+  const jobWriter = writer;
 
   const opened = await openScoutTurn({
     supabase,
@@ -136,6 +178,8 @@ export async function executeScoutJob(input: {
     return;
   }
   opened.jobId = input.jobId;
+  opened.deadlineAt = startedAt + TURN_BUDGET_MS;
+  opened.signal = controller.signal;
 
   await writer.progress({ status: "running", phase: "thinking", reply: "" });
   let reply = "";
@@ -148,14 +192,17 @@ export async function executeScoutJob(input: {
         const now = Date.now();
         if (now - lastWrite < 800) return;
         lastWrite = now;
-        void writer.progress({ status: "running", phase: "thinking", reply: stripForClient(reply) });
+        void jobWriter.progress({ status: "running", phase: "thinking", reply: stripForClient(reply) });
       },
       onPhase: (phase) => {
         const shown = phase === "building" ? BUILDING_DRAFT : stripForClient(reply);
-        void writer.progress({ status: "running", phase, reply: shown });
+        void jobWriter.progress({ status: "running", phase, reply: shown });
       },
       onDraft: (draft) => {
-        void writer.progress({ status: "running", phase: "thinking", reply: stripForClient(reply), draft });
+        void jobWriter.progress({ status: "running", phase: "thinking", reply: stripForClient(reply), draft });
+      },
+      onHeartbeat: () => {
+        void writer?.progress({ status: "running", phase: "thinking", reply: stripForClient(reply) });
       },
     });
   } catch {
@@ -168,6 +215,7 @@ export async function executeScoutJob(input: {
     });
     return;
   }
+  if (writer.sealed) return;
   const sequences = result.body.sequences ?? [];
   const saved = sequences.length > 0 && !result.body.blocking;
   const split = splitSuggestions(stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || "")));
@@ -181,7 +229,7 @@ export async function executeScoutJob(input: {
     const mayStore = stored ? shouldPersistAssistantReply(stored, storedReply) : true;
     if (mayStore) {
       const latest = await input.store.get(key) as ScoutJob | null;
-      if (latest?.cancelled) return;
+      if (latest?.cancelled || writer.sealed) return;
       const recorded = await recordAssistantTurn({
         supabase,
         sessionId: opened.sessionId,
@@ -206,6 +254,9 @@ export async function executeScoutJob(input: {
     draft: result.body.draft ?? null,
     ...(result.body.blocking ? { blocking: result.body.blocking } : {}),
   });
+  } finally {
+    clearTimeout(watchdog);
+  }
 }
 
 /** Marks a running job so a background turn does not write into a chat the client has closed. */

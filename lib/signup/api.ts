@@ -1,14 +1,10 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { approveSignupArgs } from "@/lib/signup/flow";
 
 /** Names live here so the backend contract can move without a UI rewrite. */
 export const SIGNUP_RPC = {
   myAccessStatus: "my_access_status",
   setSignupProfile: "set_signup_profile",
   requestAccess: "request_access",
-  approveSignup: "admin_approve_signup",
-  rejectSignup: "admin_reject_signup",
-  resendInvite: "admin_resend_invite",
 } as const;
 
 export const APPROVALS_LATER = "Approvals arrive shortly";
@@ -104,20 +100,3 @@ export function requestAccess(supabase: SupabaseClient, input: { company: string
   return callJson(supabase, SIGNUP_RPC.requestAccess, args);
 }
 
-export function approveSignup(
-  supabase: SupabaseClient,
-  input: { userId: string; clientId: string; branchId: string | null; allBranches: boolean; role: string; note?: string | null },
-) {
-  return callJson(supabase, SIGNUP_RPC.approveSignup, approveSignupArgs(input));
-}
-
-export function rejectSignup(supabase: SupabaseClient, input: { userId: string; note: string }) {
-  return callJson(supabase, SIGNUP_RPC.rejectSignup, { p_user_id: input.userId, p_note: input.note });
-}
-
-export function resendInvite(supabase: SupabaseClient, input: { userId?: string | null; email?: string | null }) {
-  const args: Record<string, unknown> = {};
-  if (input.userId) args.p_user_id = input.userId;
-  if (input.email?.trim()) args.p_email = input.email.trim();
-  return callJson(supabase, SIGNUP_RPC.resendInvite, args);
-}

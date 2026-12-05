@@ -1,4 +1,5 @@
 import "server-only";
+import { appendDraftFence, splitStoredDraft, type ScoutDraft } from "@/lib/scout/v2/draft";
 import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
 import { CLIENT_NOT_RUNNING_LINE } from "@/lib/scout/v2/pipeline-settings";
 
@@ -89,4 +90,36 @@ export function guardClientText(text: string): { text: string; leaked: boolean }
     .replace(/\n{3,}/g, "\n\n")
     .trim();
   return { text: rewritten || "Our team will check that detail.", leaked: true };
+}
+
+function redactDraft(draft: ScoutDraft): ScoutDraft {
+  return {
+    ...draft,
+    name: stripForClient(draft.name),
+    audience: stripForClient(draft.audience),
+    steps: draft.steps.map((step) => ({ ...step, label: stripForClient(step.label) })),
+    ...(draft.choices ? { choices: draft.choices.map((line) => stripForClient(line)) } : {}),
+  };
+}
+
+/** Assistant rows saved before server-side redaction still get cleaned when they are read. */
+export function redactStoredMessage(content: string): string {
+  const split = splitStoredDraft(content);
+  const reply = stripForClient(split.reply);
+  return split.draft ? appendDraftFence(reply, redactDraft(split.draft)) : reply;
+}
+
+export function redactHistoryPayload(data: unknown): unknown {
+  if (!data || typeof data !== "object") return data;
+  const row = data as Record<string, unknown>;
+  if (!Array.isArray(row.messages)) return data;
+  return {
+    ...row,
+    messages: row.messages.map((item) => {
+      if (!item || typeof item !== "object") return item;
+      const message = item as Record<string, unknown>;
+      if (message.role !== "assistant" || typeof message.content !== "string") return item;
+      return { ...message, content: redactStoredMessage(message.content) };
+    }),
+  };
 }

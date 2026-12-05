@@ -10,7 +10,7 @@ import { callRequestFieldIssue } from "@/lib/scout/call-request";
 import {
   appendMessageArgs,
   closeSessionArgs,
-  getMessagesArgs,
+  loadScoutHistory,
   interpretHistoryResult,
   legacyTranscriptNotice,
   mergeEarlierMessages,
@@ -331,9 +331,20 @@ export function ScoutChat({
     return hiddenFetchIsPending({ hidden: document.hidden, leftPage: leftPage.current, errorName: name });
   }
 
+  async function readHistory(sessionId: string, before?: string | null) {
+    const { data } = await supabase.auth.getSession();
+    return loadScoutHistory({
+      token: data.session?.access_token ?? null,
+      sessionId,
+      actAs: actAsSession,
+      limit: 50,
+      before: before ?? null,
+    });
+  }
+
   async function reconcileHistory(): Promise<boolean> {
     if (!historyMode.current || !historySession.current) return false;
-    const loaded = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.get, getMessagesArgs(historySession.current, actAsSession, 50, null));
+    const loaded = await readHistory(historySession.current);
     const pageResult = historyError(loaded.error, loaded.data);
     if (!pageResult.ok) return false;
     const transcript = panelMessages(parseMessagePage(pageResult.data));
@@ -519,7 +530,7 @@ export function ScoutChat({
       return;
     }
     historySession.current = id;
-    const loaded = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.get, getMessagesArgs(id, actAsSession, 50, null));
+    const loaded = await readHistory(id);
     const pageResult = historyError(loaded.error, loaded.data);
     if (!pageResult.ok) {
       setBanner(pageResult.message);
@@ -606,7 +617,7 @@ export function ScoutChat({
     const id = historySession.current;
     if (!historyMode.current || !id || !nextBefore || loadingEarlier) return;
     setLoadingEarlier(true);
-    const loaded = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.get, getMessagesArgs(id, actAsSession, 50, nextBefore));
+    const loaded = await readHistory(id, nextBefore);
     const pageResult = historyError(loaded.error, loaded.data);
     if (!pageResult.ok) {
       setBanner(pageResult.message);

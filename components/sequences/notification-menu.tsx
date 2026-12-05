@@ -157,8 +157,18 @@ export function NotificationMenu({
     if (problem) return;
     setBusy(true);
     try {
-      const { disableClientSignup } = await import("@/lib/admin/disable-signup");
-      const result = await disableClientSignup(supabase, { clientId, note });
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      const response = await fetch("/api/admin/disable-signup", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ clientId, note }),
+      });
+      const result = await response.json() as { bans?: unknown; error?: string };
+      if (!response.ok) throw new Error(result.error || "Sign-up was not disabled.");
       setBans(banChecklist(result.bans));
       setDone("Sign-up disabled. Ban the listed people in Supabase Auth if they should be unable to sign in.");
       setDisabling(null);

@@ -18,6 +18,9 @@ const FORBIDDEN = [
   "admin_seq_held_leads",
   "admin_sequence_queue",
   "admin_sequence_counts",
+  "admin_approve_signup",
+  "admin_reject_signup",
+  "admin_disable_signup",
   "seq_step_runnability",
 ];
 
@@ -34,7 +37,7 @@ function walk(dir: string): string[] {
 
 function importsOf(source: string): string[] {
   const found: string[] = [];
-  const pattern = /from\s+["']([^"']+)["']/g;
+  const pattern = /(?:from\s+|import\()\s*["']([^"']+)["']/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(source))) found.push(match[1]);
   return found;
@@ -61,6 +64,8 @@ function existing(file: string): string | null {
 test("desk client modules do not carry vendor names or admin rpc names", () => {
   const seeds = [
     ...walk(path.join(root, "app/(desk)")),
+    ...walk(path.join(root, "app/signup")),
+    path.join(root, "app/ready/page.tsx"),
     path.join(root, "app/layout.tsx"),
   ];
   const seen = new Set<string>();
@@ -72,6 +77,7 @@ test("desk client modules do not carry vendor names or admin rpc names", () => {
     const resolved = existing(item.file);
     if (!resolved || seen.has(`${resolved}:${item.inClient}`)) continue;
     if (resolved.includes(`${path.sep}app${path.sep}admin${path.sep}`)) continue;
+    if (resolved.includes(`${path.sep}act-as${path.sep}`)) continue;
     seen.add(`${resolved}:${item.inClient}`);
     let source = "";
     try {
@@ -94,4 +100,9 @@ test("desk client modules do not carry vendor names or admin rpc names", () => {
     }
   }
   assert.deepEqual(hits, []);
+  const guard = [...clientFiles].find((file) => file.endsWith(`${path.sep}lib${path.sep}scout${path.sep}v2${path.sep}guard.ts`));
+  if (guard) {
+    const source = readFileSync(guard, "utf8");
+    assert.equal(/lusha\|apollo|fullenrich/.test(source), false);
+  }
 });

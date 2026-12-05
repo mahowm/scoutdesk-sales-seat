@@ -371,6 +371,48 @@ type RoundLog = {
   blocks?: Record<string, number>;
 };
 
+/** Stop a tool before the words round, and cancel its RPC when the job signal fires. */
+async function runBoundedTool(
+  onTool: (tool: ToolUse, signal: AbortSignal) => Promise<unknown>,
+  tool: ToolUse,
+  deadlineAt: number,
+  now: () => number,
+  parent: AbortSignal | undefined,
+  onHeartbeat?: () => void,
+): Promise<unknown> {
+  const child = new AbortController();
+  const wait = Math.max(0, deadlineAt - MIN_CALL_MS - now());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let finished = false;
+  const timed = new Promise<{ ok: false; error: "timed_out" }>((resolve) => {
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      child.abort();
+      resolve({ ok: false, error: "timed_out" });
+    };
+    timer = setTimeout(finish, wait);
+    parent?.addEventListener("abort", finish, { once: true });
+    if (parent?.aborted) finish();
+  });
+  const beat = setInterval(() => onHeartbeat?.(), 15_000);
+  onHeartbeat?.();
+  try {
+    return await Promise.race([
+      onTool(tool, child.signal).then((value) => {
+        finished = true;
+        return value;
+      }),
+      timed,
+    ]);
+  } finally {
+    finished = true;
+    if (timer) clearTimeout(timer);
+    clearInterval(beat);
+    onHeartbeat?.();
+  }
+}
+
 function watchAbort(controller: AbortController, hardMs: number, idleMs: number) {
   const started = Date.now();
   let idleTimer = setTimeout(() => controller.abort(), Math.min(idleMs, hardMs));
@@ -448,10 +490,13 @@ export async function completeScout(input: {
   effort?: ScoutEffort | null;
   fetchImpl?: FetchImpl;
   onText?: (delta: string) => void;
-  onTool?: (tool: ToolUse) => Promise<unknown>;
+  onTool?: (tool: ToolUse, signal: AbortSignal) => Promise<unknown>;
+  onHeartbeat?: () => void;
   tools?: readonly unknown[];
   /** Absolute time after which tool rounds must stop. The words round may still run until this instant. */
   deadlineAt?: number;
+  /** Aborted when the job watchdog fires. Stops the model call and any tool still running. */
+  signal?: AbortSignal;
   /** Test clock. Production uses Date.now. */
   clock?: () => number;
   /** Test overrides for the abort timers. */
@@ -485,6 +530,9 @@ export async function completeScout(input: {
         break;
       }
       const controller = new AbortController();
+      const stopForTurn = () => controller.abort();
+      input.signal?.addEventListener("abort", stopForTurn, { once: true });
+      if (input.signal?.aborted) controller.abort();
       const hardMs = wordsOnly ? budget : (input.limits?.toolMs ?? Math.min(Math.max(budget, remaining - MIN_CALL_MS), TOOL_HARD_MS));
       const idleMs = wordsOnly ? hardMs : (input.limits?.idleMs ?? TOOL_IDLE_MS);
       const watchdog = watchAbort(controller, hardMs, idleMs);
@@ -523,6 +571,7 @@ export async function completeScout(input: {
         break;
       } finally {
         watchdog.stop();
+        input.signal?.removeEventListener("abort", stopForTurn);
       }
       roundLog.push({
         tools: turn.tools.map((tool) => tool.name),
@@ -563,7 +612,7 @@ export async function completeScout(input: {
       let mustFix = false;
       for (const tool of turn.tools) {
         const toolStarted = Date.now();
-        const result = await input.onTool(tool);
+        const result = await runBoundedTool(input.onTool, tool, deadlineAt, now, input.signal, input.onHeartbeat);
         toolMs.push({ name: tool.name, ms: Date.now() - toolStarted });
         if (tool.name === "submit_sequences" && result && typeof result === "object" && (result as { ok?: boolean }).ok === true && !toolNeedsAnotherTurn(result)) saved = true;
         if (resultMustFix(result)) mustFix = true;

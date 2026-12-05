@@ -193,8 +193,8 @@ export function chooseWebsiteBrief(input: {
 }
 
 /** Homepage plus up to two key pages, as a short brief for Scout. */
-export async function readClientWebsite(rawUrl: string, lookupFn: LookupFn = publicLookup, extraPages = 2): Promise<string> {
-  const signal = AbortSignal.timeout(12_000);
+export async function readClientWebsite(rawUrl: string, lookupFn: LookupFn = publicLookup, extraPages = 2, parent?: AbortSignal): Promise<string> {
+  const signal = parent ? AbortSignal.any([parent, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000);
   const home = await fetchPublicPage(rawUrl, lookupFn, signal);
   if (!home.text) return "";
   const pages = [home];
