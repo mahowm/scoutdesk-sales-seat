@@ -29,15 +29,26 @@ import { normaliseWebsite, profileWebsiteEnabled } from "@/lib/sales/profile-web
 import { chooseWebsiteBrief, contextWithWebsite, mentionedWebsite, publicLookup, readClientWebsite, recordedClientWebsite } from "@/lib/scout/website";
 import { guardClientText } from "@/lib/scout/v2/guard";
 import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
-import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
+import { finishAlignment } from "@/lib/scout/v2/align";
+import { withCoverageSnapshot } from "@/lib/scout/v2/coverage";
+import { mirrorEmptyProfileFields } from "@/lib/scout/v2/profile-mirror";
+import { readStoredMatchStrictness } from "@/lib/scout/v2/pipeline-settings";
+import { buildV2SystemPrompt, withClientProfile } from "@/lib/scout/v2/prompt";
+import { buildV2Tools } from "@/lib/scout/v2/tools";
+import { getSeqVocabulary } from "@/lib/scout/v2/vocabulary";
 import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { classifiedIndustryKey, recordV2Research, sessionIndustryKey, setSessionIndustry, toolIndustryKey } from "@/lib/scout/v2/research-record";
 import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
-import { alignHandoff, applySignalResolution, clientVisibleStep, contactOrderRejected, placeContactsAfterQualify, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
+import { applySignalResolution, clientVisibleStep, contactOrderRejected, ensureInsolvencySources, placeContactsAfterQualify, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
-import { V2_TOOLS } from "@/lib/scout/v2/tools";
 
 const CONFIRMATION = "Your lead pipeline is with our team for a final check.";
+
+function draftSequence(input: unknown): HandoffSequence {
+  const root = asRecord(input) ?? {};
+  const listed = Array.isArray(root.sequences) ? asRecord(root.sequences[0]) : null;
+  return (listed ?? asRecord(root.sequence) ?? root) as HandoffSequence;
+}
 
 function sequenceNames(sequences: Array<{ label?: string; ref?: string }>): string[] {
   return sequences.map((item) => item.label?.trim() || item.ref?.trim() || "").filter(Boolean);
@@ -206,6 +217,7 @@ type ScoutReady = {
   draft: unknown;
   playbook?: "v1" | "v2";
   memberships: Array<{ client_id?: string; client_website?: string | null; can_edit_website?: boolean }>;
+  profile: { area_covered: string; linkedin_url: string };
 };
 
 export async function openScoutTurn(input: {
@@ -237,6 +249,11 @@ export async function openScoutTurn(input: {
   const actAs = typeof body.actAsSession === "string" && body.actAsSession ? body.actAsSession : null;
   const profileCall = await input.supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
   if (profileCall.error) return { status: 403, body: { error: "This sign-in cannot open Scout.", manual: true } };
+  const profileRow = asRecord(asRecord(profileCall.data)?.profile);
+  const profile = {
+    area_covered: typeof profileRow?.area_covered === "string" ? profileRow.area_covered : "",
+    linkedin_url: typeof profileRow?.linkedin_url === "string" ? profileRow.linkedin_url : "",
+  };
   const memberships = Array.isArray(asRecord(profileCall.data)?.memberships) ? asRecord(profileCall.data)?.memberships as unknown[] : [];
   const profileMemberships = memberships.flatMap((item) => {
     const row = asRecord(item);
@@ -274,6 +291,7 @@ export async function openScoutTurn(input: {
     stickyPlaybook: body.playbook === "v1" || body.playbook === "v2" ? body.playbook : null,
     draft: body.draft ?? null,
     memberships: profileMemberships,
+    profile,
   };
 }
 
@@ -358,9 +376,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       ? String(asRecord(asRecord(context)?.client)?.industry_key)
       : null),
   };
+  const profiledContext = withClientProfile(promptContext, ready.profile);
   const promptContextForScout = classifiedSession
-    ? { ...(asRecord(promptContext) ?? {}), client: { ...(asRecord(asRecord(promptContext)?.client) ?? {}), industry_key: classifiedSession } }
-    : promptContext;
+    ? { ...(asRecord(profiledContext) ?? {}), client: { ...(asRecord(asRecord(profiledContext)?.client) ?? {}), industry_key: classifiedSession } }
+    : profiledContext;
   const industryState = { key: null as string | null, set: sessionIndustry.trim().length > 0 };
   let closeResearch: (industryKey: string | null, alreadySet?: boolean) => Promise<void> = async () => undefined;
   let shortlist: unknown[] = [];
@@ -406,7 +425,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     }
     const lines = researchFactLines(facts);
     if (lines.length > 0) websiteSummary = [websiteSummary, ...lines].filter(Boolean).join("\n");
-    homework = { domain, industryKey, shortlist, facts, searches };
+    homework = { domain, industryKey, shortlist, facts, searches, profileFacts: cached?.profileFacts ?? {} };
     if (!fresh && ready.sessionId && ready.homeworkMemory) {
       await ready.homeworkMemory.remember(ready.userId, ready.sessionId, homework);
     }
@@ -451,6 +470,34 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     }
   }
 
+  const vocabulary = playbook === "v2" ? await getSeqVocabulary(supabase) : null;
+  let staffStrict = readStoredMatchStrictness(promptContextForScout);
+  const storeProfileFact = async (factKey: unknown, value: unknown, updateId: unknown) => {
+    const key = typeof factKey === "string" ? factKey.trim() : "";
+    const text = typeof value === "string" ? value.trim() : "";
+    if (!homework || (key !== "areas_covered" && key !== "linkedin_url") || !text) return;
+    const facts = { ...(homework.profileFacts ?? {}) };
+    const row = { factKey: key, value: text };
+    if (typeof updateId === "string" && updateId) facts[updateId] = row;
+    facts[`latest:${key}`] = row;
+    homework = { ...homework, profileFacts: facts };
+    if (ready.sessionId && ready.homeworkMemory) await ready.homeworkMemory.remember(ready.userId, ready.sessionId, homework);
+  };
+  const pendingProfile = (ids: unknown, decision: unknown, value: unknown) => {
+    const choice = typeof decision === "string" ? decision : "";
+    if (!homework || (choice !== "confirm" && choice !== "edit")) return {};
+    const facts = homework.profileFacts ?? {};
+    const list = Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+    const out: { area?: string; linkedin?: string } = {};
+    for (const id of list) {
+      const row = facts[id];
+      if (!row) continue;
+      const next = choice === "edit" && list.length === 1 && typeof value === "string" && value.trim() ? value.trim() : row.value;
+      if (row.factKey === "areas_covered") out.area = next;
+      if (row.factKey === "linkedin_url") out.linkedin = next;
+    }
+    return out;
+  };
   const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; duplicate: boolean } | null } = { current: null };
   let toolFailed = false;
   const confirmSaved = (rows: Array<{ label?: string; ref?: string }>) => (playbook === "v2" ? V2_SAVED_LINE : savedReviewConfirmation(rows));
@@ -466,7 +513,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         messages: modelMessages,
         effort: llm.effort,
         fetchImpl: ready.fetchImpl,
-        tools: playbook === "v2" ? V2_TOOLS : undefined,
+        tools: vocabulary ? buildV2Tools(vocabulary) : undefined,
         onText: hooks?.onText,
         onTool: async (tool) => {
           if (playbook === "v2" && tool.name === "search_signals") {
@@ -509,11 +556,19 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             if (tool.name === "set_industry") return key ? { ok: true, industry_key: key } : { ok: false };
           }
           if (playbook === "v2" && tool.name === "update_draft") {
-            const parsed = visibleDraft(tool.input);
-            if (!parsed.draft) return { ok: false, shown: false, error: parsed.error };
+            const aligned = await finishAlignment(draftSequence(tool.input), {
+              supabase,
+              vocabulary: vocabulary ?? undefined,
+              storedMatchStrictness: staffStrict,
+              mode: "draft",
+            });
+            if (aligned.error) return { ok: false, shown: false, error: aligned.error, issues: [aligned.error] };
+            if (asRecord(asRecord(aligned.sequence.settings)?.pipeline_settings)?.match_strictness === "strict") staffStrict = "strict";
+            const parsed = visibleDraft(aligned.sequence);
+            if (!parsed.draft) return { ok: false, shown: false, error: parsed.error, issues: aligned.issues };
             liveDraft = parsed.draft;
             hooks?.onDraft?.(parsed.draft);
-            return { ok: true, shown: true, draft: parsed.draft, ...(industryState.key ? { industry_key: industryState.key } : {}) };
+            return { ok: true, shown: true, issues: aligned.issues, draft: parsed.draft, ...(industryState.key ? { industry_key: industryState.key } : {}) };
           }
           if (playbook === "v2" && (tool.name === "propose_memory_update" || tool.name === "confirm_memory_update")) {
             const row = asRecord(tool.input);
@@ -534,7 +589,9 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
                 sequencePatch: row?.sequence_patch,
               });
               if (!built.args) return { ok: false, note: MEMORY_CARRY_ON };
-              return proposeMemoryUpdate(supabase, built.args);
+              const noted = await proposeMemoryUpdate(supabase, built.args);
+              if (noted.ok) await storeProfileFact(row?.fact_key, row?.value, noted.update_id);
+              return noted;
             }
             const built = confirmMemoryArgs({
               updateIds: row?.update_ids,
@@ -545,7 +602,9 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               staffJwt: false,
             });
             if (!built.args) return { ok: false, note: built.error || MEMORY_CARRY_ON };
-            return confirmMemoryUpdate(supabase, built.args);
+            const confirmed = await confirmMemoryUpdate(supabase, built.args);
+            if (confirmed.ok) await mirrorEmptyProfileFields(supabase, actAs, pendingProfile(row?.update_ids, row?.decision, row?.value));
+            return confirmed;
           }
           if (playbook === "v2" && tool.name === "research_company") {
             const row = asRecord(tool.input);
@@ -569,13 +628,20 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               toolFailed = true;
               return { ok: false, error: issue };
             }
-            const aligned = alignHandoff(sequences[0]);
+            const aligned = await finishAlignment(sequences[0], {
+              supabase,
+              vocabulary: vocabulary ?? undefined,
+              storedMatchStrictness: staffStrict,
+              mode: "save",
+            });
             if (aligned.error) {
               toolFailed = true;
               return { ok: false, error: aligned.error };
             }
             const resolved = await resolveSignalIds(salesCall, signalIdsIn(aligned.sequence));
-            sequences[0] = applySignalResolution(aligned.sequence, resolved);
+            sequences[0] = withCoverageSnapshot(ensureInsolvencySources(applySignalResolution(aligned.sequence, resolved)), {
+              listSpecUsable: aligned.listSpecUsable,
+            });
           }
           if (sequences.length === 0) {
             toolFailed = true;

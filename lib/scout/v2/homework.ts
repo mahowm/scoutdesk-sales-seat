@@ -8,6 +8,8 @@ export type SessionHomework = {
   shortlist: unknown[];
   facts: unknown[];
   searches: number;
+  /** Confirmed later into an empty profile field. Keyed by memory update id. */
+  profileFacts?: Record<string, { factKey: string; value: string }>;
 };
 
 export function homeworkIsFresh(
@@ -45,6 +47,9 @@ export function homeworkMemoryFrom(store: ScoutStore): HomeworkMemory {
         shortlist: found.shortlist,
         facts: found.facts,
         searches: found.searches,
+        profileFacts: found.profileFacts && typeof found.profileFacts === "object" && !Array.isArray(found.profileFacts)
+          ? found.profileFacts as SessionHomework["profileFacts"]
+          : {},
       };
     },
     async remember(userId, sessionId, note) {
@@ -55,6 +60,7 @@ export function homeworkMemoryFrom(store: ScoutStore): HomeworkMemory {
         shortlist: note.shortlist,
         facts: note.facts,
         searches: note.searches,
+        profileFacts: note.profileFacts ?? {},
       });
     },
   };

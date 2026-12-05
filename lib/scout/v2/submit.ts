@@ -1,6 +1,19 @@
 import type { HandoffSequence } from "@/lib/scout/handoff";
+import { audienceAgreementIssue, normaliseListSpec } from "@/lib/scout/v2/list-spec";
+import {
+  DEFAULT_MATCH_STRICTNESS,
+  DEFAULT_REFUSE_INSOLVENT,
+  INSOLVENCY_CLIENT_LABEL,
+  INSOLVENCY_DIRECTORY_CODES,
+  INSOLVENCY_STEP_KEY,
+  SCOUT_MATCH_STRICTNESS,
+  strictFromScoutMessage,
+} from "@/lib/scout/v2/pipeline-settings";
 import { clientSetupLine } from "@/lib/scout/v2/setup";
 import type { ResolvedSignals } from "@/lib/scout/v2/signals";
+import { fallbackVocabulary, laneError, roleError, stepTypeError, type SeqVocabulary } from "@/lib/scout/v2/vocabulary";
+
+export { V2_STEP_TYPES } from "@/lib/scout/v2/vocabulary";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -13,69 +26,226 @@ export function submitCountIssue(count: number): string | null {
 
 const START_MODES = new Set(["event_led", "audience_led"]);
 const WATCHLIST_ACTIONS = new Set(["wait_for_signal", "enrich_now"]);
-export const V2_STEP_TYPES = [
-  "signal",
-  "watchlist",
-  "company_check",
-  "research",
-  "find_contacts",
-  "qualify",
-  "assign_bdm",
-  "email_draft",
-  "linkedin_draft",
-  "call_brief",
-  "wait",
-  "branch",
-  "stop",
-] as const;
+const SCOUT_MATCH = new Set<string>(SCOUT_MATCH_STRICTNESS);
+
+export type AlignResult = {
+  sequence: HandoffSequence;
+  error: string | null;
+  issues: string[];
+  listSpecUsable: boolean;
+};
+
+export type AlignOptions = {
+  vocabulary?: SeqVocabulary;
+  storedMatchStrictness?: "strict" | null;
+  /** Draft keeps a shown pipeline when a step type is unknown. Save rejects it. */
+  mode?: "save" | "draft";
+};
+
+function rejected(sequence: HandoffSequence, error: string): AlignResult {
+  return { sequence, error, issues: [], listSpecUsable: false };
+}
+
+function normaliseStep(step: unknown): unknown {
+  const row = asRecord(step);
+  if (!row) return step;
+  const next = { ...row };
+  if (typeof next.type === "string") next.type = next.type.trim().toLowerCase();
+  if (typeof next.lane === "string") next.lane = next.lane.trim().toLowerCase();
+  const internal = asRecord(next.internal);
+  if (internal && typeof internal.role === "string") next.internal = { ...internal, role: internal.role.trim().toLowerCase() };
+  if (next.type === "watchlist") next.lane = "buying_moments";
+  return next;
+}
+
+function stepRole(step: unknown): string {
+  const row = asRecord(step);
+  const internal = asRecord(row?.internal);
+  const role = internal?.role ?? row?.role;
+  return typeof role === "string" ? role.trim().toLowerCase() : "";
+}
+
+function stepKey(step: unknown): string {
+  const key = asRecord(step)?.key;
+  return typeof key === "string" ? key.trim() : "";
+}
+
+function isSignal(step: unknown): boolean {
+  return asRecord(step)?.type === "signal";
+}
+
+function isSuppressor(step: unknown): boolean {
+  return stepRole(step) === "suppressor" || stepKey(step) === INSOLVENCY_STEP_KEY;
+}
 
 /**
- * Shape scout_create_sequence accepts: start_mode, watchlist_action, and a
- * watchlist step in buying_moments. A bad value is rejected here so the
- * model sees the reason instead of a raw 22023.
+ * Shape scout_create_sequence accepts, plus the per-pipeline choices.
+ * A bad value is rejected here so the model sees the reason instead of a raw 22023.
  */
-export function alignHandoff(sequence: HandoffSequence): { sequence: HandoffSequence; error: string | null } {
+export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = {}): AlignResult {
+  const vocabulary = options.vocabulary ?? fallbackVocabulary();
+  const mode = options.mode ?? "save";
   const settings = { ...(asRecord(sequence.settings) ?? {}) };
   const start = settings.start_mode;
   if (start != null && start !== "" && !START_MODES.has(String(start))) {
-    return { sequence, error: "start_mode must be event_led or audience_led." };
+    return rejected(sequence, "start_mode must be event_led or audience_led.");
   }
   const action = settings.watchlist_action;
   if (action != null && action !== "" && !WATCHLIST_ACTIONS.has(String(action))) {
-    return { sequence, error: "watchlist_action must be wait_for_signal or enrich_now." };
+    return rejected(sequence, "watchlist_action must be wait_for_signal or enrich_now.");
   }
   if (start !== "audience_led" && action) {
-    return { sequence, error: "watchlist_action is only for an audience-led lead pipeline." };
+    return rejected(sequence, "watchlist_action is only for an audience-led lead pipeline.");
   }
-  const steps = Array.isArray(sequence.steps) ? sequence.steps.map((step) => {
+
+  const issues: string[] = [];
+  const pipelineIn = asRecord(settings.pipeline_settings) ?? {};
+  const defaults: string[] = [];
+  let refuse: boolean = DEFAULT_REFUSE_INSOLVENT;
+  if (pipelineIn.refuse_insolvent == null || pipelineIn.refuse_insolvent === "") {
+    defaults.push("refuse_insolvent");
+  } else if (typeof pipelineIn.refuse_insolvent !== "boolean") {
+    return rejected(sequence, "refuse_insolvent must be true or false.");
+  } else {
+    refuse = pipelineIn.refuse_insolvent;
+  }
+  let match: string = DEFAULT_MATCH_STRICTNESS;
+  const sentMatch = pipelineIn.match_strictness;
+  const matchMissing = sentMatch == null || sentMatch === "";
+  if (!matchMissing) {
+    const value = String(sentMatch).trim().toLowerCase();
+    if (value === "strict") return rejected(sequence, strictFromScoutMessage());
+    if (!SCOUT_MATCH.has(value)) return rejected(sequence, "match_strictness must be events_only, signals_only or open.");
+    match = value;
+  } else {
+    defaults.push("match_strictness");
+  }
+  let staffStrictPreserved = false;
+  if (options.storedMatchStrictness === "strict") {
+    match = "strict";
+    staffStrictPreserved = true;
+    const at = defaults.indexOf("match_strictness");
+    if (at >= 0) defaults.splice(at, 1);
+  }
+  settings.pipeline_settings = { refuse_insolvent: refuse, match_strictness: match };
+
+  const steps = Array.isArray(sequence.steps) ? sequence.steps.map(normaliseStep) : [];
+  const hard = mode !== "draft";
+  for (const step of steps) {
     const row = asRecord(step);
-    if (!row || row.type !== "watchlist") return step;
-    return { ...row, lane: "buying_moments" };
-  }) : sequence.steps;
-  if (Array.isArray(steps)) {
-    for (const step of steps) {
-      const type = asRecord(step)?.type;
-      if (typeof type === "string" && type && !V2_STEP_TYPES.includes(type as (typeof V2_STEP_TYPES)[number])) {
-        return { sequence, error: `Step type ${type} is not used.` };
+    if (!row) continue;
+    const type = typeof row.type === "string" ? row.type : "";
+    if (type && !vocabulary.step_types.includes(type)) {
+      const message = stepTypeError(type, vocabulary);
+      if (hard) return rejected(sequence, message);
+      issues.push(message);
+    }
+    const lane = typeof row.lane === "string" ? row.lane : "";
+    if (lane && !vocabulary.lanes.includes(lane)) {
+      const message = laneError(lane, vocabulary);
+      if (hard) return rejected(sequence, message);
+      issues.push(message);
+    }
+    const role = stepRole(step);
+    if (role && !vocabulary.signal_roles.includes(role)) {
+      const message = roleError(role, vocabulary);
+      if (hard) return rejected(sequence, message);
+      issues.push(message);
+    }
+  }
+  const knownProviders = new Map(vocabulary.providers.map((item) => [item.code, item.engine_ready]));
+  for (const step of steps) {
+    const row = asRecord(step);
+    const internal = asRecord(row?.internal);
+    const names = Array.isArray(internal?.providers) ? internal.providers : [];
+    for (const item of names) {
+      if (typeof item !== "string" || !item.trim()) continue;
+      const code = item.trim().toLowerCase();
+      if (!knownProviders.has(code)) {
+        issues.push(`Provider ${code} is not used. Use one of: ${[...knownProviders.keys()].join(", ")}.`);
+      } else if (knownProviders.get(code) === false) {
+        issues.push(`Provider ${code} is allowed but is not engine-ready.`);
       }
     }
   }
-  const watchlists = Array.isArray(steps) ? steps.filter((step) => asRecord(step)?.type === "watchlist") : [];
+
+  const insolvencyAt = steps.findIndex((step) => stepKey(step) === INSOLVENCY_STEP_KEY);
+  if (!refuse && insolvencyAt >= 0) {
+    return rejected(sequence, "Remove x_insolvency or set refuse_insolvent to true.");
+  }
+  if (refuse && insolvencyAt < 0) {
+    steps.push({
+      key: INSOLVENCY_STEP_KEY,
+      lane: "buying_moments",
+      type: "signal",
+      client_label: INSOLVENCY_CLIENT_LABEL,
+      internal: { role: "suppressor", directory_codes: [...INSOLVENCY_DIRECTORY_CODES] },
+    });
+  }
+  if (refuse && insolvencyAt >= 0) {
+    const row = asRecord(steps[insolvencyAt]) ?? {};
+    const internal = { ...(asRecord(row.internal) ?? {}) };
+    internal.role = "suppressor";
+    internal.directory_codes = uniqueSourceList([...(Array.isArray(internal.directory_codes) ? internal.directory_codes : []), ...INSOLVENCY_DIRECTORY_CODES]);
+    steps[insolvencyAt] = { ...row, lane: "buying_moments", type: "signal", internal };
+  }
+
+  const signals = steps.filter(isSignal);
+  const suppressors = signals.filter(isSuppressor);
+  const others = signals.filter((step) => !isSuppressor(step));
+  if (others.length > 4 || suppressors.length > 1) {
+    return rejected(sequence, "A lead pipeline can have at most four signals plus one suppressor.");
+  }
+
+  const watchlists = steps.filter((step) => asRecord(step)?.type === "watchlist");
   if (start === "audience_led" && watchlists.length !== 1) {
-    return { sequence, error: "An audience-led lead pipeline needs one watchlist step." };
+    return rejected(sequence, "An audience-led lead pipeline needs one watchlist step.");
   }
   if (start !== "audience_led" && watchlists.length > 0) {
-    return { sequence, error: "A watchlist step is only for an audience-led lead pipeline." };
+    return rejected(sequence, "A watchlist step is only for an audience-led lead pipeline.");
   }
+
+  const rules = { ...(asRecord(settings.qualification_rules) ?? {}) };
+  const normalised = normaliseListSpec(rules.list_spec);
+  rules.list_spec = normalised.spec;
+  settings.qualification_rules = rules;
+  issues.push(...normalised.issues);
+  const agreement = audienceAgreementIssue({ settings, steps });
+  if (agreement) issues.push(agreement);
+
+  const internal = { ...(asRecord(coerceInternalSettings(sequence.internal_settings)) ?? {}) };
+  if (defaults.length) internal.defaults_applied = defaults;
+  if (staffStrictPreserved) internal.staff_strict_preserved = true;
+
   return {
     sequence: placeContactsAfterQualify(dedupeStepSources({
       ...sequence,
       settings,
-      internal_settings: coerceInternalSettings(sequence.internal_settings),
+      internal_settings: internal,
       steps,
     })),
     error: null,
+    issues,
+    listSpecUsable: normalised.usable,
   };
+}
+
+/** Puts the two insolvency sources back if signal resolution replaced them. */
+export function ensureInsolvencySources(sequence: HandoffSequence): HandoffSequence {
+  const pipeline = asRecord(asRecord(sequence.settings)?.pipeline_settings);
+  if (pipeline?.refuse_insolvent === false || !Array.isArray(sequence.steps)) return sequence;
+  const steps = sequence.steps.map((step) => {
+    const row = asRecord(step);
+    if (!row || row.key !== INSOLVENCY_STEP_KEY) return step;
+    const internal = { ...(asRecord(row.internal) ?? {}) };
+    internal.role = "suppressor";
+    internal.directory_codes = uniqueSourceList([
+      ...(Array.isArray(internal.directory_codes) ? internal.directory_codes : []),
+      ...INSOLVENCY_DIRECTORY_CODES,
+    ]);
+    return { ...row, internal };
+  });
+  return { ...sequence, steps };
 }
 
 /** First occurrence wins. The database rejects a source listed twice on one step. */

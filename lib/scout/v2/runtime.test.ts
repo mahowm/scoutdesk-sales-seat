@@ -556,7 +556,9 @@ test("update_draft shows client labels and does not save the sequence", async ()
   assert.equal(calls.includes("scout_create_sequence"), false);
   assert.equal(calls.includes("scout_session_mark"), false);
   assert.equal(result.body.draft?.name, "Roof owners");
-  assert.deepEqual(result.body.draft?.steps, ["New contract won"]);
+  assert.deepEqual(result.body.draft?.steps, ["New contract won", "Leaves out companies in insolvency"]);
+  assert.equal(JSON.stringify(result.body.draft).includes("the_gazette"), false);
+  assert.equal(JSON.stringify(result.body.draft).includes("secret"), false);
   assert.match(result.body.reply || "", /on screen/);
   assert.equal((result.body.reply || "").includes("secret"), false);
 });

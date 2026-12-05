@@ -33,7 +33,8 @@ export function clientProfileBlock(context: unknown): string {
     ["Website", client.website],
     ["Size", client.size ?? client.size_band],
     ["Age", client.age ?? client.company_age],
-    ["Area", client.area ?? client.region],
+    ["Area", client.area_covered ?? client.area ?? client.region],
+    ["LinkedIn", text(client.linkedin_url) ? "on file" : ""],
     ["Industry", client.industry ?? client.industry_key],
   ];
   const lines = fields.flatMap(([label, value]) => {
@@ -41,6 +42,26 @@ export function clientProfileBlock(context: unknown): string {
     return shown ? [`${label}: ${shown}`] : [];
   });
   return lines.join("\n") || "none yet";
+}
+
+/** Profile-screen values, so Scout does not ask again for an area or a LinkedIn page already on file. */
+export function withClientProfile(
+  context: unknown,
+  profile: { area_covered?: string | null; linkedin_url?: string | null } | null,
+): unknown {
+  const area = text(profile?.area_covered);
+  const linkedin = text(profile?.linkedin_url);
+  if (!area && !linkedin) return context;
+  const row = asRecord(context) ?? {};
+  const client = asRecord(row.client) ?? {};
+  return {
+    ...row,
+    client: {
+      ...client,
+      ...(area ? { area_covered: area } : {}),
+      ...(linkedin ? { linkedin_url: linkedin } : {}),
+    },
+  };
 }
 
 export function shortlistBlock(rows: unknown[]): string {

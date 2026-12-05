@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { linkedInInputIssue, phoneIssue, profileRequiredIssues } from "@/lib/compliance";
+import { linkedInInputIssue, normaliseLinkedInPage, phoneIssue, profileRequiredIssues } from "@/lib/compliance";
 import { WEBSITE_READ_ONLY, websiteInputIssue, websitesToSave } from "@/lib/sales/profile-website";
 import type { ProfileInput, UserProfile } from "@/lib/sales/types";
 
@@ -13,14 +13,14 @@ import { emailSignatureExample, profileExtraLabel } from "@/lib/sales/sign-off";
 const REQUIRED: { key: keyof ProfileInput; label: string; hint?: string }[] = [
   { key: "display_name", label: "Your name" },
   { key: "job_title", label: "Job title" },
-  { key: "area_covered", label: "Your area", hint: "The area you cover. We use it in messages in place of a blank." },
 ];
 
 const OPTIONAL: { key: keyof ProfileInput; label: string; hint?: string; area?: boolean }[] = [
+  { key: "area_covered", label: "Areas you cover", hint: "Optional. You can skip this." },
   {
     key: "linkedin_url",
-    label: "LinkedIn profile",
-    hint: "Optional. A personal /in/ link, like https://www.linkedin.com/in/your-name",
+    label: "Your LinkedIn page address",
+    hint: "Optional. A linkedin.com/in/ or /company/ address. You can skip this.",
   },
   { key: "phone", label: "Phone" },
   { key: "about", label: "About", area: true },
@@ -117,8 +117,9 @@ export function ProfileForm({
     }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length) return;
+    const linkedin = normaliseLinkedInPage(form.linkedin_url);
     await onSubmit(
-      { ...form, languages: languageList },
+      { ...form, linkedin_url: linkedin ?? form.linkedin_url.trim(), languages: languageList },
       writable.length ? writable : undefined,
     );
   }

@@ -1,0 +1,201 @@
+import { SALES_PIPELINE_RPC, SALES_PIPELINE_RPC_ENABLED } from "@/lib/scout/v2/pipeline-settings";
+import { isMissingSequenceRpc } from "@/lib/sequences/model";
+
+/** Hard-coded copy of the engine step types. The sales wrapper replaces this when it is there. */
+export const V2_STEP_TYPES = [
+  "signal",
+  "watchlist",
+  "company_check",
+  "research",
+  "find_contacts",
+  "qualify",
+  "assign_bdm",
+  "email_draft",
+  "linkedin_draft",
+  "call_brief",
+  "wait",
+  "branch",
+  "stop",
+] as const;
+
+export type SeqProvider = { code: string; engine_ready: boolean };
+
+export type SeqVocabulary = {
+  lanes: string[];
+  step_types: string[];
+  signal_roles: string[];
+  start_modes: string[];
+  watchlist_actions: string[];
+  providers: SeqProvider[];
+};
+
+const TTL_MS = 10 * 60 * 1000;
+
+const logged = new Set<string>();
+
+export type RpcClient = {
+  schema: (name: string) => {
+    rpc: (fn: string, args?: Record<string, unknown>) => PromiseLike<{
+      data: unknown;
+      error: { code?: string | null; message?: string | null } | null;
+    }>;
+  };
+};
+
+/**
+ * Portal copy of the live vocabulary, used until sales.seq_vocabulary() answers.
+ * TODO(SD): sales.seq_vocabulary() is the read. Authenticated, no arguments.
+ * It should return lanes, step_types and signal_roles. Providers, start modes
+ * and watchlist actions are kept from this fallback when the wrapper omits them.
+ * core.seq_vocabulary() is not called from the portal.
+ */
+export function fallbackVocabulary(): SeqVocabulary {
+  return {
+    lanes: ["buying_moments", "get_to_know_them", "good_fit", "reach_out"],
+    step_types: [...V2_STEP_TYPES],
+    signal_roles: ["main", "confirming", "optional", "monitor", "suppressor"],
+    start_modes: ["event_led", "audience_led"],
+    watchlist_actions: ["wait_for_signal", "enrich_now"],
+    providers: [
+      { code: "lusha", engine_ready: false },
+      { code: "apollo", engine_ready: false },
+      { code: "hunter", engine_ready: false },
+      { code: "tpscheck", engine_ready: true },
+      { code: "brightdata", engine_ready: true },
+      { code: "fullenrich", engine_ready: true },
+      { code: "companies_house", engine_ready: true },
+    ],
+  };
+}
+
+type Loader = () => Promise<SeqVocabulary>;
+
+let cache: { at: number; value: SeqVocabulary } | null = null;
+let testLoader: Loader | null = null;
+
+export function setSeqVocabularyLoaderForTests(next: Loader | null) {
+  testLoader = next;
+  cache = null;
+}
+
+export function resetSeqVocabularyCacheForTests() {
+  cache = null;
+}
+
+function logFallback() {
+  if (logged.has("seq_vocabulary")) return;
+  logged.add("seq_vocabulary");
+  console.error("sales.seq_vocabulary is not available; using the portal step list.");
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    const text = typeof item === "string" ? item.trim().toLowerCase() : "";
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+  }
+  return out;
+}
+
+function providersFrom(value: unknown, fallback: SeqProvider[]): SeqProvider[] {
+  if (!Array.isArray(value)) return fallback;
+  const out: SeqProvider[] = [];
+  for (const item of value) {
+    if (typeof item === "string" && item.trim()) {
+      const known = fallback.find((row) => row.code === item.trim().toLowerCase());
+      out.push({ code: item.trim().toLowerCase(), engine_ready: known?.engine_ready ?? false });
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const code = typeof row.code === "string" ? row.code.trim().toLowerCase() : "";
+    if (!code) continue;
+    out.push({ code, engine_ready: row.engine_ready !== false });
+  }
+  return out.length ? out : fallback;
+}
+
+/** Null when the payload is not a vocabulary. */
+export function vocabularyFromPayload(data: unknown): SeqVocabulary | null {
+  const row = data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : null;
+  if (!row) return null;
+  const stepTypes = stringList(row.step_types ?? row.stepTypes);
+  if (stepTypes.length === 0) return null;
+  const base = fallbackVocabulary();
+  const lanes = stringList(row.lanes);
+  const roles = stringList(row.signal_roles ?? row.signalRoles ?? row.roles);
+  const startModes = stringList(row.start_modes ?? row.startModes);
+  const actions = stringList(row.watchlist_actions ?? row.watchlistActions);
+  return {
+    lanes: lanes.length ? lanes : base.lanes,
+    step_types: stepTypes,
+    signal_roles: roles.length ? roles : base.signal_roles,
+    start_modes: startModes.length ? startModes : base.start_modes,
+    watchlist_actions: actions.length ? actions : base.watchlist_actions,
+    providers: providersFrom(row.providers, base.providers),
+  };
+}
+
+async function loadFromSales(supabase: RpcClient): Promise<SeqVocabulary | null> {
+  const { data, error } = await supabase.schema("sales").rpc(SALES_PIPELINE_RPC.seqVocabulary);
+  if (error) {
+    if (!isMissingSequenceRpc(error.code, error.message)) {
+      logFallback();
+    } else {
+      logFallback();
+    }
+    return null;
+  }
+  return vocabularyFromPayload(data);
+}
+
+/**
+ * Cached for 10 minutes. A failed or missing sales.seq_vocabulary() falls back
+ * to V2_STEP_TYPES and does not fail the chat.
+ */
+export async function getSeqVocabulary(supabase?: RpcClient | null, now = Date.now()): Promise<SeqVocabulary> {
+  if (cache && now - cache.at < TTL_MS) return cache.value;
+  try {
+    if (testLoader) {
+      const value = await testLoader();
+      cache = { at: now, value };
+      return value;
+    }
+    if (!SALES_PIPELINE_RPC_ENABLED || !supabase) {
+      logFallback();
+      const value = fallbackVocabulary();
+      cache = { at: now, value };
+      return value;
+    }
+    const loaded = await loadFromSales(supabase);
+    if (!loaded) {
+      logFallback();
+      const value = fallbackVocabulary();
+      cache = { at: now, value };
+      return value;
+    }
+    cache = { at: now, value: loaded };
+    return loaded;
+  } catch {
+    logFallback();
+    const value = fallbackVocabulary();
+    cache = { at: now, value };
+    return value;
+  }
+}
+
+export function stepTypeError(type: string, vocabulary: SeqVocabulary): string {
+  return `Step type ${type} is not used. Use one of: ${vocabulary.step_types.join(", ")}. Pick the nearest and say what you meant in client_label.`;
+}
+
+export function laneError(lane: string, vocabulary: SeqVocabulary): string {
+  return `Step lane ${lane} is not used. Use one of: ${vocabulary.lanes.join(", ")}.`;
+}
+
+export function roleError(role: string, vocabulary: SeqVocabulary): string {
+  return `Step role ${role} is not used. Use one of: ${vocabulary.signal_roles.join(", ")}.`;
+}

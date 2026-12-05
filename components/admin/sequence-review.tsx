@@ -18,6 +18,14 @@ import {
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import {
+  loadVersionSourceCoverage,
+  readStoredCoverage,
+  staffChoiceRows,
+  staffCoverageBanner,
+  targetListReadback,
+  type ThinCoverage,
+} from "@/lib/scout/v2/coverage";
+import {
   APPROVAL_GOES_LIVE,
   definitionForSave,
   diffLines,
@@ -49,6 +57,9 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   const [steps, setSteps] = useState<SequenceStep[]>([]);
   const [savedSteps, setSavedSteps] = useState<SequenceStep[]>([]);
   const [settings, setSettings] = useState<Record<string, unknown>>({});
+  const [internal, setInternal] = useState<Record<string, unknown>>({});
+  const [liveCoverage, setLiveCoverage] = useState<ThinCoverage | "unknown" | null>(null);
+  const [snapshot, setSnapshot] = useState<ThinCoverage | null>(null);
   const [reviewRaw, setReviewRaw] = useState<unknown[]>([]);
   const [diff, setDiff] = useState<DiffLine[]>([]);
   const [showSources, setShowSources] = useState(false);
@@ -77,6 +88,11 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         setTitle(card ? displayTitle(card) : "Lead pipeline");
         setRefLine(card ? refVersion(card) : "");
         setReviewRaw(Array.isArray(asRecord(row.review_version).steps) ? asRecord(row.review_version).steps as unknown[] : []);
+        const reviewVersion = asRecord(row.review_version);
+        setInternal(asRecord(reviewVersion.internal_settings) ?? {});
+        setSnapshot(readStoredCoverage(reviewVersion));
+        setLiveCoverage(null);
+        void loadVersionSourceCoverage(supabase, versionId).then((next) => setLiveCoverage(next));
         if (review) {
           setSteps(review.steps);
           setSavedSteps(review.steps);
@@ -146,6 +162,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           {diff.map((line) => <li key={`${line.kind}-${line.text}`}>{line.kind === "link" ? line.text : `${line.kind}: ${line.text}`}</li>)}
         </ul>
       ) : <p className="text-sm text-muted">No labelled changes.</p>}
+      <PipelineStaffSummary settings={settings} internal={internal} live={liveCoverage} snapshot={snapshot} />
       <div className="grid gap-3 lg:grid-cols-2">
         <StepColumn title="Live" steps={baseSteps} raw={[]} showSources={false} />
         <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} />
@@ -217,6 +234,55 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         </p>
       )}
     </AdminPage>
+  );
+}
+
+function PipelineStaffSummary({
+  settings,
+  internal,
+  live,
+  snapshot,
+}: {
+  settings: Record<string, unknown>;
+  internal: Record<string, unknown>;
+  live: ThinCoverage | "unknown" | null;
+  snapshot: ThinCoverage | null;
+}) {
+  const rules = settings.qualification_rules && typeof settings.qualification_rules === "object"
+    ? settings.qualification_rules as Record<string, unknown>
+    : null;
+  const hasChoices = !!settings.pipeline_settings && typeof settings.pipeline_settings === "object";
+  const rows = hasChoices ? staffChoiceRows(settings, internal) : [];
+  const list = targetListReadback(rules?.list_spec);
+  const note = internal.coverage && typeof internal.coverage === "object" ? (internal.coverage as Record<string, unknown>).note : null;
+  const banner = staffCoverageBanner({ live, snapshot, scoutNote: typeof note === "string" ? note : null });
+  if (!banner && rows.length === 0 && list.length === 0) return null;
+  return (
+    <section className="grid gap-3" aria-label="Lead pipeline choices">
+      {banner ? (
+        <Notice tone={banner.tone}>
+          <p>{banner.text}</p>
+          {banner.note ? <p className="mt-1">{banner.note}</p> : null}
+          {banner.snapshotNote ? <p className="mt-1">{banner.snapshotNote}</p> : null}
+        </Notice>
+      ) : null}
+      <dl className="grid gap-2 text-sm">
+        {rows.map((row) => (
+          <div key={row.label}>
+            <dt className="font-semibold">{row.label}</dt>
+            <dd>{row.value}{row.flag ? ` · ${row.flag}` : ""}</dd>
+          </div>
+        ))}
+      </dl>
+      {list.length ? (
+        <div className="text-sm">
+          <p className="font-semibold">Target list</p>
+          <ul className="mt-1 grid gap-1 text-muted">
+            {list.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        </div>
+      ) : null}
+    </section>
   );
 }
 

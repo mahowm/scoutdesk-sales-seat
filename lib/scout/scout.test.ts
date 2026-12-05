@@ -302,6 +302,7 @@ test("a streamed tool call is saved once and unsaved claims stay off the page", 
     "Leaves out dissolved companies",
   ]);
   assert.equal(exclusionLabel("Company in insolvency"), "Leaves out companies in insolvency");
+  assert.equal(exclusionLabel("Leave out companies in insolvency"), "Leaves out companies in insolvency");
   assert.deepEqual(splitDraftSteps(exclusions.draft?.steps || []), {
     targets: ["New contract won"],
     exclusions: ["Leaves out companies in insolvency", "Leaves out dissolved companies"],

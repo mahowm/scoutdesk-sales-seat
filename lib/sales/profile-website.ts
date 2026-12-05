@@ -1,3 +1,4 @@
+import { normaliseLinkedInPage } from "@/lib/compliance";
 import type { ProfileInput } from "@/lib/sales/types";
 
 /** Off unless PROFILE_WEBSITE_ENABLED is true or 1. Live must stay off until p_website exists. */
@@ -64,7 +65,7 @@ export function upsertProfileArgs(
     p_job_title: input.job_title,
     p_area_covered: input.area_covered,
     p_phone: input.phone,
-    p_linkedin_url: input.linkedin_url,
+    p_linkedin_url: normaliseLinkedInPage(input.linkedin_url) ?? input.linkedin_url.trim(),
     p_about: input.about,
     p_products_focus: input.products_focus,
     p_tone_preferences: input.tone_preferences,

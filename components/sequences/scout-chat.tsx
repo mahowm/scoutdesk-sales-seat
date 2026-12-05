@@ -88,6 +88,15 @@ type SpeechRec = {
 };
 type SavedSequence = { ref: string; label: string; steps: string[] };
 
+function DraftChoices({ choices }: { choices?: string[] }) {
+  if (!choices?.length) return null;
+  return (
+    <ul className="mt-3 grid gap-1 text-sm" aria-label="Choices">
+      {choices.map((line) => <li key={line} className="break-words">{line}</li>)}
+    </ul>
+  );
+}
+
 function DraftSteps({ steps }: { steps: string[] }) {
   const { targets, exclusions } = splitDraftSteps(steps);
   return (
@@ -1023,6 +1032,7 @@ export function ScoutChat({
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
             {liveDraft.audience ? <p className="text-sm break-words text-muted">{liveDraft.audience}</p> : null}
             <DraftSteps steps={liveDraft.steps} />
+            <DraftChoices choices={liveDraft.choices} />
           </div>
         </section>
       ) : null}
@@ -1042,6 +1052,7 @@ export function ScoutChat({
             <div className="max-h-36 overflow-y-auto px-4 pb-3">
               {liveDraft.audience ? <p className="text-sm break-words text-muted">{liveDraft.audience}</p> : null}
               <DraftSteps steps={liveDraft.steps} />
+              <DraftChoices choices={liveDraft.choices} />
             </div>
           ) : null}
         </section>

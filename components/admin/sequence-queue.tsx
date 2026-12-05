@@ -7,6 +7,7 @@ import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
 import { EmptyState, Notice } from "@/components/ui";
 import { adminSequenceQueue } from "@/lib/sequences/api";
+import { queueCoverageBadge } from "@/lib/scout/v2/coverage";
 import {
   displayTitle,
   parseCard,
@@ -22,6 +23,7 @@ type QueueItem = {
   version: number | null;
   summary: string;
   own: boolean;
+  coverage: "Thin coverage" | "No coverage" | null;
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -48,6 +50,7 @@ function parseItems(value: unknown): { items: QueueItem[]; counts: unknown } {
       version: typeof version.version === "number" ? version.version : card.latest_version,
       summary: [added ? `${added} added` : "", removed ? `${removed} removed` : "", changed ? `${changed} changed` : ""].filter(Boolean).join(", "),
       own: entry.is_own_submission === true,
+      coverage: queueCoverageBadge(entry),
     };
   }).filter((item): item is QueueItem => item !== null && item.versionId !== "");
   return { items, counts: row.counts };
@@ -133,6 +136,7 @@ export function SequenceQueue() {
                 <span className="text-xs text-muted">{item.card.client_name}</span>
               </div>
               <p className="mt-1 text-xs text-muted">{refVersion({ ...item.card, latest_version: item.version })}</p>
+              {item.coverage ? <p className="mt-2 text-xs text-warn">{item.coverage}</p> : null}
               {item.summary ? <p className="mt-2 text-sm">{item.summary}</p> : null}
               {item.own ? <p className="mt-2 text-sm">You submitted this. You can still approve it.</p> : null}
             </Link>

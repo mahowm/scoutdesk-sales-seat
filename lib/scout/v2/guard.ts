@@ -1,6 +1,11 @@
 import { stripForClient } from "@/lib/scout/redact";
 
-const BANNED = /\b(signals?|triggers?|sources?|vendors?|feeds?|databases?|directory codes?|availability|connection_status|not_connected|not connected|enrichment|intent data)\b/i;
+const BANNED = /\b(signals?|triggers?|sources?|vendors?|feeds?|databases?|directory codes?|availability|connection_status|not_connected|not connected|enrichment|intent data|suppressors?|coverage|target list|list_spec|thin_coverage|x_insolvency|sic|strict|events only|signals only)\b|the_gazette|companies_house_streaming_api/i;
+
+/** True when text destined for a client names staff-only pipeline detail. */
+export function clientSurfaceLeak(text: string): boolean {
+  return BANNED.test(text) || /\b(lusha|apollo|hunter|fullenrich|brightdata|tpscheck|companies house|bright data)\b/i.test(text);
+}
 
 /** Rewrite a sentence that leaks a banned word or a vendor name. Log the hit. Do not show the raw line. */
 export function guardClientText(text: string): { text: string; leaked: boolean } {
