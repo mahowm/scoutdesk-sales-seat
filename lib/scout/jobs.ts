@@ -27,6 +27,10 @@ export type ScoutJob = {
   sequences?: Array<{ ref: string; label: string; steps: string[] }>;
   suggestions?: string[];
   draft?: { name: string; audience: string; steps: Array<{ label: string; role: string | null }> } | null;
+  /** Engine warnings, copied through with no rewriting. */
+  notices?: string[];
+  /** A submit or save refusal, shown as a blocking message. */
+  blocking?: string;
 };
 
 export function jobKey(userId: string, jobId: string): string {
@@ -160,22 +164,25 @@ export async function executeScoutJob(input: {
     return;
   }
   const sequences = result.body.sequences ?? [];
-  const saved = sequences.length > 0;
+  const saved = sequences.length > 0 && !result.body.blocking;
   const split = splitSuggestions(stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || "")));
-  if (scoutHistoryEnabled(env) && opened.sessionId && !isFailedReply(split.reply)) {
+  const engineLines = [...(result.body.notices ?? [])];
+  if (result.body.blocking) engineLines.push(result.body.blocking);
+  const storedReply = [split.reply, ...engineLines].filter((line) => line.trim()).join("\n\n");
+  if (scoutHistoryEnabled(env) && opened.sessionId && storedReply && !isFailedReply(storedReply)) {
     const loaded = await supabase.schema("sales").rpc(
       SCOUT_HISTORY_RPC.get,
       getMessagesArgs(opened.sessionId, opened.actAs, 40, null),
     );
     const stored = loaded.error ? null : parseMessagePage(loaded.data).messages;
-    const mayStore = stored ? shouldPersistAssistantReply(stored, split.reply) : true;
+    const mayStore = stored ? shouldPersistAssistantReply(stored, storedReply) : true;
     if (mayStore) {
       await recordAssistantTurn({
         supabase,
         sessionId: opened.sessionId,
         actAs: opened.actAs,
         clientMsgId: assistantClientMsgId(input.jobId),
-        content: appendDraftFence(split.reply, result.body.draft ?? null),
+        content: appendDraftFence(storedReply, result.body.draft ?? null),
         suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
       });
     }
@@ -191,6 +198,8 @@ export async function executeScoutJob(input: {
     playbook: opened.playbook,
     sequences: result.body.sequences,
     draft: result.body.draft ?? null,
+    ...(result.body.notices?.length ? { notices: result.body.notices } : {}),
+    ...(result.body.blocking ? { blocking: result.body.blocking } : {}),
   });
 }
 

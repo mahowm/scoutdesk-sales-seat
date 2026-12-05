@@ -30,6 +30,7 @@ import { chooseWebsiteBrief, contextWithWebsite, mentionedWebsite, publicLookup,
 import { guardClientText } from "@/lib/scout/v2/guard";
 import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { finishAlignment } from "@/lib/scout/v2/align";
+import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";
 import { withCoverageSnapshot } from "@/lib/scout/v2/coverage";
 import { mirrorEmptyProfileFields } from "@/lib/scout/v2/profile-mirror";
 import { readExplicitPipelineSettings } from "@/lib/scout/v2/pipeline-settings";
@@ -82,6 +83,10 @@ export type ScoutTurnResult = {
   playbook?: "v1" | "v2";
   sequences?: Array<{ ref: string; label: string; steps: string[] }>;
   draft?: ScoutDraft | null;
+  /** Engine warnings, copied through with no rewriting. */
+  notices?: string[];
+  /** A submit or save refusal, shown as a blocking message. */
+  blocking?: string;
 };
 };
 
@@ -139,9 +144,11 @@ async function saveHandoff(
   sessionId: string | null,
   beforeSubmit?: (saved: Array<{ ref: string; label: string; steps: string[] }>) => Promise<void>,
   stepLabels: (sequence: HandoffSequence) => string[] = clientStepLabels,
-): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean }> {
+): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; warnings: string[]; submitError: string | null }> {
   const saved: Array<{ ref: string; label: string; steps: string[] }> = [];
   const pending: Array<{ versionId: string; payload: { sequences: HandoffSequence[] } }> = [];
+  const warnings: string[] = [];
+  let submitError: string | null = null;
   let submitted = true;
   for (const raw of handoffPayloads(sequences)) {
     let payload = orderedHandoff(raw);
@@ -163,6 +170,7 @@ async function saveHandoff(
     if (created.error) {
       throw new Error(contactOrderRejected(created.error.message) ? "The lead pipeline was not saved." : created.error.message);
     }
+    warnings.push(...plainRpcStrings(created.data));
     const row = asRecord(created.data);
     const ref = typeof row?.ref === "string" ? row.ref : "";
     const versionId = typeof row?.version_id === "string" ? row.version_id : "";
@@ -192,9 +200,14 @@ async function saveHandoff(
       const nextId = typeof asRecord(again.data)?.version_id === "string" ? asRecord(again.data)?.version_id as string : "";
       if (!again.error && nextId) sent = await submit(nextId);
     }
-    if (sent.error) submitted = false;
+    if (sent.error) {
+      submitted = false;
+      submitError = contactOrderRejected(sent.error.message) ? "The lead pipeline was not saved." : sent.error.message;
+    } else {
+      warnings.push(...plainRpcStrings(sent.data));
+    }
   }
-  return { saved, submitted };
+  return { saved, submitted, warnings, submitError };
 }
 
 type ScoutReady = {
@@ -500,6 +513,13 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   };
   const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; duplicate: boolean } | null } = { current: null };
   let toolFailed = false;
+  const notices: string[] = [];
+  let blocking: string | null = null;
+  const withEngine = (body: ScoutTurnResult["body"]): ScoutTurnResult["body"] => ({
+    ...(liveDraft ? { ...body, draft: liveDraft } : body),
+    ...(notices.length ? { notices: [...notices] } : {}),
+    ...(blocking ? { blocking } : {}),
+  });
   const confirmSaved = (rows: Array<{ label?: string; ref?: string }>) => (playbook === "v2" ? V2_SAVED_LINE : savedReviewConfirmation(rows));
   let completion = "";
   try {
@@ -562,6 +582,8 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               explicitSettings,
               mode: "draft",
             });
+            notices.push(...aligned.issues);
+            if (aligned.error && !aligned.issues.includes(aligned.error)) notices.push(aligned.error);
             if (aligned.error) return { ok: false, shown: false, error: aligned.error, issues: [aligned.error] };
             const parsed = visibleDraft(aligned.sequence);
             if (!parsed.draft) return { ok: false, shown: false, error: parsed.error, issues: aligned.issues };
@@ -625,6 +647,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             const issue = submitCountIssue(sequences.length);
             if (issue) {
               toolFailed = true;
+              blocking = issue;
               return { ok: false, error: issue };
             }
             const aligned = await finishAlignment(sequences[0], {
@@ -633,8 +656,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               explicitSettings,
               mode: "save",
             });
+            if (aligned.issues.length) notices.push(...aligned.issues);
             if (aligned.error) {
               toolFailed = true;
+              blocking = aligned.error;
               return { ok: false, error: aligned.error };
             }
             const resolved = await resolveSignalIds(salesCall, signalIdsIn(aligned.sequence));
@@ -645,6 +670,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           }
           if (sequences.length === 0) {
             toolFailed = true;
+            blocking = "No lead pipeline was included.";
             return { ok: false, error: "No lead pipeline was included." };
           }
           const hash = handoffHash(tool.input);
@@ -674,7 +700,15 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               rememberReply,
               playbook === "v2" ? (sequence) => (Array.isArray(sequence.steps) ? sequence.steps.map(clientVisibleStep).filter(Boolean) : []) : undefined,
             );
-            savedBox.current = { ...saved, duplicate: false };
+            if (saved.warnings.length) notices.push(...saved.warnings);
+            if (saved.submitError) {
+              toolFailed = true;
+              blocking = saved.submitError;
+              savedBox.current = null;
+              return { ok: false, error: saved.submitError, warnings: saved.warnings };
+            }
+            blocking = null;
+            savedBox.current = { saved: saved.saved, submitted: saved.submitted, duplicate: false };
             if (saved.saved.length > 0) toolFailed = false;
             if (ready.sessionId && ready.saveMemory && saved.saved.length > 0) {
               const rows: SavedSequence[] = saved.saved.map((item) => ({ ...item, submitted: saved.submitted }));
@@ -683,6 +717,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             return {
               ok: saved.saved.length > 0,
               submitted: saved.submitted,
+              warnings: saved.warnings,
               sequences: saved.saved.map((item) => ({ ref: item.ref, label: item.label })),
             };
           } catch (err) {
@@ -690,23 +725,25 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             savedBox.current = null;
             const detail = modelSaveError(err instanceof Error ? err.message : "The lead pipeline was not saved.");
             console.error(`Scout save was rejected: ${detail.slice(0, 1000)}`);
+            blocking = detail;
             return { ok: false, error: detail };
           }
         },
       });
   } catch {
     await closeResearch(industryState.key, industryState.set);
+    if (blocking) {
+      return { status: 200, body: withEngine(withSuggestions("", { handoff: false, manual: true })) };
+    }
     const done = savedBox.current;
     if (done && done.saved.length > 0) {
       return {
         status: 200,
-        body: {
-          ...withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : confirmSaved(done.saved), {
-            handoff: true,
-            manual: false,
-            sequences: done.saved,
-          }),
-        },
+        body: withEngine(withSuggestions(done.duplicate ? alreadyWithTeam(done.saved) : confirmSaved(done.saved), {
+          handoff: true,
+          manual: false,
+          sequences: done.saved,
+        })),
       };
     }
     return { status: 502, body: { error: "Scout could not reply just now. You can fill in the form instead.", manual: true } };
@@ -718,7 +755,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     const saved = done !== null && done.saved.length > 0;
     let reply = withoutUnsavedClaims(stripForClient(completion), saved, liveDraft !== null).trim();
     if (playbook === "v2") reply = guardClientText(reply).text;
-    const withDraft = (body: ScoutTurnResult["body"]): ScoutTurnResult["body"] => (liveDraft ? { ...body, draft: liveDraft } : body);
+    const withDraft = (body: ScoutTurnResult["body"]): ScoutTurnResult["body"] => withEngine(body);
+    if (blocking) {
+      return { status: 200, body: withDraft(withSuggestions(reply, { handoff: false, manual: true })) };
+    }
     if (done && done.saved.length > 0) {
       return {
         status: 200,
@@ -742,9 +782,34 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   }
   try {
     const saved = await saveHandoff(supabase, clientId, actAs, extracted.sequences, attachSession, rememberReply);
+    if (saved.submitError) {
+      return {
+        status: 200,
+        body: {
+          ...withSuggestions(stripForClient(extracted.visible), { handoff: false, manual: true }),
+          blocking: saved.submitError,
+          ...(saved.warnings.length ? { notices: saved.warnings } : {}),
+        },
+      };
+    }
     const reply = [stripForClient(extracted.visible), saved.submitted ? CONFIRMATION : "The draft is saved. Open it and press Submit when you are ready."].filter(Boolean).join("\n\n");
-    return { status: 200, body: withSuggestions(reply, { handoff: saved.submitted, manual: false, sequences: saved.saved }) };
-  } catch {
+    return {
+      status: 200,
+      body: withSuggestions(reply, {
+        handoff: saved.submitted,
+        manual: false,
+        sequences: saved.saved,
+        ...(saved.warnings.length ? { notices: saved.warnings } : {}),
+      }),
+    };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : "";
+    if (detail.trim() && detail !== "The lead pipeline was not saved.") {
+      return {
+        status: 200,
+        body: { ...withSuggestions(stripForClient(extracted.visible), { handoff: false, manual: true }), blocking: detail },
+      };
+    }
     return {
       status: 200,
       body: withSuggestions(`${withoutUnsavedClaims(stripForClient(extracted.visible), false)}\n\nScout could not save that lead pipeline. You can fill in the form instead.`.trim(), {

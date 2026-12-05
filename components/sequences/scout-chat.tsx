@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ScoutBuild } from "@/components/sequences/scout-build";
 import { ScoutMarkdown } from "@/components/sequences/scout-markdown";
-import { Button, cx, Field } from "@/components/ui";
+import { Button, cx, Field, Notice } from "@/components/ui";
 import { callRequestFieldIssue } from "@/lib/scout/call-request";
 import {
   appendMessageArgs,
@@ -193,6 +193,8 @@ export function ScoutChat({
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [confirmNew, setConfirmNew] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
+  const [engineNotices, setEngineNotices] = useState<string[]>([]);
+  const [engineBlock, setEngineBlock] = useState<string | null>(null);
   const [booting, setBooting] = useState(true);
   const [mounted, setMounted] = useState(false);
   const started = useRef(false);
@@ -261,7 +263,9 @@ export function ScoutChat({
     if (!historyMode.current && userId && clientId) localStorage.setItem(storageKey(userId, clientId), JSON.stringify(next));
   }
 
-  function applyReply(history: ChatMessage[], body: { reply?: string; suggestions?: string[]; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[]; draft?: ScoutDraft | null }) {
+  function applyReply(history: ChatMessage[], body: { reply?: string; suggestions?: string[]; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[]; draft?: ScoutDraft | null; notices?: string[]; blocking?: string }) {
+    setEngineNotices(body.notices ?? []);
+    setEngineBlock(body.blocking?.trim() ? body.blocking : null);
     const split = splitSuggestions(stripForClient(body.reply || ""));
     const prior = history.map((item) => ({ ...item, suggestions: undefined }));
     const draft = body.draft ?? latestStoredDraft([{ content: split.reply }]);
@@ -335,7 +339,7 @@ export function ScoutChat({
       }
       if (stale()) return "superseded";
       if (jobResponse.status === 401 || jobResponse.status === 404) return "failed";
-      const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[]; draft?: ScoutDraft | null };
+      const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[]; draft?: ScoutDraft | null; notices?: string[]; blocking?: string };
       const reply = scoutJobReply(job.reply);
       if (job.draft) setLiveDraft(job.draft);
       setHomework(homeworkVisible(job));
@@ -362,8 +366,18 @@ export function ScoutChat({
         if (stale() || await reconcileHistory()) return "superseded";
         setBuilding(false);
         setHomework(false);
-        if (!reply || isFailedReply(reply)) return "failed";
-        applyReply(history, { reply, suggestions: job.suggestions, handoff: job.handoff, sequences: job.sequences, draft: job.draft });
+        const notices = Array.isArray(job.notices) ? job.notices.filter((line) => typeof line === "string" && line.trim()) : [];
+        const blocking = typeof job.blocking === "string" && job.blocking.trim() ? job.blocking : undefined;
+        if ((!reply || isFailedReply(reply)) && !blocking && notices.length === 0) return "failed";
+        applyReply(history, {
+          reply: reply && !isFailedReply(reply) ? reply : "",
+          suggestions: job.suggestions,
+          handoff: job.handoff,
+          sequences: job.sequences,
+          draft: job.draft,
+          notices,
+          blocking,
+        });
         forgetTurn();
         return "reply";
       }
@@ -379,6 +393,8 @@ export function ScoutChat({
     setBuilding(false);
     setHomework(false);
     setWaiting(true);
+    setEngineNotices([]);
+    setEngineBlock(null);
     inFlight.current = true;
     let paused = false;
     try {
@@ -969,6 +985,8 @@ export function ScoutChat({
         {intro === "loading" ? <p className="text-sm text-muted">Loading your chat…</p> : null}
         {intro === "v1" ? <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p> : null}
         {banner ? <p className="text-sm text-muted">{banner}</p> : null}
+        {engineBlock ? <Notice tone="danger">{engineBlock}</Notice> : null}
+        {engineNotices.map((line, index) => <p key={`${index}-${line}`} className="text-sm">{line}</p>)}
         {hasMore ? (
           <button type="button" className="text-sm text-muted underline" onClick={() => void loadEarlier()} disabled={loadingEarlier}>
             {loadingEarlier ? "Loading earlier…" : "Load earlier"}

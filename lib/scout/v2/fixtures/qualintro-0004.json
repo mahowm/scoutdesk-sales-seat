@@ -1,0 +1,566 @@
+{
+  "settings": {
+    "tone": {
+      "rules": [
+        "Lead with value (the free local site sample), not a call",
+        "Ask one simple, practical question; no calendar link on message one",
+        "No em dashes, no exclamation marks, no fake urgency, no 'hope this finds you well' filler",
+        "LinkedIn messages carry no name sign-off",
+        "Emails are just as short and plain, signed Rodrigo",
+        "Never mention where information comes from",
+        "Never mention another installer; only ever the recipient's own work"
+      ],
+      "style": "Plain spoken, short sentences, consultative and low pressure. No jargon or hype.",
+      "examples": [
+        {
+          "kind": "linkedin_opener_with_install_hook",
+          "text": "Hi {first_name}, saw {their_company}'s {their_own_commercial_install}. We compiled a free 50-site East Midlands roof sample (mostly 500 to 2,000 kWp, 5 over 2 MWp). Happy to send it over."
+        },
+        {
+          "kind": "linkedin_opener_direct_sample_offer",
+          "text": "Hi {first_name}, we've got a free 50-site East Midlands commercial solar sample list (mostly 500 to 2,000 kWp, 5 over 2 MWp). Happy to send a copy over if helpful for {their_company}."
+        },
+        {
+          "kind": "follow_up_sent_by_client_after_yes",
+          "text": "Here is the 50-site East Midlands roof sample I mentioned, in the spreadsheet attached. I have unlocked 10 of the sites in full, with the company, site address, named decision maker, and the contact details we hold, so you can check the roofs and see the calibre of the sites yourself. The other 40 leave out the identifying and contact details and show the area, sector, estimated system size and indicative install value. The Read me tab lays it all out. When you look at a commercial roof for {their_company}, what usually decides whether it is worth chasing?"
+        }
+      ],
+      "language": "UK English",
+      "offer_line_note": "Quote the sample figures exactly as written. Add nothing to them.",
+      "offer_line_exact": "free 50-site East Midlands roof sample (mostly 500 to 2,000 kWp, 5 over 2 MWp)"
+    },
+    "grade": {
+      "name": "Warm Engaged Lead",
+      "grade": 2,
+      "how_it_works": "ScoutDesk opens the conversation and hands the reply to Rodrigo Torres. Rodrigo sends the sample spreadsheet and the follow-up question himself."
+    },
+    "channels": {
+      "email": true,
+      "phone": true,
+      "limits": [
+        "Emails go to business addresses only",
+        "Phone numbers screened against the do-not-call register only"
+      ],
+      "linkedin": true,
+      "replies_handled_by": "Rodrigo Torres"
+    },
+    "exclusions": {
+      "companies": [
+        {
+          "name": "AIRIS ENERGY SOLUTIONS LTD",
+          "domain": "airisuk.com",
+          "known_as": "Airis UK",
+          "company_number": "10731308"
+        },
+        {
+          "name": "KMM Energy Solutions",
+          "domain": "kmmenergysolutions.co.uk",
+          "legal_name": null,
+          "company_number": null
+        }
+      ],
+      "categories": [
+        "National energy utilities, and PLCs with big in-house lead teams (examples given: Octopus, British Gas, EDF, E.ON; examples of the category, not the whole list)",
+        "Solar wholesalers, manufacturers and brokers",
+        "Competing lead-generation agencies",
+        "Defence-linked companies"
+      ],
+      "dream_accounts": null,
+      "already_talking_to": {
+        "note": "Client chose not to share a list yet and wants to compare the installers found with their own contacts first.",
+        "rule": "Never contact any installer the client is already talking to.",
+        "list_provided": false
+      },
+      "entity_types_excluded": [
+        "Sole traders",
+        "Partnerships"
+      ]
+    },
+    "signal_chain": {
+      "main": "Commercial work on show",
+      "why_now": {
+        "angle": "Installers fill their spring diary over winter, whether or not they are advertising a job.",
+        "expiry": null,
+        "first_touch_window": null
+      },
+      "must_fire": [
+        "Commercial work on show"
+      ],
+      "supporting": [
+        "Hiring",
+        "Salesperson in post",
+        "Running paid ads"
+      ],
+      "window_days": null,
+      "supporting_minimum": 1
+    },
+    "reseller_link": {
+      "sold_to": "Installers found by this sequence",
+      "description": "The sites found by the Commercial rooftop solar sequence are what the client offers to the installers found by this sequence.",
+      "sites_come_from": "SEQ-QUAL-0002"
+    },
+    "qualification_rules": {
+      "rules": [
+        {
+          "rule": "Grade: warm replies. We open the conversation and hand the reply to Rodrigo.",
+          "number": 1
+        },
+        {
+          "rule": "Who: established commercial solar installers in the East Midlands, with the sales capacity for commercial site meetings on 50 kWp+ projects.",
+          "number": 2
+        },
+        {
+          "rule": "Trading: at least three years.",
+          "number": 3,
+          "min_trading_years": 3
+        },
+        {
+          "rule": "Company type: limited companies, LLPs and PLCs only. No sole traders or partnerships. PLCs are allowed in general; rule 8 removes only those described there.",
+          "number": 4,
+          "entity_types": [
+            "Ltd",
+            "LLP",
+            "PLC"
+          ]
+        },
+        {
+          "rule": "Signals: Commercial work on show must have fired, plus at least one of Hiring, Salesperson in post or Running paid ads.",
+          "number": 5
+        },
+        {
+          "rule": "Benchmarks: 50+ Google reviews is one of the three optional benchmarks from the client's brief, not a must.",
+          "number": 6,
+          "optional_benchmarks": [
+            "50+ Google reviews",
+            null,
+            null
+          ]
+        },
+        {
+          "rule": "People we reach: owner or managing director, sales director, commercial director.",
+          "number": 7,
+          "target_titles": [
+            "Owner or Managing Director",
+            "Sales Director",
+            "Commercial Director"
+          ]
+        },
+        {
+          "rule": "Never contact: AIRIS ENERGY SOLUTIONS LTD (airisuk.com, company number 10731308); KMM Energy Solutions (kmmenergysolutions.co.uk); any installer the client is already talking to (no list yet); national energy utilities, and PLCs with big in-house lead teams, such as Octopus, British Gas, EDF or E.ON; solar wholesalers, manufacturers, brokers and competing lead-generation agencies; defence-linked companies.",
+          "number": 8
+        },
+        {
+          "rule": "Typical first order: \u00a3885 + VAT, as three attended meetings at \u00a3295 + VAT each.",
+          "number": 9,
+          "typical_first_order": {
+            "basis": "Three attended meetings at \u00a3295 + VAT each",
+            "amount_gbp_ex_vat": 885
+          }
+        }
+      ],
+      "agreed_by_client": true,
+      "list_spec": {
+        "sic_prefixes": [
+          "4321",
+          "4322",
+          "4329",
+          "4399"
+        ],
+        "postcode_areas": [
+          "DE",
+          "LE",
+          "LN",
+          "NG",
+          "NN"
+        ],
+        "entity_types": [
+          "ltd",
+          "llp",
+          "plc"
+        ],
+        "min_age_years": 3,
+        "exclusions": [
+          {
+            "name": "AIRIS ENERGY SOLUTIONS LTD",
+            "known_as": "Airis UK"
+          },
+          {
+            "name": "KMM Energy Solutions"
+          }
+        ],
+        "exclude_categories": [
+          "utility",
+          "wholesaler_manufacturer_broker",
+          "lead_generation_agency",
+          "defence"
+        ]
+      }
+    },
+    "pipeline_settings": {
+      "refuse_insolvent": true,
+      "match_strictness": "signals_only"
+    }
+  },
+  "internal_settings": {
+    "readiness": {
+      "commercial_work_on_show": "linkedin_recent_posts + company_website_signals + brightdata (ready once connected)",
+      "hiring": "reed_jobseeker_api (ready once connected)",
+      "salesperson_in_post": "company_website_team_pages (optional until connected)",
+      "running_paid_ads": "bright_data_meta_ad_library (ready once connected); Google Ads Transparency still to build"
+    },
+    "source_notes": {
+      "touch_order": "Order of LinkedIn, then email, then phone is Scout's proposal based on the client's examples being LinkedIn openers. The client confirmed the three channels but not the order.",
+      "sample_offer": "The 50-site sample and the spreadsheet are the client's own asset. ScoutDesk sends the opener only; Rodrigo sends the sample and follow-up after a yes.",
+      "custom_signals": "Commercial work on show, Salesperson in post and Running paid ads are not library triggers. Hiring is the library trigger.",
+      "defence_linked": "'Defence-linked companies' was not defined further by the client. Team to agree a working test.",
+      "existing_draft": "Client already has an empty draft with the same name (SEQ-QUAL-0003, 0 steps) and a rejected SEQ-QUAL-0001 of the same name. This submission is the content for the Solar Installers sequence; team to make sure it is not duplicated.",
+      "link_direction": "Reseller model. Leads from SEQ-QUAL-0002 (Commercial rooftop solar, live) are sold to the installers this sequence finds. linked_ref is set from this sequence to SEQ-QUAL-0002; read leads_sold_to in that direction (0002's leads are sold to this audience). Client confirmed the link.",
+      "unknown_windows": "Signal chain window, first-touch window, why-now expiry and wait lengths between touches were not confirmed at recap; left as null.",
+      "suppression_risk": "Client declined to share an existing-accounts list and wants to see which installers are found and compare them with their own contacts. With Grade 2 we open the conversation, so an installer the client is already talking to on LinkedIn could be messaged by us too. Scout told the client it could not promise they would see names before first messages go out. Team to decide whether to hold first messages until the client has compared the names.",
+      "utility_examples": "Octopus, British Gas, EDF and E.ON are the client's examples of the excluded category, not a closed list. 'PLCs with big in-house lead teams' needs a working definition from the team; rule 4 still allows PLCs in general.",
+      "exclusion_details": "KMM Energy Solutions was given by the client as a name and domain only; legal name and company number not confirmed. The named individuals in the client's original example messages were contacts at Airis and KMM, both now excluded; names were replaced with placeholders in the tone examples and must not be reused in outreach.",
+      "deal_size_vs_grade": "Typical first order \u00a3885 + VAT. Client chose Grade 2.",
+      "salesperson_titles": "Salesperson in post looks for BDM, commercial sales manager or sales director. These are the people who would attend the site meetings; the people we reach are owner or MD, sales director and commercial director.",
+      "optional_benchmarks": "The agreed rule 6 names only 50+ Google reviews as one of three optional benchmarks from the client's brief. The other two were not restated when the rules were agreed; left as null. Team to take them from the brief or confirm with the client.",
+      "rebuild_5dec": "5 Dec 2026 rebuild (Scout v2, for Compass approval): custom sources mapped to directory sources; hiring and ads are confirming signals (main must fire, one confirming needed); salesperson_in_post optional until team pages are connected; per-pipeline settings added; list_spec added at qualification_rules.list_spec. South East area proposed by the client (client memory, status proposed) is NOT included: not confirmed."
+    }
+  },
+  "steps": [
+    {
+      "key": "commercial_work_on_show",
+      "lane": "buying_moments",
+      "type": "signal",
+      "client_label": "Commercial work on show",
+      "client_settings": {
+        "role": "Main buying moment. Must have fired for a lead to count.",
+        "window_days": null,
+        "use_in_message": "Their own install can be the hook in the opener. Never another installer's work.",
+        "what_we_look_for": "The installer is publicly showing commercial solar installs, at 50 kWp+ scale where the size is shown."
+      },
+      "internal": {
+        "role": "main",
+        "directory_codes": [
+          "linkedin_recent_posts",
+          "company_website_signals"
+        ],
+        "providers": [
+          "brightdata"
+        ]
+      }
+    },
+    {
+      "key": "hiring",
+      "lane": "buying_moments",
+      "type": "signal",
+      "client_label": "Hiring",
+      "client_settings": {
+        "role": "Supporting sign. One of three; at least one must have fired.",
+        "window_days": null,
+        "what_we_look_for": "The installer is advertising for sales or commercial roles, or several roles at once."
+      },
+      "internal": {
+        "role": "confirming",
+        "scope": {
+          "keywords": [
+            "business development manager",
+            "sales manager",
+            "sales director",
+            "commercial manager",
+            "commercial sales",
+            "sales executive",
+            "business development executive"
+          ]
+        },
+        "expires_after_days": 60,
+        "directory_codes": [
+          "reed_jobseeker_api"
+        ]
+      }
+    },
+    {
+      "key": "salesperson_in_post",
+      "lane": "buying_moments",
+      "type": "signal",
+      "client_label": "Salesperson in post",
+      "client_settings": {
+        "role": "Supporting sign. One of three; at least one must have fired.",
+        "titles": [
+          "BDM",
+          "Commercial Sales Manager",
+          "Sales Director"
+        ],
+        "what_we_look_for": "The installer has a named BDM, commercial sales manager or sales director who could attend site meetings."
+      },
+      "internal": {
+        "role": "confirming",
+        "optional": true,
+        "notes": "Optional until company_website_team_pages is connected (named people on team pages; not in the 14 connected on 3 Dec). Counts as soon as it is.",
+        "directory_codes": [
+          "company_website_team_pages"
+        ],
+        "providers": [
+          "brightdata"
+        ]
+      }
+    },
+    {
+      "key": "running_paid_ads",
+      "lane": "buying_moments",
+      "type": "signal",
+      "client_label": "Running paid ads",
+      "client_settings": {
+        "role": "Supporting sign. One of three; at least one must have fired.",
+        "window_days": null,
+        "what_we_look_for": "The installer is paying to advertise its solar services."
+      },
+      "internal": {
+        "role": "confirming",
+        "notes": "Google Ads Transparency has no directory source yet; kept as a custom source so it stays on the connector build list. The step is ready on Meta Ad Library alone.",
+        "directory_codes": [
+          "bright_data_meta_ad_library"
+        ],
+        "custom_sources": [
+          {
+            "url": "https://adstransparency.google.com",
+            "cost": null,
+            "kind": "ad_library",
+            "name": "Google Ads Transparency Center",
+            "access_method": null,
+            "lawful_basis_note": null
+          }
+        ]
+      }
+    },
+    {
+      "key": "company_basics",
+      "lane": "get_to_know_them",
+      "type": "company_check",
+      "client_label": "Check the company",
+      "client_settings": {
+        "area": [
+          "Derbyshire",
+          "Leicestershire",
+          "Lincolnshire",
+          "Northamptonshire",
+          "Nottinghamshire",
+          "Rutland"
+        ],
+        "not_allowed": [
+          "Sole traders",
+          "Partnerships"
+        ],
+        "company_types": [
+          "Limited company",
+          "LLP",
+          "PLC"
+        ],
+        "min_trading_years": 3
+      },
+      "internal": {
+        "providers": [
+          "companies_house"
+        ]
+      }
+    },
+    {
+      "key": "installer_research",
+      "lane": "get_to_know_them",
+      "type": "research",
+      "client_label": "Get to know the installer",
+      "client_settings": {
+        "what_we_check": [
+          "Commercial solar work at 50 kWp+ scale",
+          "Sales capacity to handle commercial site meetings",
+          "A recent commercial install of their own to mention in the opener"
+        ],
+        "benchmarks_note": "Benchmarks are optional, not a must.",
+        "optional_benchmarks": [
+          "50+ Google reviews",
+          null,
+          null
+        ]
+      },
+      "internal": {
+        "directory_codes": [
+          "bright_data_google_maps_listing"
+        ],
+        "providers": [
+          "brightdata"
+        ]
+      }
+    },
+    {
+      "key": "never_contact_check",
+      "lane": "good_fit",
+      "type": "company_check",
+      "client_label": "Never-contact check",
+      "client_settings": {
+        "action": "Remove the company. No contact.",
+        "companies": [
+          "AIRIS ENERGY SOLUTIONS LTD (airisuk.com, company number 10731308)",
+          "KMM Energy Solutions (kmmenergysolutions.co.uk)"
+        ],
+        "categories": [
+          "National energy utilities, and PLCs with big in-house lead teams, such as Octopus, British Gas, EDF or E.ON",
+          "Solar wholesalers, manufacturers and brokers",
+          "Competing lead-generation agencies",
+          "Defence-linked companies"
+        ],
+        "already_talking_to": "Any installer you are already talking to. No list yet."
+      },
+      "internal": {
+        "providers": [
+          "companies_house"
+        ]
+      }
+    },
+    {
+      "key": "check_the_fit",
+      "lane": "good_fit",
+      "type": "qualify",
+      "client_label": "Check the fit",
+      "client_settings": {
+        "judged_against": "Written rules 1 to 9, as agreed",
+        "a_lead_counts_when": [
+          "Commercial work on show has fired",
+          "At least one of Hiring, Salesperson in post or Running paid ads has fired",
+          "Trading at least three years",
+          "Limited company, LLP or PLC",
+          "East Midlands",
+          "Not on the never-contact list or in an excluded category"
+        ]
+      },
+      "internal": {}
+    },
+    {
+      "key": "find_contacts",
+      "lane": "good_fit",
+      "type": "find_contacts",
+      "client_label": "Find contact details",
+      "client_settings": {
+        "limits": [
+          "Business email addresses only",
+          "Phone numbers screened against the do-not-call register only"
+        ],
+        "people": [
+          "Owner or Managing Director",
+          "Sales Director",
+          "Commercial Director"
+        ]
+      },
+      "internal": {
+        "providers": [
+          "fullenrich",
+          "tpscheck"
+        ]
+      }
+    },
+    {
+      "key": "assign_owner",
+      "lane": "reach_out",
+      "type": "assign_bdm",
+      "client_label": "Replies go to Rodrigo",
+      "client_settings": {
+        "note": "We open the conversation. Replies are handed to Rodrigo, who sends the sample spreadsheet and follow-up question himself.",
+        "assigned_to": "Rodrigo Torres"
+      },
+      "internal": {}
+    },
+    {
+      "key": "linkedin_opener",
+      "lane": "reach_out",
+      "type": "linkedin_draft",
+      "client_label": "LinkedIn opener",
+      "client_settings": {
+        "aim": "Offer the free sample. No call, no calendar link.",
+        "rules": [
+          "No name sign-off",
+          "Sample figures quoted exactly, nothing added",
+          "Only their own work is mentioned, never another installer's",
+          "No em dashes, exclamation marks, urgency or filler"
+        ],
+        "without_hook": "Hi {first_name}, we've got a free 50-site East Midlands commercial solar sample list (mostly 500 to 2,000 kWp, 5 over 2 MWp). Happy to send a copy over if helpful for {their_company}.",
+        "with_install_hook": "Hi {first_name}, saw {their_company}'s {their_own_commercial_install}. We compiled a free 50-site East Midlands roof sample (mostly 500 to 2,000 kWp, 5 over 2 MWp). Happy to send it over."
+      },
+      "internal": {}
+    },
+    {
+      "key": "wait_after_linkedin",
+      "lane": "reach_out",
+      "type": "wait",
+      "client_label": "Wait",
+      "client_settings": {
+        "days": null
+      },
+      "internal": {}
+    },
+    {
+      "key": "email_opener",
+      "lane": "reach_out",
+      "type": "email_draft",
+      "client_label": "Email opener",
+      "client_settings": {
+        "aim": "Same offer as the LinkedIn opener, just as short and plain.",
+        "draft": "Hi {first_name}, saw {their_company}'s {their_own_commercial_install}. We compiled a free 50-site East Midlands roof sample (mostly 500 to 2,000 kWp, 5 over 2 MWp). Happy to send it over.",
+        "rules": [
+          "Business email addresses only",
+          "Sample figures quoted exactly, nothing added",
+          "Only their own work is mentioned, never another installer's",
+          "No em dashes, exclamation marks, urgency or filler"
+        ],
+        "sign_off": "Rodrigo"
+      },
+      "internal": {}
+    },
+    {
+      "key": "wait_after_email",
+      "lane": "reach_out",
+      "type": "wait",
+      "client_label": "Wait",
+      "client_settings": {
+        "days": null
+      },
+      "internal": {}
+    },
+    {
+      "key": "call_brief",
+      "lane": "reach_out",
+      "type": "call_brief",
+      "client_label": "Call brief",
+      "client_settings": {
+        "aim": "Offer the free 50-site East Midlands roof sample and ask one practical question. Low pressure, no push for a meeting.",
+        "limits": [
+          "Only numbers screened against the do-not-call register"
+        ],
+        "opening_reference": "Their own commercial install, where one is on show."
+      },
+      "internal": {
+        "providers": [
+          "tpscheck"
+        ]
+      }
+    },
+    {
+      "key": "reply_branch",
+      "lane": "reach_out",
+      "type": "branch",
+      "client_label": "Did they reply?",
+      "client_settings": {
+        "if_reply": "Hand the reply to Rodrigo Torres as a warm lead.",
+        "if_no_reply": "Stop.",
+        "if_asked_to_stop": "Stop and never contact again."
+      },
+      "internal": {}
+    },
+    {
+      "key": "stop",
+      "lane": "reach_out",
+      "type": "stop",
+      "client_label": "Stop",
+      "client_settings": {
+        "note": "No further contact once the sequence ends or the installer asks us to stop."
+      },
+      "internal": {}
+    }
+  ]
+}

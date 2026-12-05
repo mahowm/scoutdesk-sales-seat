@@ -1,0 +1,662 @@
+{
+  "settings": {
+    "team": {
+      "follow_up": "Rodrigo Torres, Co-Founder, UK (from user profile)"
+    },
+    "tone": {
+      "style": "Relaxed and friendly",
+      "never_say": [
+        "Guaranteed savings",
+        "Quoted results or payback figures"
+      ],
+      "example_message": null
+    },
+    "grade": {
+      "number": 2,
+      "chosen_by": "you_said",
+      "client_label": "Warm replies",
+      "who_works_the_lead": "Client picks up each reply and books the call"
+    },
+    "channels": {
+      "use": [
+        "email",
+        "linkedin",
+        "phone"
+      ],
+      "email": "Business addresses only",
+      "phone": "TPS-screened numbers only"
+    },
+    "geography": null,
+    "exclusions": {
+      "sectors": [
+        "Solar companies"
+      ],
+      "companies": [],
+      "never_say": [
+        "Never guarantee savings",
+        "Never quote results"
+      ],
+      "site_types": [
+        "Multi-tenant estates",
+        "Unheated or empty storage"
+      ],
+      "company_status": [
+        "Insolvency notice",
+        "CVA",
+        "Strike-off notice"
+      ],
+      "existing_accounts": null
+    },
+    "offer_line": null,
+    "proof_points": null,
+    "signal_chain": {
+      "rule": "Any one of the five buying moments, alongside all the fit checks",
+      "buying_moments": [
+        {
+          "key": "site_work",
+          "detail": "Planning for a warehouse extension, new unit, roof replacement or re-cladding, or a recent freehold purchase",
+          "why_now": "Scaffolding or capital spend is already planned",
+          "client_label": "Site work or expansion",
+          "lookback_months": 12
+        },
+        {
+          "key": "energy_rating",
+          "detail": "Commercial energy rating of D, E, F or G, or one expiring within 24 months",
+          "why_now": "Solar is one of the fastest ways to lift a building's rating ahead of tighter rules",
+          "client_label": "Low energy rating",
+          "lookback_months": null
+        },
+        {
+          "key": "new_power_load",
+          "detail": "New cold rooms, production lines, electric forklifts, or EV or van chargers",
+          "why_now": "Rising electricity demand makes solar an easier budget decision",
+          "client_label": "New power load on site",
+          "lookback_months": 12
+        },
+        {
+          "key": "supply_chain_pressure",
+          "detail": "Supplying supermarkets, big retail, automotive or public-sector contracts where carbon reduction, ISO 14001 or a Net Zero plan is expected",
+          "why_now": "Customers expect a carbon reduction plan",
+          "client_label": "Supply-chain or ESG pressure",
+          "lookback_months": 12
+        },
+        {
+          "key": "new_director",
+          "detail": "A newly appointed operations, facilities, finance or sustainability director",
+          "why_now": "New directors review costs and suppliers early on",
+          "client_label": "New leadership",
+          "lookback_months": 12
+        }
+      ],
+      "stop_after_months": 12,
+      "energy_rating_window": "Counts for as long as the rating stands at D to G, or is due to expire within 24 months",
+      "first_contact_within_months": 3
+    },
+    "qualification_rules": {
+      "roof": {
+        "avoid": [
+          "fragile roofs",
+          "heavily shaded roofs"
+        ],
+        "area_guide_m2": {
+          "50_kwp": 300,
+          "150_kwp": 900,
+          "500_kwp": 3000
+        },
+        "existing_solar": false,
+        "min_capacity_kwp": 50,
+        "ideal_capacity_kwp": 150
+      },
+      "rules": [
+        "1. An active limited company, LLP or PLC, with no insolvency, CVA or strike-off notices.",
+        "2. Trading for at least two years.",
+        "3. 30 or more staff.",
+        "4. No existing solar on the roof.",
+        "5. Usable roof for at least 50 kWp (about 300 m\u00b2), ideally 150 kWp or more, and not fragile or heavily shaded.",
+        "6. An owner-occupier, or a single occupier on a long lease. No multi-tenant estates.",
+        "7. High daytime power use. Best sectors are food production, cold storage, plastics and metal manufacturing, active distribution, garden centres and 7-day leisure. Unheated or empty storage is out.",
+        "8. At least one buying moment shows: site work or expansion; an energy rating of D to G, or one expiring within 24 months; new power load on site; supply-chain or ESG pressure; a new operations, facilities, finance or sustainability director.",
+        "9. First contact is within three months of the moment, stopping at twelve. The energy rating counts for as long as it stands.",
+        "10. We reach the finance, managing, operations, facilities and sustainability directors.",
+        "11. Not another solar company, and not one of your existing accounts once you add the list."
+      ],
+      "min_staff": 30,
+      "occupancy": [
+        "owner-occupier",
+        "single occupier on a long lease"
+      ],
+      "best_sectors": [
+        "food production",
+        "cold storage",
+        "plastics manufacturing",
+        "metal manufacturing",
+        "active distribution",
+        "garden centres",
+        "7-day leisure"
+      ],
+      "entity_types": [
+        "Ltd",
+        "LLP",
+        "PLC"
+      ],
+      "weak_sectors": [
+        "unheated storage",
+        "empty or dark warehouses"
+      ],
+      "target_titles": [
+        "Finance Director",
+        "Managing Director",
+        "Operations Director",
+        "Facilities Director",
+        "Sustainability Director"
+      ],
+      "company_status": "Active, with no insolvency, CVA or strike-off notices",
+      "dream_accounts": null,
+      "agreed_by_client": true,
+      "buying_committee": {
+        "size": 3,
+        "order": "Finance director and managing director first, then whichever of operations, facilities or sustainability director is in post"
+      },
+      "daytime_power_use": "high",
+      "min_years_trading": 2,
+      "unconfirmed_policy": "Anything not backed by a public record, such as daytime power use, new power load or lease terms, is stamped UNCONFIRMED on the lead and never stated as fact.",
+      "existing_accounts_list": null,
+      "buying_moments_required": "any_one_of_five",
+      "list_spec": {
+        "sic_prefixes": [
+          "10",
+          "11",
+          "22",
+          "251",
+          "252",
+          "253",
+          "255",
+          "256",
+          "257",
+          "259",
+          "5210",
+          "4776",
+          "9311",
+          "9313",
+          "4631",
+          "4632",
+          "4639"
+        ],
+        "entity_types": [
+          "ltd",
+          "llp",
+          "plc"
+        ],
+        "min_age_years": 2,
+        "min_staff": 30
+      }
+    },
+    "typical_first_order": "Over \u00a330k (typical first installation)",
+    "pipeline_settings": {
+      "refuse_insolvent": true,
+      "match_strictness": "signals_only"
+    }
+  },
+  "internal_settings": {
+    "readiness": null,
+    "source_notes": [
+      "Directory codes are NOT mapped on most steps: Scout did not have the source directory in this session, so only linkedin_recent_posts is used. Team to map each signal to real directory codes; custom_sources below are suggestions to wire in.",
+      "Client chose 'any one of five' buying moments. This replaced an earlier rule needing both a new site and a low energy rating. Suggested confirmers per moment are in each step's internal.confirming_signals so the scope still chains 2 to 4 signals where possible.",
+      "New power load and supply-chain/ESG pressure are noisy and hard to see from outside. A lead resting on either alone must be stamped UNCONFIRMED. Client has been told this.",
+      "Daytime power use and lease terms are not on a public record. Judge from sector, site type and visible activity; stamp UNCONFIRMED.",
+      "Client quoted payback of around 3 to 5 years. Targeting context only. Must stay out of all messages: client rule is never guarantee savings or quote results.",
+      "PLC was added to entity types late in the session (previously Ltd and LLP only).",
+      "Operations, facilities and sustainability directors are often not statutory directors, so appointments will mostly not appear in officer filings; expect LinkedIn or news as the evidence.",
+      "Existing-accounts suppression list not yet uploaded. Dream-account list not provided. Offer line, proof points, geography and a tone example are null in this handoff: not captured in the part of the session Scout could see. Wait lengths between touches were not agreed; left null.",
+      "UNCONFIRMED, needs staff check: client's other sequence SEQ-QUAL-0001 'Solar Installers' (status rejected) may be the buyer side of a lead-reseller model, with leads from this sequence sold to installers (client mentioned 'mid-to-large installers'). Link not confirmed with the client, so linked_ref left null.",
+      "One Scout reply failed mid-session before the recap; recap was re-issued and confirmed by the client before this submit.",
+      "5 Dec 2026 rebuild (Scout v2, for Compass approval): every custom source is mapped to a directory source where one exists; Planning Data and Land Registry are optional until switched on; roof check uses Google Solar; ownership check split out as optional; per-pipeline settings added (refuse_insolvent true, match_strictness signals_only); list_spec added at qualification_rules.list_spec (tiers stay with staff in seq_matcher_list_specs)."
+    ]
+  },
+  "steps": [
+    {
+      "key": "site_work",
+      "lane": "buying_moments",
+      "type": "signal",
+      "client_label": "Site work or expansion",
+      "client_settings": {
+        "lookback_months": 12,
+        "what_we_look_for": [
+          "Warehouse extension",
+          "New unit",
+          "Roof replacement or re-cladding",
+          "Recent freehold purchase"
+        ],
+        "stop_after_months": 12,
+        "first_contact_within_months": 3
+      },
+      "internal": {
+        "library_triggers": [
+          "Planning approved",
+          "New site or expansion",
+          "Moved into new premises"
+        ],
+        "confirming_signals": [
+          "energy_rating",
+          "new_director"
+        ],
+        "role": "main",
+        "optional": true,
+        "notes": "Optional until Planning Data (planning_enabled is off) and the Land Registry source are switched on. A firm counts as soon as one of them is connected.",
+        "directory_codes": [
+          "planning_data_mhclg",
+          "hm_land_registry_uk_companies_that_own_property"
+        ]
+      }
+    },
+    {
+      "key": "energy_rating",
+      "lane": "buying_moments",
+      "type": "signal",
+      "client_label": "Low energy rating",
+      "client_settings": {
+        "window": "Counts for as long as the rating stands",
+        "what_we_look_for": [
+          "Commercial energy rating of D, E, F or G",
+          "Rating expiring within 24 months"
+        ]
+      },
+      "internal": {
+        "notes": "No event date; evergreen while rating stands. Match building to occupier carefully.",
+        "library_triggers": [
+          "Low energy rating",
+          "New rules coming in"
+        ],
+        "confirming_signals": [
+          "site_work",
+          "new_director"
+        ],
+        "role": "main",
+        "directory_codes": [
+          "epc_register_incl_non_domestic"
+        ]
+      }
+    },
+    {
+      "key": "new_power_load",
+      "lane": "buying_moments",
+      "type": "signal",
+      "client_label": "New power load on site",
+      "client_settings": {
+        "stamp": "UNCONFIRMED unless backed by a public record",
+        "lookback_months": 12,
+        "what_we_look_for": [
+          "New cold rooms",
+          "New production lines",
+          "Electric forklifts",
+          "EV or van chargers"
+        ],
+        "stop_after_months": 12,
+        "first_contact_within_months": 3
+      },
+      "internal": {
+        "notes": "Noisy. Stamp UNCONFIRMED when this is the only moment and there is no public record behind it.",
+        "library_triggers": [
+          "LinkedIn activity",
+          "In the news",
+          "Planning approved",
+          "Hiring"
+        ],
+        "confirming_signals": [
+          "site_work",
+          "energy_rating"
+        ],
+        "role": "main",
+        "directory_codes": [
+          "linkedin_recent_posts",
+          "trade_press_rss_feeds",
+          "planning_data_mhclg"
+        ]
+      }
+    },
+    {
+      "key": "supply_chain_pressure",
+      "lane": "buying_moments",
+      "type": "signal",
+      "client_label": "Supply-chain or ESG pressure",
+      "client_settings": {
+        "stamp": "UNCONFIRMED unless backed by a public record",
+        "lookback_months": 12,
+        "what_we_look_for": [
+          "Supplying supermarkets or big retail",
+          "Automotive supply contracts",
+          "Public-sector contracts",
+          "Carbon reduction, ISO 14001 or Net Zero plan expected"
+        ],
+        "stop_after_months": 12,
+        "first_contact_within_months": 3
+      },
+      "internal": {
+        "notes": "Noisy. Stamp UNCONFIRMED when this is the only moment and there is no public record behind it.",
+        "library_triggers": [
+          "New contract won",
+          "New client announced",
+          "LinkedIn activity",
+          "In the news"
+        ],
+        "confirming_signals": [
+          "energy_rating",
+          "new_director"
+        ],
+        "role": "main",
+        "directory_codes": [
+          "contracts_finder",
+          "linkedin_recent_posts",
+          "company_website_signals"
+        ]
+      }
+    },
+    {
+      "key": "new_director",
+      "lane": "buying_moments",
+      "type": "signal",
+      "client_label": "New leadership",
+      "client_settings": {
+        "lookback_months": 12,
+        "what_we_look_for": [
+          "New operations director",
+          "New facilities director",
+          "New finance director",
+          "New sustainability director"
+        ],
+        "stop_after_months": 12,
+        "first_contact_within_months": 3
+      },
+      "internal": {
+        "notes": "Client's list said 'last 6 to 12 months'; agreed stop is twelve. Non-statutory directors will mostly show on LinkedIn or news, not officer filings.",
+        "library_triggers": [
+          "New leadership"
+        ],
+        "confirming_signals": [
+          "energy_rating",
+          "site_work"
+        ],
+        "role": "main",
+        "directory_codes": [
+          "linkedin_recent_posts",
+          "trade_press_rss_feeds"
+        ],
+        "providers": [
+          "companies_house"
+        ]
+      }
+    },
+    {
+      "key": "company_check",
+      "lane": "get_to_know_them",
+      "type": "company_check",
+      "client_label": "Check the company",
+      "client_settings": {
+        "status": "Active, with no insolvency, CVA or strike-off notices",
+        "exclude": [
+          "Solar companies",
+          "Your existing accounts, once you add the list"
+        ],
+        "min_staff": 30,
+        "entity_types": [
+          "Ltd",
+          "LLP",
+          "PLC"
+        ],
+        "min_years_trading": 2
+      },
+      "internal": {
+        "notes": "Staff count is not reliably on record for small-company filers; use filed accounts where present, otherwise estimate and stamp UNCONFIRMED. Corporate subscribers only, for PECR.",
+        "providers": [
+          "companies_house"
+        ]
+      }
+    },
+    {
+      "key": "roof_check",
+      "lane": "get_to_know_them",
+      "type": "research",
+      "client_label": "Check the roof",
+      "client_settings": {
+        "avoid": [
+          "Fragile roofs",
+          "Heavily shaded roofs"
+        ],
+        "min_roof": "About 300 m\u00b2 of clean roof (50 kWp)",
+        "ideal_roof": "About 900 m\u00b2 (150 kWp) or more; about 3,000 m\u00b2 for 500 kWp",
+        "existing_solar": "None on the roof"
+      },
+      "internal": {
+        "notes": "Client asked for 'no existing solar, confirmed on satellite'. Record imagery date; old imagery means the no-solar check is UNCONFIRMED. Fragile roof type is hard to judge from imagery; flag where unsure. Source is now Google Solar (building insights); the lead is held until Google Solar is connected.",
+        "directory_codes": [
+          "google_solar_api"
+        ]
+      }
+    },
+    {
+      "key": "site_check",
+      "lane": "get_to_know_them",
+      "type": "research",
+      "client_label": "Check the site and power use",
+      "client_settings": {
+        "stamp": "UNCONFIRMED where not on a public record",
+        "rule_out": [
+          "Multi-tenant estates",
+          "Unheated or empty storage"
+        ],
+        "occupancy": [
+          "Owner-occupier",
+          "Single occupier on a long lease"
+        ],
+        "best_sectors": [
+          "Food production",
+          "Cold storage",
+          "Plastics and metal manufacturing",
+          "Active distribution",
+          "Garden centres",
+          "7-day leisure"
+        ],
+        "daytime_power_use": "High: machinery, refrigeration or lighting running in daylight hours"
+      },
+      "internal": {
+        "notes": "Daytime power use is inferred from sector code, site type and visible activity; never state as fact. Lease length is often not on record. Payback of 3 to 5 years is targeting context only. Land Registry ownership moved to the optional ownership_check step so it no longer holds the whole pipeline.",
+        "providers": [
+          "companies_house"
+        ]
+      }
+    },
+    {
+      "key": "ownership_check",
+      "lane": "get_to_know_them",
+      "type": "research",
+      "client_label": "Check who owns the site",
+      "client_settings": {
+        "stamp": "UNCONFIRMED where not on a public record",
+        "rule_out": [
+          "Multi-tenant estates"
+        ],
+        "occupancy": [
+          "Owner-occupier",
+          "Single occupier on a long lease"
+        ]
+      },
+      "internal": {
+        "optional": true,
+        "directory_codes": [
+          "hm_land_registry_uk_companies_that_own_property"
+        ],
+        "notes": "Optional: starts adding evidence once the Land Registry corporate-ownership source is connected. Until then owner-occupier is judged from Companies House and stamped UNCONFIRMED."
+      }
+    },
+    {
+      "key": "check_fit",
+      "lane": "good_fit",
+      "type": "qualify",
+      "client_label": "Check the fit",
+      "client_settings": {
+        "passes_when": "All fit checks pass and at least one of the five buying moments shows",
+        "unconfirmed": "Anything not on a public record is stamped UNCONFIRMED on the lead",
+        "stop_after_months": 12,
+        "energy_rating_window": "Counts for as long as the rating stands",
+        "buying_moments_required": "Any one of five",
+        "first_contact_within_months": 3
+      },
+      "internal": {
+        "notes": "Judge against the eleven written rules in settings.qualification_rules. Prefer leads with a public-record moment plus one confirmer."
+      }
+    },
+    {
+      "key": "find_contacts",
+      "lane": "reach_out",
+      "type": "find_contacts",
+      "client_label": "Find contact details",
+      "client_settings": {
+        "email": "Business addresses only",
+        "order": "Finance director and managing director first, then whichever of the other three is in post",
+        "phone": "TPS-screened numbers only",
+        "titles": [
+          "Finance Director",
+          "Managing Director",
+          "Operations Director",
+          "Facilities Director",
+          "Sustainability Director"
+        ],
+        "people_per_firm": 3
+      },
+      "internal": {
+        "notes": "Screen every number against TPS and CTPS before it reaches a call brief.",
+        "providers": [
+          "fullenrich",
+          "tpscheck",
+          "companies_house"
+        ]
+      }
+    },
+    {
+      "key": "first_email",
+      "lane": "reach_out",
+      "type": "email_draft",
+      "client_label": "First email",
+      "client_settings": {
+        "tone": "Relaxed and friendly",
+        "angle": "Open on the buying moment that showed for this firm",
+        "send_to": "Business addresses only",
+        "never_say": [
+          "Guaranteed savings",
+          "Quoted results or payback figures"
+        ],
+        "within_months_of_moment": 3
+      },
+      "internal": {
+        "notes": "Grade 2: ScoutDesk opens the conversation. No tone example was provided. Do not reference UNCONFIRMED items as fact."
+      }
+    },
+    {
+      "key": "wait_1",
+      "lane": "reach_out",
+      "type": "wait",
+      "client_label": "Wait",
+      "client_settings": {
+        "days": null
+      },
+      "internal": {
+        "notes": "Wait length not agreed in session; set in builder."
+      }
+    },
+    {
+      "key": "linkedin_note",
+      "lane": "reach_out",
+      "type": "linkedin_draft",
+      "client_label": "LinkedIn message",
+      "client_settings": {
+        "tone": "Relaxed and friendly",
+        "never_say": [
+          "Guaranteed savings",
+          "Quoted results or payback figures"
+        ]
+      },
+      "internal": {}
+    },
+    {
+      "key": "wait_2",
+      "lane": "reach_out",
+      "type": "wait",
+      "client_label": "Wait",
+      "client_settings": {
+        "days": null
+      },
+      "internal": {
+        "notes": "Wait length not agreed in session; set in builder."
+      }
+    },
+    {
+      "key": "follow_up_email",
+      "lane": "reach_out",
+      "type": "email_draft",
+      "client_label": "Follow-up email",
+      "client_settings": {
+        "tone": "Relaxed and friendly",
+        "send_to": "Business addresses only",
+        "never_say": [
+          "Guaranteed savings",
+          "Quoted results or payback figures"
+        ]
+      },
+      "internal": {}
+    },
+    {
+      "key": "reply_handover",
+      "lane": "reach_out",
+      "type": "assign_bdm",
+      "client_label": "Hand the reply to your team",
+      "client_settings": {
+        "next": "You pick up the reply and book the call",
+        "when": "As soon as a reply comes in",
+        "assigned_to": "Rodrigo Torres"
+      },
+      "internal": {
+        "notes": "Only team profile on file: Rodrigo Torres, Co-Founder, UK. Details come from user profile, not memory."
+      }
+    },
+    {
+      "key": "call_brief",
+      "lane": "reach_out",
+      "type": "call_brief",
+      "client_label": "Call brief",
+      "client_settings": {
+        "for": "Your follow-up call once they have replied",
+        "phone": "TPS-screened numbers only",
+        "includes": [
+          "The buying moment that showed",
+          "Fit checks passed",
+          "Anything stamped UNCONFIRMED to ask about on the call"
+        ],
+        "never_say": [
+          "Guaranteed savings",
+          "Quoted results or payback figures"
+        ]
+      },
+      "internal": {
+        "providers": [
+          "tpscheck"
+        ]
+      }
+    },
+    {
+      "key": "stop_rule",
+      "lane": "reach_out",
+      "type": "stop",
+      "client_label": "Stop",
+      "client_settings": {
+        "stop_when": [
+          "Twelve months have passed since the buying moment",
+          "They reply and the lead is handed over",
+          "They ask not to be contacted"
+        ]
+      },
+      "internal": {
+        "notes": "Energy-rating-only leads have no event date; team to set a sensible cap on touches."
+      }
+    }
+  ]
+}
