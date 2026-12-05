@@ -1,6 +1,6 @@
 import type { HandoffSequence } from "@/lib/scout/handoff";
 import { SCOUT_INTAKE_DEFAULT, SCOUT_INTAKE_MAX, wholeIntake } from "@/lib/sequences/intake";
-import { audienceAgreementIssue, normaliseListSpec } from "@/lib/scout/v2/list-spec";
+import { audienceAgreementIssue, normaliseListSpec, syncWatchlistAudience } from "@/lib/scout/v2/list-spec";
 import {
   DEFAULT_MATCH_STRICTNESS,
   DEFAULT_REFUSE_INSOLVENT,
@@ -247,6 +247,7 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
   const normalised = normaliseListSpec(rules.list_spec);
   rules.list_spec = normalised.spec;
   settings.qualification_rules = rules;
+  syncWatchlistAudience({ settings, steps });
   issues.push(...normalised.issues);
   const agreement = audienceAgreementIssue({ settings, steps });
   if (agreement) issues.push(agreement);

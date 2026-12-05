@@ -53,16 +53,22 @@ export function modelSaveError(message: string): string {
   return trimmed || "The lead pipeline was not saved.";
 }
 
-/** Remove vendor names and internal field names from text shown to a client. */
+const VENDOR_PHRASE = "a contact-data provider";
+
+/** Replace vendor names with one plain phrase, instead of leaving a gap. */
 export function stripForClient(text: string): string {
-  let out = text;
-  for (const name of VENDOR_NAMES) {
-    out = out.replace(new RegExp(escapeRegExp(name), "gi"), "");
-  }
+  const name = `(?:\\*\\*)?(?:${VENDOR_NAMES.map(escapeRegExp).join("|")})(?:\\*\\*)?`;
+  const phrase = escapeRegExp(VENDOR_PHRASE);
+  let out = text.replace(new RegExp(`${name}(?:\\s*(?:,|or|and)\\s*${name})+`, "gi"), VENDOR_PHRASE);
+  out = out.replace(new RegExp(name, "gi"), VENDOR_PHRASE);
+  out = out.replace(new RegExp(`(?:${phrase}\\s*(?:,|or|and)\\s*)+${phrase}`, "gi"), VENDOR_PHRASE);
   for (const word of HIDDEN_WORDS) {
     out = out.replace(new RegExp(`\\b${escapeRegExp(word)}\\b`, "gi"), "");
   }
   return out
+    .replace(/\byour a contact-data provider\b/gi, "your contact-data provider")
+    .replace(/\ba a contact-data provider\b/gi, "a contact-data provider")
+    .replace(/\*{2,}/g, "")
     .replace(/[ \t]{2,}/g, " ")
     .replace(/ +([,.])/g, "$1")
     .replace(/\n{3,}/g, "\n\n")

@@ -10,6 +10,8 @@ export type SessionHomework = {
   searches: number;
   /** Confirmed later into an empty profile field. Keyed by memory update id. */
   profileFacts?: Record<string, { factKey: string; value: string }>;
+  /** Last target list whose areas we could use. An unknown area must not replace it. */
+  listSpec?: Record<string, unknown>;
 };
 
 /** Once a session has homework, it is not run again, even if the site or industry changes later. */
@@ -51,6 +53,9 @@ export function homeworkMemoryFrom(store: ScoutStore): HomeworkMemory {
         profileFacts: found.profileFacts && typeof found.profileFacts === "object" && !Array.isArray(found.profileFacts)
           ? found.profileFacts as SessionHomework["profileFacts"]
           : {},
+        ...(found.listSpec && typeof found.listSpec === "object" && !Array.isArray(found.listSpec)
+          ? { listSpec: found.listSpec }
+          : {}),
       };
     },
     async remember(userId, sessionId, note) {
@@ -62,6 +67,7 @@ export function homeworkMemoryFrom(store: ScoutStore): HomeworkMemory {
         facts: note.facts,
         searches: note.searches,
         profileFacts: note.profileFacts ?? {},
+        ...(note.listSpec ? { listSpec: note.listSpec } : {}),
       });
     },
   };

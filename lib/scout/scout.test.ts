@@ -56,6 +56,9 @@ test("vendor names and internal keys are stripped", () => {
   assert.equal(modelSaveError(saveError), saveError);
   assert.equal(stripForClient(saveError).includes("internal_settings"), false);
   assert.equal(/bright data|companies house|adzuna|gdelt|internal_settings/i.test(shown), false);
+  assert.equal(stripForClient("your Apollo or Lusha preference"), "your contact-data provider preference");
+  assert.equal(stripForClient("**Apollo** or **Lusha**:"), "a contact-data provider:");
+  assert.equal(/apollo|lusha/i.test(stripForClient("Apollo or Lusha")), false);
   const hidden = stripHidden({
     client_label: "Hiring",
     internal: { providers: ["fullenrich"] },

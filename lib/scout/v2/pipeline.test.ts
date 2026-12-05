@@ -17,6 +17,7 @@ import {
 } from "@/lib/scout/v2/coverage";
 import { draftChoiceLines, profileQuestions } from "@/lib/scout/v2/pipeline-settings";
 import { searchSignals } from "@/lib/scout/v2/signals";
+import { finishAlignment } from "@/lib/scout/v2/align";
 import { alignHandoff, V2_STEP_TYPES } from "@/lib/scout/v2/submit";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
 import {
@@ -205,7 +206,36 @@ test("a missing list-spec validator falls back, and a present one passes problem
     }],
   });
   assert.equal(aligned.error, null);
-  assert.match(aligned.issues.join(" "), /disagree/);
+  assert.equal(aligned.issues.join(" ").includes("disagree"), false);
+  const audience = ((aligned.sequence.steps as Array<{ internal?: { audience?: { sic_prefixes?: string[]; postcode_areas?: string[] } } }>)[0]?.internal?.audience);
+  assert.deepEqual(audience?.sic_prefixes, ["8710"]);
+  assert.deepEqual(audience?.postcode_areas, ["LS"]);
+});
+
+test("an unknown area is dropped and the last usable area stays", async () => {
+  const result = await finishAlignment({
+    client_label: "Roofs",
+    settings: {
+      pipeline_settings: { refuse_insolvent: true, match_strictness: "signals_only" },
+      qualification_rules: { list_spec: { sic_prefixes: ["4120"], regions: ["Narnia"] } },
+    },
+    steps: [signal("s1", "main", "New contract")],
+  }, {
+    vocabulary: fallbackVocabulary(),
+    previousListSpec: { sic_prefixes: ["4120"], regions: ["Yorkshire"] },
+    supabase: {
+      schema: () => ({
+        rpc: async (name: string) => {
+          if (name === "list_spec_validate") return { data: { usable: true, problems: [], unknown_regions: ["Narnia"] }, error: null };
+          return { data: null, error: { code: "PGRST202", message: "Could not find the function" } };
+        },
+      }),
+    },
+  });
+  const regions = (result.sequence.settings as { qualification_rules: { list_spec: { regions: string[] } } }).qualification_rules.list_spec.regions;
+  assert.deepEqual(regions, ["Yorkshire"]);
+  assert.match(result.issues.join(" "), /Unknown region: Narnia/);
+  assert.equal(/disagree|flagged|two places/i.test(result.issues.join(" ")), false);
 });
 
 test("getSeqVocabulary caches a hit, expires, and falls back to the portal step list", async () => {

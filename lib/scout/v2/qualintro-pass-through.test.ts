@@ -630,5 +630,50 @@ test("needs-building and waiting steps save and submit, and the result keeps eve
     schema: () => ({ rpc: async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function sales.admin_version_build_plan" } }) }),
   } as never, "ver-1");
   assert.equal(missing, null);
+  const staging = mapRunnability({
+    headline: "2 of 4 steps run today (1 by your team); 1 needs building.",
+    all_run_now: false,
+    pending_connect: 1,
+    needs_build: 1,
+    summary: { runs_now: 2, your_team: 1, pending_connect: 1, needs_build: 1 },
+    contact_order_ok: true,
+    steps: [
+      { step_key: "s_award", step_type: "signal", client_label: "New contract won", state: "runs_now", runs_now: true, pending_connect: false, handled_by: "engine", reason: "This step runs today." },
+      { step_key: "s_team", step_type: "assign_bdm", client_label: "Pass it to the team", handled_by: "your_team", runs_now: true },
+      { step_key: "s_wait", step_type: "research", client_label: "Website check", state: "pending_connect", runs_now: false, pending_connect: true, handled_by: "engine", reason: "This connects on its own." },
+      { step_key: "s_build", step_type: "signal", client_label: "Roof check", state: "needs_build", runs_now: false, pending_connect: false, handled_by: "nobody", needs_build: [{ source_kind: "provider", code: "apollo", source_key: "provider:apollo" }], reason: "This step still needs building." },
+    ],
+  });
+  assert.equal(staging.length, 4);
+  assert.equal(staging.find((step) => step.step_key === "s_team")?.status, "runs_now");
+  assert.equal(staging.find((step) => step.step_key === "s_team")?.reason, "Handled by our team.");
+  assert.equal(staging.find((step) => step.step_key === "s_wait")?.status, "pending_connect");
+  assert.equal(staging.find((step) => step.step_key === "s_build")?.status, "needs_build");
+  assert.equal(staging.find((step) => step.step_key === "s_award")?.status, "runs_now");
+  resetSeqVocabularyCacheForTests();
+});
+
+test("an empty opening still gets a words round before the fallback question", async () => {
+  resetSeqVocabularyCacheForTests();
+  let round = 0;
+  let wordsChoice = false;
+  const result = await runScoutTurn({
+    supabase: { schema: () => ({ rpc: salesRpc([], { runnability: "missing" }) }) } as never,
+    userId: "opening-words",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async (_url, init) => {
+      round += 1;
+      const body = JSON.parse(String(init?.body)) as { tool_choice?: { type?: string }; tools?: unknown };
+      if (round === 2) wordsChoice = body.tool_choice?.type === "none" && Array.isArray(body.tools) && body.tools.length > 0;
+      if (round === 1) return new Response(JSON.stringify({ content: [{ type: "text", text: "" }] }), { headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "You fit commercial roofs in the south west." }] }), { headers: { "content-type": "application/json" } });
+    },
+    body: { messages: [{ role: "user", content: "We install commercial solar in Bristol." }], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
+  });
+  assert.equal(round, 2);
+  assert.equal(wordsChoice, true);
+  assert.equal(result.body.reply, "You fit commercial roofs in the south west.");
+  assert.equal((result.body.reply || "").includes(OPENING_QUESTION), false);
   resetSeqVocabularyCacheForTests();
 });

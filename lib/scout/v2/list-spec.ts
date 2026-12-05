@@ -191,6 +191,53 @@ function codesIn(value: unknown): string[] {
   return [];
 }
 
+/**
+ * The target list is the copy that is kept. A watchlist audience is updated to match it,
+ * so the two records are not left disagreeing for Scout to narrate.
+ */
+export function syncWatchlistAudience(sequence: { settings?: unknown; steps?: unknown }): void {
+  const settings = record(sequence.settings);
+  const spec = record(record(settings?.qualification_rules)?.list_spec);
+  const steps = Array.isArray(sequence.steps) ? sequence.steps : [];
+  if (!spec) return;
+  for (const step of steps) {
+    const row = record(step);
+    if (!row || row.type !== "watchlist") continue;
+    const internal = record(row.internal) ?? {};
+    const audience = { ...(record(internal.audience) ?? {}) };
+    for (const key of ["sic_prefixes", "postcode_areas", "regions", "entity_types"] as const) {
+      if (key in spec) audience[key] = spec[key];
+    }
+    row.internal = { ...internal, audience };
+  }
+}
+
+function named(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.trim().length > 0) : [];
+}
+
+/**
+ * Drop areas the checker does not recognise. If that would leave no area,
+ * put the last accepted area back.
+ */
+export function withoutUnknownRegions(
+  spec: Record<string, unknown>,
+  unknownRegions: string[],
+  previous: Record<string, unknown> | null,
+): Record<string, unknown> {
+  const unknown = new Set(unknownRegions.map((item) => item.trim().toLowerCase()).filter(Boolean));
+  if (unknown.size === 0) return spec;
+  const next = { ...spec };
+  const keep = (value: unknown) => named(value).filter((item) => !unknown.has(item.trim().toLowerCase()));
+  const restore = (key: "regions" | "postcode_areas", kept: string[]) => {
+    const prior = named(previous?.[key]);
+    next[key] = kept.length === 0 && prior.length > 0 ? prior : kept;
+  };
+  if (Array.isArray(next.regions) || named(previous?.regions).length > 0) restore("regions", Array.isArray(next.regions) ? keep(next.regions) : named(next.regions));
+  if (Array.isArray(next.postcode_areas)) restore("postcode_areas", keep(next.postcode_areas));
+  return next;
+}
+
 /** Soft issue when an audience-led watchlist and the target list disagree. */
 export function audienceAgreementIssue(sequence: { settings?: unknown; steps?: unknown }): string | null {
   const settings = record(sequence.settings);

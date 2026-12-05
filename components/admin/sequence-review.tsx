@@ -213,7 +213,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
       />
       <div className="grid gap-3 lg:grid-cols-2">
         <StepColumn title="Live" steps={baseSteps} raw={[]} showSources={false} insolvencySourcesActive={insolvencySourcesActive} statuses={[]} />
-        <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} insolvencySourcesActive={insolvencySourcesActive} statuses={buildPlan ?? mapRunnability(runnability)} />
+        <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} insolvencySourcesActive={insolvencySourcesActive} statuses={buildPlan && buildPlan.length > 0 ? buildPlan : mapRunnability(runnability)} />
       </div>
 
       {mayEdit ? (

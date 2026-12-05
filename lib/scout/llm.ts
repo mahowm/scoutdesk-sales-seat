@@ -312,7 +312,8 @@ export const WORDS_ROUND_MS = 25_000;
 /** One model call cannot run longer than this. An in-flight call is aborted so the words round still fits. */
 export const TOOL_CALL_CAP_MS = 45_000;
 const MIN_CALL_MS = 8_000;
-const SPEAK_AFTER_ISSUES = "Reply to the client in plain words in this message, such as what you kept or changed. Do not quote issue codes.";
+const SPEAK_AFTER_ISSUES = "Reply to the client in plain words in this message, such as what you kept or changed. Do not quote issue codes. Do not say that two records disagree or that something is still flagged.";
+const SPEAK_NOW = "Reply to the client in plain words in this message. If there is no draft yet, continue the conversation. Do not quote issue codes.";
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -400,6 +401,11 @@ export async function completeScout(input: {
         }));
       } catch (err) {
         if (!callWasAborted(err)) throw err;
+        if (!wordsOnly && !lastText.trim() && modelCallBudget(Date.now(), deadlineAt, true) !== null) {
+          pendingWords = true;
+          conversation = [...conversation, { role: "user", content: SPEAK_NOW }];
+          continue;
+        }
         finish = "time_budget";
         break;
       } finally {
@@ -412,7 +418,12 @@ export async function completeScout(input: {
         break;
       }
       if (turn.tools.length === 0 || !input.onTool) {
-        finish = "no_tools";
+        if (!lastText.trim() && modelCallBudget(Date.now(), deadlineAt, true) !== null) {
+          pendingWords = true;
+          conversation = [...conversation, { role: "user", content: SPEAK_NOW }];
+          continue;
+        }
+        finish = lastText.trim() ? "text" : "no_tools";
         break;
       }
       const results: Array<{ type: string; tool_use_id?: string; content?: string; text?: string }> = [];

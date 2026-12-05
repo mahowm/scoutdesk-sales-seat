@@ -482,7 +482,15 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     }
     const lines = researchFactLines(facts);
     if (lines.length > 0) websiteSummary = [websiteSummary, ...lines].filter(Boolean).join("\n");
-    homework = { domain, industryKey, shortlist, facts, searches, profileFacts: cached?.profileFacts ?? {} };
+    homework = {
+      domain,
+      industryKey,
+      shortlist,
+      facts,
+      searches,
+      profileFacts: cached?.profileFacts ?? {},
+      ...(cached?.listSpec ? { listSpec: cached.listSpec } : {}),
+    };
     if (!fresh && ready.sessionId && ready.homeworkMemory) {
       await ready.homeworkMemory.remember(ready.userId, ready.sessionId, homework);
     }
@@ -626,6 +634,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               vocabulary: vocabulary ?? undefined,
               explicitSettings,
               mode: "draft",
+              previousListSpec: homework?.listSpec ?? null,
             });
             const issues = [...aligned.issues];
             if (aligned.error && !issues.includes(aligned.error)) issues.unshift(aligned.error);
@@ -640,6 +649,11 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             if (!parsed.draft) return { ok: false, shown: false, error: parsed.error, issues, ...info, ...runnability };
             liveDraft = parsed.draft;
             hooks?.onDraft?.(parsed.draft);
+            const keptSpec = asRecord(asRecord(asRecord(aligned.sequence.settings)?.qualification_rules)?.list_spec);
+            if (keptSpec && homework && ready.sessionId && ready.homeworkMemory) {
+              homework = { ...homework, listSpec: keptSpec };
+              await ready.homeworkMemory.remember(ready.userId, ready.sessionId, homework);
+            }
             return { ok: true, shown: true, issues, draft: parsed.draft, ...info, ...runnability, ...(industryState.key ? { industry_key: industryState.key } : {}) };
           }
           if (playbook === "v2" && (tool.name === "propose_memory_update" || tool.name === "confirm_memory_update")) {

@@ -195,16 +195,28 @@ export function mapRunnability(engine: unknown): StepRunnabilityInfo[] {
       client_label: label || current?.client_label || "",
     });
   };
+  const statusOf = (step: Record<string, unknown>): RunnabilityStatus | null => {
+    const handledBy = typeof step.handled_by === "string" ? step.handled_by.trim() : "";
+    if (handledBy === "your_team") return "runs_now";
+    const raw = typeof step.state === "string" ? step.state.trim() : typeof step.status === "string" ? step.status.trim() : "";
+    if (isRunnabilityStatus(raw)) return raw;
+    if (step.runs_now === true) return "runs_now";
+    if (step.pending_connect === true) return "pending_connect";
+    if (Array.isArray(step.needs_build) && step.needs_build.length > 0) return "needs_build";
+    return null;
+  };
   const takeSteps = (value: unknown) => {
     if (!Array.isArray(value)) return;
     for (const item of value) {
       const step = record(item);
-      const key = typeof step?.step_key === "string" ? step.step_key.trim() : "";
-      const raw = typeof step?.state === "string" ? step.state.trim() : typeof step?.status === "string" ? step.status.trim() : "";
-      if (!key || !isRunnabilityStatus(raw)) continue;
-      const reason = typeof step?.reason === "string" ? step.reason.trim() : "";
-      const label = typeof step?.client_label === "string" ? step.client_label.trim() : "";
-      put(key, raw, reason, label);
+      if (!step) continue;
+      const key = typeof step.step_key === "string" ? step.step_key.trim() : typeof step.key === "string" ? step.key.trim() : "";
+      const status = statusOf(step);
+      if (!key || !status) continue;
+      const given = typeof step.reason === "string" ? step.reason.trim() : "";
+      const reason = given || (step.handled_by === "your_team" ? "Handled by our team." : "");
+      const label = typeof step.client_label === "string" ? step.client_label.trim() : "";
+      put(key, status, reason, label);
     }
   };
   takeSteps(engine);

@@ -11,7 +11,7 @@ export type MarkdownBlock =
   | { type: "paragraph"; children: Inline[] }
   | { type: "list"; ordered: boolean; items: Inline[][] };
 
-const BULLET = /^[ \t]*(?:[-*+]|•)[ \t]+(.+)$/;
+const BULLET = /^[ \t]*(?:[-*+]|•|–|—)[ \t]+(.+)$/;
 const NUMBERED = /^[ \t]*\d+[.)][ \t]+(.+)$/;
 
 /** Absolute http(s) or mailto links only. Anything else stays text. */
@@ -162,9 +162,24 @@ function listMarker(line: string): { ordered: boolean; text: string } | null {
   return null;
 }
 
+/** A sentence that hides several " - " items becomes one item per line. */
+function expandInlineLists(source: string): string {
+  return source.split("\n").flatMap((line) => {
+    if (listMarker(line)) return [line];
+    const parts = line.split(/\s+-\s+/);
+    if (parts.length < 3) return [line];
+    const [intro, ...items] = parts;
+    const lines = intro.trim() ? [intro.trim()] : [];
+    for (const item of items) {
+      if (item.trim()) lines.push(`- ${item.trim()}`);
+    }
+    return lines.length > 1 ? lines : [line];
+  }).join("\n");
+}
+
 /** Paragraphs, line breaks, emphasis, lists, and safe links. */
 export function parseScoutMarkdown(source: string): MarkdownBlock[] {
-  const lines = source.replace(/\r\n?/g, "\n").trim().split("\n");
+  const lines = expandInlineLists(source.replace(/\r\n?/g, "\n")).trim().split("\n");
   if (lines.length === 1 && !lines[0]) return [];
   const blocks: MarkdownBlock[] = [];
   let index = 0;
