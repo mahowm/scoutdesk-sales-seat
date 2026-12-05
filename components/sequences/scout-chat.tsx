@@ -498,17 +498,17 @@ export function ScoutChat({
         return "failed";
       }
       if (!mine()) return "superseded";
+      const started = await response.json().catch(() => ({})) as { jobId?: string; error?: string };
+      if (process.env.NODE_ENV === "development") console.debug("POST /api/scout", response.status, started.jobId ?? null);
       if (response.status === 401 || response.status === 429 || response.status === 503 || !response.ok) {
         if (pageLeft()) {
           paused = true;
           return "paused";
         }
-        const body = await response.json().catch(() => ({})) as { error?: string };
-        setFailLine(tryAgainCopy(body.error, response.status));
-        if (body.error && !isFailedReply(body.error)) setBanner(body.error);
+        setFailLine(tryAgainCopy(started.error, response.status));
+        if (started.error && !isFailedReply(started.error)) setBanner(started.error);
         return "failed";
       }
-      const started = await response.json() as { jobId?: string };
       if (!mine()) return "superseded";
       if (!started.jobId) return "failed";
       const existing = readPending(sessionStorage, turnSessionId());
@@ -823,7 +823,6 @@ export function ScoutChat({
       clientMsgId: turnId,
       content: cleaned.slice(0, historyMode.current ? USER_MESSAGE_MAX : 4000),
       retried: sameTurn ? prior?.retried : false,
-      ...(sameTurn && prior?.jobId ? { jobId: prior.jobId } : {}),
     });
     const hold = openingHold(cleaned);
     setTryAgain(false);
@@ -1181,6 +1180,24 @@ export function ScoutChat({
               onClick={() => {
                 const pending = readPending(sessionStorage, turnSessionId());
                 const content = pending?.content || [...messages].reverse().find((item) => item.role === "user")?.content || "";
+                if (pending?.jobId) {
+                  void (async () => {
+                    const { data } = await supabase.auth.getSession();
+                    const token = data.session?.access_token || "";
+                    const view = await jobView(pending.jobId || "").catch(() => "missing" as const);
+                    if (view === "running" || view === "done") {
+                      setTryAgain(false);
+                      setWaiting(true);
+                      const history = messagesRef.current.filter((item) => !(item.role === "assistant" && isFailedReply(item.content)));
+                      const outcome = await pollJob(pending.jobId || "", history, token, flightGen.current);
+                      if (outcome === "failed") setTryAgain(true);
+                      return;
+                    }
+                    rememberTurn({ clientMsgId: pending.clientMsgId, content: pending.content, ...(pending.retried ? { retried: true } : {}) });
+                    if (content) void sendText(content, pending.clientMsgId);
+                  })();
+                  return;
+                }
                 if (content) void sendText(content, pending?.clientMsgId);
               }}
             >

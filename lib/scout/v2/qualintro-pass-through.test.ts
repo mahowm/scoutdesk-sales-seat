@@ -1193,6 +1193,71 @@ test("a search cap keeps the same tools and returns the thinking block unchanged
   assert.equal(signature, "sig-keep");
 });
 
+test("a draft nudge drops a blank assistant text block", async () => {
+  let nudge = "";
+  let nudged = false;
+  await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-fable-5-2",
+    system: "sys",
+    messages: [{ role: "user", content: "draft it" }],
+    deadlineAt: Date.now() + 60_000,
+    requireTool: "update_draft",
+    tools: [{ name: "update_draft", input_schema: { type: "object" } }],
+    onTool: async () => ({ ok: true }),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { messages?: unknown; tool_choice?: { type?: string } };
+      const encoded = JSON.stringify(body.messages ?? "");
+      if (!nudged && encoded.includes("Call update_draft")) {
+        nudged = true;
+        nudge = encoded;
+        return new Response(JSON.stringify({
+          content: [{ type: "tool_use", id: "toolu_draft", name: "update_draft", input: { client_label: "Roofs" } }],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      if (body.tool_choice?.type === "none" || nudged) {
+        return new Response(JSON.stringify({ content: [{ type: "text", text: "The draft is on screen." }] }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: " " }] }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(nudged, true);
+  assert.equal(nudge.includes('"text":" "'), false);
+  assert.equal(nudge.includes('"text":""'), false);
+});
+
+test("a provider usage limit is logged as provider_limit", async () => {
+  const lines: string[] = [];
+  const original = console.info;
+  console.info = ((line?: unknown) => {
+    if (typeof line === "string") lines.push(line);
+  }) as typeof console.info;
+  try {
+    await assert.rejects(() => completeScout({
+      provider: "anthropic",
+      apiKey: "test",
+      model: "claude-fable-5-2",
+      system: "sys",
+      messages: [{ role: "user", content: "Hello" }],
+      fetchImpl: async () => new Response(JSON.stringify({
+        type: "error",
+        error: { type: "invalid_request_error", message: "You have reached your workspace usage limits." },
+      }), { status: 400, headers: { "content-type": "application/json" } }),
+    }), (err: unknown) => err instanceof Error && err.message === "Scout could not reply just now.");
+  } finally {
+    console.info = original;
+  }
+  const logged = lines.flatMap((line) => {
+    try {
+      return [JSON.parse(line) as { event?: string; finish?: string }];
+    } catch {
+      return [];
+    }
+  }).find((row) => row.event === "scout_model");
+  assert.equal(logged?.finish, "provider_limit");
+});
+
 test("a cancelled job does not start the next tool", async () => {
   let called = false;
   await completeScout({

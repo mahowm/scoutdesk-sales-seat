@@ -9,7 +9,7 @@ import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
 import { signalWithTimeout } from "@/lib/scout/abort";
 import { turnClock, TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
-import { backgroundFunctionUrl, backgroundHostAllowed, beginScoutJob, cancelKey, cancelScoutJob, claimSessionJob, createJobWriter, executeScoutJob, jobKey, jobWasCancelled, messageJobKey, newScoutJob, readBackgroundPayload, readScoutJob, releaseSessionJob, scoutJobResponse, sessionJobKey, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
+import { backgroundFunctionUrl, backgroundHostAllowed, beginScoutJob, cancelKey, cancelScoutJob, claimSessionJob, clientJobId, createJobWriter, executeScoutJob, jobKey, jobWasCancelled, messageJobKey, newScoutJob, readBackgroundPayload, readScoutJob, releaseSessionJob, scoutJobResponse, sessionJobKey, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { appendDraftFence, exclusionLabel, latestStoredDraft, parseStoredDraft, splitDraftSteps, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { runScoutTurn } from "@/lib/scout/turn";
@@ -809,6 +809,24 @@ test("a second turn is refused while the first is still running", async () => {
   assert.equal(renewed.status, 202);
   assert.equal(renewed.jobId, "job-new-age");
   assert.equal(agedStarts, 1);
+  assert.equal(clientJobId({ jobId: "job-a" }, "job-b"), "job-a");
+  assert.equal(clientJobId({}, "job-b"), "job-b");
+  const slow = memoryStore();
+  const slowWrite = slow.set.bind(slow);
+  slow.set = (key, value) => String(key).startsWith("msg/") ? new Promise(() => undefined) : slowWrite(key, value);
+  const slowStarted = Date.now();
+  const slowResult = await beginScoutJob({
+    store: slow,
+    userId: "user-1",
+    sessionId: "session-slow",
+    jobId: "job-slow",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-slow",
+    start: async () => true,
+  });
+  assert.equal(slowResult.status, 202);
+  assert.equal(slowResult.jobId, "job-slow");
+  assert.ok(Date.now() - slowStarted < 4_000);
 });
 
 test("a hanging or failing session claim still starts the turn", async () => {

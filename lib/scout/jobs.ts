@@ -30,6 +30,12 @@ const IO_TIMEOUT_MS = 8_000;
 /** Above the blob client's 5s retry sleep, and inside the 60s route limit. */
 const BLOB_TIMEOUT_MS = 20_000;
 const CLAIM_TIMEOUT_MS = 2_000;
+const MESSAGE_WRITE_MS = 3_000;
+
+/** The id the client should poll. A reused job wins over the id this request generated. */
+export function clientJobId(outcome: { jobId?: string }, requestedId: string): string {
+  return outcome.jobId || requestedId;
+}
 
 export type StartStage = "claim_get" | "claim_set" | "job_set" | "start" | "msg_set";
 
@@ -239,7 +245,11 @@ export async function beginScoutJob(input: {
     }
     if (input.clientMsgId) {
       try {
-        await input.store.set(messageJobKey(input.userId, input.clientMsgId), { jobId: input.jobId, createdAt: now });
+        await withIoTimeout(
+          input.store.set(messageJobKey(input.userId, input.clientMsgId), { jobId: input.jobId, createdAt: now }),
+          MESSAGE_WRITE_MS,
+          AbortSignal.timeout(MESSAGE_WRITE_MS),
+        );
       } catch (err) {
         logStartFailure("msg_set", err);
       }

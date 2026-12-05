@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createClient as createSupabase } from "@supabase/supabase-js";
 import { scoutHttpError } from "@/lib/scout/http";
-import { beginScoutJob, netlifyBlobStore, newScoutJob, startBackgroundJob } from "@/lib/scout/jobs";
+import { beginScoutJob, clientJobId, netlifyBlobStore, newScoutJob, startBackgroundJob } from "@/lib/scout/jobs";
 import { openScoutTurn } from "@/lib/scout/turn";
 import { scoutPlaybook } from "@/lib/scout/v2/playbook";
 import { publicEnv } from "@/lib/supabase/env";
@@ -72,5 +72,5 @@ export async function POST(request: Request) {
   });
   if (outcome.status === 409) return json(409, { error: "Scout is still replying to your last message." });
   if (outcome.status === 503) return json(503, { error: "Scout could not reply just now. You can fill in the form instead.", manual: true });
-  return json(202, { jobId });
+  return json(202, { jobId: clientJobId(outcome, jobId) });
 }

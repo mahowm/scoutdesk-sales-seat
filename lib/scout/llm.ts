@@ -323,10 +323,11 @@ async function postAnthropic(input: {
     signal: input.signal,
   });
   if (!response.ok) {
-    await logModelFailure(response);
-    const failure = new Error("Scout could not reply just now.") as Error & { status?: number };
+    const logged = await logModelFailure(response);
+    const failure = new Error("Scout could not reply just now.") as Error & { status?: number; providerLimit?: boolean };
     failure.name = "ModelRoundError";
     failure.status = response.status;
+    failure.providerLimit = logged.providerLimit;
     throw failure;
   }
   return response;
@@ -341,9 +342,10 @@ export function redactProviderError(detail: string): string {
     .slice(0, 300);
 }
 
-async function logModelFailure(response: Response) {
+async function logModelFailure(response: Response): Promise<{ providerLimit: boolean }> {
   const detail = await response.text().catch(() => "");
   console.error(`Scout model call failed ${response.status} ${redactProviderError(detail)}`);
+  return { providerLimit: /invalid_request_error/i.test(detail) && /usage limit/i.test(detail) };
 }
 
 const TOOL_ROUND_LIMIT = 4;
@@ -364,7 +366,7 @@ function withoutThinking(blocks: Block[]): Block[] {
 
 /** An assistant message that is only thinking is rejected. Keep the other blocks, in order. */
 function speakableBlocks(blocks: Block[]): Block[] {
-  return withoutThinking(blocks);
+  return withoutThinking(blocks).filter((block) => block.type !== "text" || Boolean(block.text?.trim()));
 }
 
 /** Append a note. Thinking blocks are passed back whole, signatures included, in their original order. */
@@ -609,10 +611,11 @@ export async function completeScout(input: {
         if (!callWasAborted(err)) {
           const status = typeof (err as { status?: unknown }).status === "number" ? (err as { status: number }).status : 0;
           const errorType = err instanceof Error ? err.name : "Error";
+          const providerLimit = (err as { providerLimit?: boolean }).providerLimit === true;
           console.info(JSON.stringify({
             event: "scout_model",
             ...(input.jobLogId ? { job: input.jobLogId } : {}),
-            finish: "model_error",
+            finish: providerLimit ? "provider_limit" : "model_error",
             status,
             error: errorType,
             round,
@@ -679,8 +682,9 @@ export async function completeScout(input: {
         draftNudged = true;
         lastText = "";
         const spoken = speakableBlocks(turn.blocks);
-        const content = spoken.length > 0 ? spoken : [{ type: "text", text: turn.text || " " }];
-        conversation = [...conversation, { role: "assistant", content }, { role: "user", content: DRAFT_NUDGE }];
+        conversation = spoken.length > 0
+          ? [...conversation, { role: "assistant", content: spoken }, { role: "user", content: DRAFT_NUDGE }]
+          : withUserNote(conversation, DRAFT_NUDGE);
         continue;
       }
       if (turn.tools.length === 0 || !input.onTool) {
