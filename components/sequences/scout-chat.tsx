@@ -35,7 +35,6 @@ import {
   type JobView,
   type PendingScoutTurn,
 } from "@/lib/scout/recover";
-import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, staticIntro } from "@/lib/scout/suggestions";
 import { appendDraftFence, displayDraftStep, draftStepIsExclusion, latestStoredDraft, splitStoredDraft, type ScoutDraft, type ScoutDraftStep } from "@/lib/scout/v2/draft";
 import { HOMEWORK_LINE, jobPollDecision, openingHold, scoutJobReply, shouldSetHomework, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, v2OpeningMessage } from "@/lib/scout/v2/playbook";
@@ -175,7 +174,7 @@ function readStored(userId: string, clientId: string): ChatMessage[] {
     return parsed.flatMap((item) => {
       const row = item && typeof item === "object" ? item as { role?: unknown; content?: unknown } : null;
       const role = row?.role === "assistant" ? "assistant" : row?.role === "user" ? "user" : null;
-      const content = typeof row?.content === "string" ? stripForClient(row.content) : "";
+      const content = typeof row?.content === "string" ? row.content : "";
       return role && content ? [{ role, content }] : [];
     });
   } catch {
@@ -298,7 +297,7 @@ export function ScoutChat({
 
   function applyReply(history: ChatMessage[], body: { reply?: string; suggestions?: string[]; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[]; draft?: ScoutDraft | null; blocking?: string }) {
     setEngineBlock(body.blocking?.trim() ? body.blocking : null);
-    const split = splitSuggestions(stripForClient(body.reply || ""));
+    const split = splitSuggestions(body.reply || "");
     const prior = history.map((item) => ({ ...item, suggestions: undefined }));
     const draft = body.draft ?? latestStoredDraft([{ content: split.reply }]);
     remember([...prior, {
@@ -393,7 +392,7 @@ export function ScoutChat({
       if (reply && decision === "wait") {
         setHomework(false);
         setBuilding(false);
-        const split = splitSuggestions(stripForClient(reply));
+        const split = splitSuggestions(reply);
         setMessages([...history, { role: "assistant", content: split.reply }]);
       }
       if (decision !== "wait") {
@@ -467,7 +466,7 @@ export function ScoutChat({
           return "paused";
         }
         const body = await response.json().catch(() => ({})) as { error?: string };
-        if (body.error && !isFailedReply(body.error)) setBanner(stripForClient(body.error));
+        if (body.error && !isFailedReply(body.error)) setBanner(body.error);
         return "failed";
       }
       const started = await response.json() as { jobId?: string };

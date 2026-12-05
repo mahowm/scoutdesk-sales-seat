@@ -5,7 +5,8 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { completeScout, readScoutLlm, type FetchImpl } from "@/lib/scout/llm";
 import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMessage } from "@/lib/scout/limiter";
 import { buildSystemPrompt } from "@/lib/scout/prompt";
-import { modelSaveError, stripForClient, stripHidden } from "@/lib/scout/redact";
+import { modelSaveError, stripHidden } from "@/lib/scout/redact";
+import { guardClientText, stripForClient } from "@/lib/scout/vendor-redact";
 import { handoffHash, type SaveMemory, type SavedSequence, type WebsiteMemory } from "@/lib/scout/idempotency";
 import { countedSearch, homeworkIsFresh, type HomeworkMemory, type SessionHomework } from "@/lib/scout/v2/homework";
 import { sequencesFromTool, withoutUnsavedClaims } from "@/lib/scout/tool";
@@ -27,7 +28,6 @@ import {
 import { callRequestEnabled } from "@/lib/scout/call-request";
 import { normaliseWebsite, profileWebsiteEnabled } from "@/lib/sales/profile-website";
 import { chooseWebsiteBrief, contextWithWebsite, mentionedWebsite, publicLookup, readClientWebsite, recordedClientWebsite } from "@/lib/scout/website";
-import { guardClientText } from "@/lib/scout/v2/guard";
 import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { finishAlignment } from "@/lib/scout/v2/align";
 import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";

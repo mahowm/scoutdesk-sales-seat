@@ -13,7 +13,8 @@ import { appendDraftFence, exclusionLabel, latestStoredDraft, parseStoredDraft, 
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
 import { buildSystemPrompt, triggerReference } from "@/lib/scout/prompt";
-import { modelSaveError, stripForClient, stripHidden } from "@/lib/scout/redact";
+import { modelSaveError, stripHidden } from "@/lib/scout/redact";
+import { stripForClient } from "@/lib/scout/vendor-redact";
 import { assertPublicUrl, isBlockedIp, SsrfError } from "@/lib/scout/ssrf";
 
 test("a fenced handoff is removed from the text the client sees", () => {

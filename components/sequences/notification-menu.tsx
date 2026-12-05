@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { adminDisableSignup } from "@/lib/admin/api";
 import { listNotifications, markNotificationsRead } from "@/lib/sequences/api";
 import { parseNotifications, type SeatNotification } from "@/lib/sequences/model";
 import { canMarkNotifications, notificationHref, NOTIFICATIONS_CHANGED, notifyNotificationsChanged } from "@/lib/sequences/notifications";
@@ -158,7 +157,8 @@ export function NotificationMenu({
     if (problem) return;
     setBusy(true);
     try {
-      const result = await adminDisableSignup(supabase, { clientId, note });
+      const { disableClientSignup } = await import("@/lib/admin/disable-signup");
+      const result = await disableClientSignup(supabase, { clientId, note });
       setBans(banChecklist(result.bans));
       setDone("Sign-up disabled. Ban the listed people in Supabase Auth if they should be unable to sign in.");
       setDisabling(null);

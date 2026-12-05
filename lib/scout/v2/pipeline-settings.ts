@@ -74,9 +74,6 @@ export const SALES_PIPELINE_RPC = {
   seqVocabulary: "seq_vocabulary",
   versionSourceCoverage: "version_source_coverage",
   listSpecValidate: "list_spec_validate",
-  seqStepRunnability: "seq_step_runnability",
-  adminVersionBuildPlan: "admin_version_build_plan",
-  adminSeqHeldLeads: "admin_seq_held_leads",
 } as const;
 
 const STRICT_MESSAGE = "strict is not available. Use events_only, signals_only or open.";

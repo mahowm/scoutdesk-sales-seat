@@ -8,7 +8,7 @@ import { AdminPage } from "@/components/admin/ui";
 import { EmptyState, Notice } from "@/components/ui";
 import { BuildPlanList } from "@/components/admin/runnability-notice";
 import { IntakeEditor, IntakeLine } from "@/components/sequences/intake-line";
-import { adminSequenceQueue, setDailyIntakeLimit } from "@/lib/sequences/api";
+import { adminSequenceQueue, setDailyIntakeLimit } from "@/lib/admin/sequence-staff";
 import { mapRunnability, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
 import { queueCoverageBadge } from "@/lib/scout/v2/coverage";
 import {

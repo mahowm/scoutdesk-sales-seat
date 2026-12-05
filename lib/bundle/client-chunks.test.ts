@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+const FORBIDDEN = [
+  "Barbour ABI",
+  "Dealfront",
+  "Leadfeeder",
+  "Beauhurst",
+  "Glenigan",
+  "NewsAPI.ai",
+  "admin_set_daily_intake_limit",
+  "admin_version_build_plan",
+  "admin_seq_held_leads",
+  "admin_sequence_queue",
+  "admin_sequence_counts",
+  "seq_step_runnability",
+];
+
+function walk(dir: string): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const full = path.join(dir, name);
+    const stat = statSync(full);
+    if (stat.isDirectory()) out.push(...walk(full));
+    else if (/\.(ts|tsx)$/.test(name)) out.push(full);
+  }
+  return out;
+}
+
+function importsOf(source: string): string[] {
+  const found: string[] = [];
+  const pattern = /from\s+["']([^"']+)["']/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(source))) found.push(match[1]);
+  return found;
+}
+
+function resolveImport(fromFile: string, spec: string): string | null {
+  if (spec.startsWith("@/")) return path.join(root, spec.slice(2));
+  if (spec.startsWith(".")) return path.resolve(path.dirname(fromFile), spec);
+  return null;
+}
+
+function existing(file: string): string | null {
+  const candidates = [file, `${file}.ts`, `${file}.tsx`, path.join(file, "index.ts"), path.join(file, "index.tsx")];
+  for (const candidate of candidates) {
+    try {
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {
+      // try the next suffix
+    }
+  }
+  return null;
+}
+
+test("desk client modules do not carry vendor names or admin rpc names", () => {
+  const seeds = [
+    ...walk(path.join(root, "app/(desk)")),
+    path.join(root, "app/layout.tsx"),
+  ];
+  const seen = new Set<string>();
+  const clientFiles = new Set<string>();
+  const queue: Array<{ file: string; inClient: boolean }> = seeds.map((file) => ({ file, inClient: false }));
+  while (queue.length) {
+    const item = queue.pop();
+    if (!item) continue;
+    const resolved = existing(item.file);
+    if (!resolved || seen.has(`${resolved}:${item.inClient}`)) continue;
+    if (resolved.includes(`${path.sep}app${path.sep}admin${path.sep}`)) continue;
+    seen.add(`${resolved}:${item.inClient}`);
+    let source = "";
+    try {
+      source = readFileSync(resolved, "utf8");
+    } catch {
+      continue;
+    }
+    const client = item.inClient || /^\s*["']use client["']/.test(source);
+    if (client) clientFiles.add(resolved);
+    for (const spec of importsOf(source)) {
+      const next = resolveImport(resolved, spec);
+      if (next) queue.push({ file: next, inClient: client });
+    }
+  }
+  const hits: string[] = [];
+  for (const file of clientFiles) {
+    const source = readFileSync(file, "utf8");
+    for (const needle of FORBIDDEN) {
+      if (source.includes(needle)) hits.push(`${path.relative(root, file)} contains ${needle}`);
+    }
+  }
+  assert.deepEqual(hits, []);
+});

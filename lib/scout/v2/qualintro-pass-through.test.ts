@@ -11,12 +11,13 @@ import { modelCallBudget, roomForToolRound, roomForWordsRound, toolNeedsAnotherT
 import { OPENING_QUESTION, replyAfterDraft, runScoutTurn } from "@/lib/scout/turn";
 import { jobPollDecision, shouldSetHomework } from "@/lib/scout/v2/playbook";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
-import { stripForClient } from "@/lib/scout/redact";
+import { stripForClient, guardClientText } from "@/lib/scout/vendor-redact";
 import { splitStoredDraft } from "@/lib/scout/v2/draft";
-import { clientSurfaceLeak, guardClientText } from "@/lib/scout/v2/guard";
+import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
 import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";
 import { CLIENT_NOT_RUNNING_LINE, mapRunnability } from "@/lib/scout/v2/pipeline-settings";
-import { heldLeadLine, heldStepsFrom, issuesFromRunnability, loadVersionBuildPlan, runnabilitySubmitNote } from "@/lib/scout/v2/runnability";
+import { loadVersionBuildPlan } from "@/lib/admin/build-plan";
+import { heldLeadLine, heldStepsFrom, issuesFromRunnability, runnabilitySubmitNote } from "@/lib/scout/v2/runnability";
 import { staffPlainReason } from "@/lib/scout/v2/pipeline-settings";
 import { buildV2Tools, stepTypeRunnabilityClause } from "@/lib/scout/v2/tools";
 import { fallbackVocabulary, resetSeqVocabularyCacheForTests, vocabularyFromPayload } from "@/lib/scout/v2/vocabulary";

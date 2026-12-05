@@ -1,7 +1,7 @@
 import { getStore } from "@netlify/blobs";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { saveMemoryFrom, websiteMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
-import { stripForClient } from "@/lib/scout/redact";
+import { stripForClient } from "@/lib/scout/vendor-redact";
 import { splitSuggestions } from "@/lib/scout/suggestions";
 import { assistantClientMsgId, getMessagesArgs, parseMessagePage, recordAssistantTurn, SCOUT_HISTORY_RPC, scoutHistoryEnabled } from "@/lib/scout/history";
 import { isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover";

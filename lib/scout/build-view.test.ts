@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { BUILD_LANES, BUILD_STATUS, buildProgress, clientSafeStepName, scoutSaveView } from "./build-view";
+import { BUILD_LANES, BUILD_STATUS, buildProgress } from "./build-view";
+import { clientSafeStepName, scoutSaveView } from "./save-view";
 
 test("reduced motion shows the whole list, and a finished job shows the confirmation", () => {
   const still = buildProgress({ tick: 0, reducedMotion: true });

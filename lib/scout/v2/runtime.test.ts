@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { triggerReference } from "@/lib/scout/prompt";
 import { SCOUT_INTRO } from "@/lib/scout/suggestions";
-import { guardClientText } from "@/lib/scout/v2/guard";
+import { guardClientText } from "@/lib/scout/vendor-redact";
 import { homeworkVisible, openingHold, resolvePlaybook, scoutPlaybook, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, V2_SAVED_LINE, v2OpeningMessage } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { countedSearch, homeworkIsFresh, homeworkMemoryFrom } from "@/lib/scout/v2/homework";

@@ -5,7 +5,7 @@ import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
 import { Button, EmptyState, Field, Notice } from "@/components/ui";
 import { formatWhen } from "@/lib/format";
-import { adminConnectorQueue, adminUpdateConnector } from "@/lib/sequences/api";
+import { adminConnectorQueue, adminUpdateConnector } from "@/lib/admin/sequence-staff";
 
 const STATUSES = [
   { id: "", label: "All" },
