@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { adminListClients } from "@/lib/admin/api";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
 import { EmptyState, Notice } from "@/components/ui";
 import { BuildPlanList } from "@/components/admin/runnability-notice";
 import { IntakeEditor, IntakeLine } from "@/components/sequences/intake-line";
+import { intakeFromStaffSave } from "@/lib/sequences/intake";
 import { adminSequenceQueue, setDailyIntakeLimit } from "@/lib/admin/sequence-staff";
 import { mapRunnability, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
 import { queueCoverageBadge } from "@/lib/scout/v2/coverage";
@@ -71,6 +72,7 @@ export function SequenceQueue() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reloadToken, setReloadToken] = useState(0);
+  const savedLimits = useRef<Record<string, { limit: number; reason: string }>>({});
 
   useEffect(() => {
     void adminListClients(supabase)
@@ -90,7 +92,15 @@ export function SequenceQueue() {
       .then((result) => {
         if (cancelled) return;
         const parsed = parseItems(result);
-        setItems(parsed.items);
+        setItems(parsed.items.map((item) => {
+          const saved = savedLimits.current[item.card.sequence_id];
+          if (!saved || !item.card.intake) return item;
+          if (item.card.intake.dailyLimit === saved.limit) {
+            delete savedLimits.current[item.card.sequence_id];
+            return item;
+          }
+          return { ...item, card: { ...item.card, intake: intakeFromStaffSave(item.card.intake, saved.limit, saved.reason, null) } };
+        }));
         setTabs(queueTabs(parsed.counts));
         setError(null);
       })
@@ -154,7 +164,11 @@ export function SequenceQueue() {
                     intake={item.card.intake}
                     disabled={loading}
                     onSave={async (limit, reason) => {
-                      await setDailyIntakeLimit(supabase, { sequenceId: item.card.sequence_id, limit, reason });
+                      const returned = await setDailyIntakeLimit(supabase, { sequenceId: item.card.sequence_id, limit, reason });
+                      savedLimits.current[item.card.sequence_id] = { limit, reason };
+                      setItems((current) => current.map((row) => row.card.sequence_id === item.card.sequence_id && row.card.intake
+                        ? { ...row, card: { ...row.card, intake: intakeFromStaffSave(row.card.intake, limit, reason, returned) } }
+                        : row));
                       setReloadToken((token) => token + 1);
                     }}
                   />

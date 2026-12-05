@@ -162,12 +162,17 @@ function listMarker(line: string): { ordered: boolean; text: string } | null {
   return null;
 }
 
-/** A sentence that hides several " - " items becomes one item per line. */
+/** A sentence or a bullet that hides several " - " items becomes one item per line. */
 function expandInlineLists(source: string): string {
   return source.split("\n").flatMap((line) => {
-    if (listMarker(line)) return [line];
-    const parts = line.split(/\s+-\s+/);
-    if (parts.length < 3) return [line];
+    const marker = listMarker(line);
+    const body = marker && !marker.ordered ? marker.text : line;
+    const parts = body.split(/\s+[-–—]\s+/);
+    const min = marker && !marker.ordered ? 2 : 3;
+    if (parts.length < min) return [line];
+    if (marker && !marker.ordered) {
+      return parts.filter((item) => item.trim()).map((item) => `- ${item.trim()}`);
+    }
     const [intro, ...items] = parts;
     const lines = intro.trim() ? [intro.trim()] : [];
     for (const item of items) {

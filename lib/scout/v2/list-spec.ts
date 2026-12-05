@@ -238,6 +238,54 @@ export function withoutUnknownRegions(
   return next;
 }
 
+function replaceAreaToken(value: string, unknown: string[], kept: string): string {
+  let next = value;
+  for (const name of unknown) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    next = next.replace(new RegExp(escaped, "ig"), kept);
+  }
+  return next.replace(/[ ]{2,}/g, " ").replace(/\s+([,.])/g, "$1").trim();
+}
+
+function rewriteAreaText(value: unknown, unknown: string[], kept: string): unknown {
+  if (typeof value === "string") return replaceAreaToken(value, unknown, kept);
+  if (Array.isArray(value)) return value.map((item) => rewriteAreaText(item, unknown, kept));
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = key === "list_spec" ? item : rewriteAreaText(item, unknown, kept);
+  }
+  return out;
+}
+
+/**
+ * Drop an area the checker does not know, put the last usable area back into the
+ * target list and the audience text, and make the watchlist audience match.
+ */
+export function applyKeptArea(
+  sequence: { settings?: unknown; steps?: unknown; audience_summary?: unknown; audience?: unknown },
+  unknownRegions: string[],
+  previous: Record<string, unknown> | null,
+): void {
+  const unknown = unknownRegions.map((item) => item.trim()).filter(Boolean);
+  if (unknown.length === 0) return;
+  const settings = { ...(record(sequence.settings) ?? {}) };
+  const rules = { ...(record(settings.qualification_rules) ?? {}) };
+  const spec = record(rules.list_spec) ?? {};
+  const kept = withoutUnknownRegions(spec, unknown, previous);
+  rules.list_spec = kept;
+  settings.qualification_rules = rules;
+  sequence.settings = settings;
+  syncWatchlistAudience(sequence);
+  const restored = named(record(kept)?.regions);
+  const label = restored[0] || named(previous?.regions)[0] || "";
+  const rewritten = rewriteAreaText(sequence, unknown, label) as typeof sequence;
+  sequence.settings = rewritten.settings;
+  sequence.steps = rewritten.steps;
+  if ("audience_summary" in sequence) sequence.audience_summary = rewritten.audience_summary;
+  if ("audience" in sequence) sequence.audience = rewritten.audience;
+}
+
 /** Soft issue when an audience-led watchlist and the target list disagree. */
 export function audienceAgreementIssue(sequence: { settings?: unknown; steps?: unknown }): string | null {
   const settings = record(sequence.settings);

@@ -135,6 +135,8 @@ export type StepRunnabilityInfo = {
   status: RunnabilityStatus;
   reason: string;
   client_label: string;
+  /** Our team carries this step out. The chip says so, and the engine sentence stays off the screen. */
+  team?: boolean;
 };
 
 export const RUNNABILITY_CHIP: Record<RunnabilityStatus, string> = {
@@ -171,7 +173,21 @@ export function staffPlainReason(reason: string): string | null {
   if (!text) return null;
   if (/\b[a-z]+_[a-z0-9_]+\b/.test(text)) return null;
   if (/\b(apollo|lusha|hunter|brightdata|directory:|provider:|source_key)\b/i.test(text)) return null;
+  if (/no engine step|engine step runs|carries it out/i.test(text)) return null;
   return text;
+}
+
+const PLAIN_STEP_GAP: Record<Exclude<RunnabilityStatus, "runs_now">, string> = {
+  pending_connect: "This step is waiting to connect.",
+  needs_build: "This step still needs building.",
+};
+
+/** The build list shows steps that are not running yet, with a plain reason when the engine sent none. */
+export function stepsStillToConnect(steps: StepRunnabilityInfo[]): StepRunnabilityInfo[] {
+  return steps.filter((step) => step.status !== "runs_now").map((step) => ({
+    ...step,
+    reason: step.reason.trim() || (step.status === "pending_connect" ? PLAIN_STEP_GAP.pending_connect : PLAIN_STEP_GAP.needs_build),
+  }));
 }
 
 /**
@@ -182,14 +198,15 @@ export function mapRunnability(engine: unknown): StepRunnabilityInfo[] {
   const row = record(engine);
   const ranked = new Map<string, StepRunnabilityInfo>();
   const rank: Record<RunnabilityStatus, number> = { runs_now: 0, pending_connect: 1, needs_build: 2 };
-  const put = (key: string, status: RunnabilityStatus, reason: string, label: string) => {
+  const put = (key: string, status: RunnabilityStatus, reason: string, label: string, team: boolean) => {
     const current = ranked.get(key);
     if (current && rank[status] < rank[current.status]) return;
     ranked.set(key, {
       step_key: key,
       status,
-      reason: reason || current?.reason || "",
+      reason: team ? "" : (reason || current?.reason || ""),
       client_label: label || current?.client_label || "",
+      ...(team || current?.team ? { team: true } : {}),
     });
   };
   const statusOf = (step: Record<string, unknown>): RunnabilityStatus | null => {
@@ -210,10 +227,10 @@ export function mapRunnability(engine: unknown): StepRunnabilityInfo[] {
       const key = typeof step.step_key === "string" ? step.step_key.trim() : typeof step.key === "string" ? step.key.trim() : "";
       const status = statusOf(step);
       if (!key || !status) continue;
-      const given = typeof step.reason === "string" ? step.reason.trim() : "";
-      const reason = given || (step.handled_by === "your_team" ? "Handled by our team." : "");
+      const team = step.handled_by === "your_team";
+      const given = team ? "" : (typeof step.reason === "string" ? step.reason.trim() : "");
       const label = typeof step.client_label === "string" ? step.client_label.trim() : "";
-      put(key, status, reason, label);
+      put(key, status, given, label, team);
     }
   };
   takeSteps(engine);

@@ -1,7 +1,7 @@
 /** Shown with Try again when a turn does not come back. Not a Scout message. */
 export const SCOUT_TRY_AGAIN = "That reply didn't come through.";
 
-const FAILURE_COPY = /could not reply/i;
+const FAILURE_COPY = /could not reply|took too long/i;
 
 export type TurnMessage = { role: string; content: string };
 

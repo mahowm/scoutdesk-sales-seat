@@ -1,6 +1,6 @@
 import type { HandoffSequence } from "@/lib/scout/handoff";
 import { coverageFromSequence, type ThinCoverage } from "@/lib/scout/v2/coverage";
-import { validateListSpec, withoutUnknownRegions } from "@/lib/scout/v2/list-spec";
+import { applyKeptArea, validateListSpec } from "@/lib/scout/v2/list-spec";
 import { alignHandoff, type AlignOptions, type AlignResult } from "@/lib/scout/v2/submit";
 import { getSeqVocabulary, type RpcClient, type SeqVocabulary } from "@/lib/scout/v2/vocabulary";
 
@@ -38,12 +38,7 @@ export async function finishAlignment(sequence: HandoffSequence, options: LiveAl
       if (!issues.includes(problem)) issues.push(problem);
     }
     if (check.unknownRegions.length > 0) {
-      const kept = withoutUnknownRegions(listSpecOf(next), check.unknownRegions, options.previousListSpec ?? null);
-      const settings = { ...(record(next.settings) ?? {}) };
-      const rules = { ...(record(settings.qualification_rules) ?? {}) };
-      rules.list_spec = kept;
-      settings.qualification_rules = rules;
-      next = { ...next, settings };
+      applyKeptArea(next, check.unknownRegions, options.previousListSpec ?? null);
       for (const region of check.unknownRegions) {
         const line = `Unknown region: ${region}. Keep the last area we can use and tell the client in plain words.`;
         if (!issues.includes(line)) issues.push(line);

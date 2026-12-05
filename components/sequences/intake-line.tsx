@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, Field } from "@/components/ui";
 import {
   intakeClientLine,
@@ -32,6 +32,9 @@ export function IntakeEditor({
   onSave: (limit: number, reason: string) => Promise<void>;
 }) {
   const [limit, setLimit] = useState(String(intake.dailyLimit));
+  useEffect(() => {
+    setLimit(String(intake.dailyLimit));
+  }, [intake.dailyLimit]);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

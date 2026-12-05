@@ -627,6 +627,15 @@ export function ScoutChat({
     switching.current = true;
     flightGen.current += 1;
     inFlight.current = false;
+    const pending = readPending(sessionStorage, id);
+    if (pending?.jobId) {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      await fetch(`/api/scout/jobs/${pending.jobId}`, {
+        method: "DELETE",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }).catch(() => undefined);
+    }
     clearPending(sessionStorage, id);
     sessionStorage.removeItem(`sd-scout-playbook:${id}`);
     historySession.current = null;

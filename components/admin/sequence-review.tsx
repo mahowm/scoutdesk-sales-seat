@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAdmin } from "@/components/admin/context";
 import { StepEditor } from "@/components/sequences/step-editor";
 import { AdminPage } from "@/components/admin/ui";
@@ -22,9 +22,9 @@ import { INSOLVENCY_INACTIVE_LINE, INSOLVENCY_STEP_KEY } from "@/lib/scout/v2/pi
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { BuildPlanList, RunnabilityStatusChip } from "@/components/admin/runnability-notice";
 import { IntakeEditor, IntakeLine } from "@/components/sequences/intake-line";
-import type { PipelineIntake } from "@/lib/sequences/intake";
+import { intakeFromStaffSave, type PipelineIntake } from "@/lib/sequences/intake";
 import { mapRunnability, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
-import { loadVersionRunnability } from "@/lib/scout/v2/runnability";
+import { loadVersionRunnability, spendRuleLines } from "@/lib/scout/v2/runnability";
 import { getSeqVocabulary } from "@/lib/scout/v2/vocabulary";
 import {
   loadVersionSourceCoverage,
@@ -88,10 +88,13 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const loadGen = useRef(0);
 
   const load = useCallback(() => {
-    void adminSequenceReview(supabase, versionId)
+    const ticket = ++loadGen.current;
+    return adminSequenceReview(supabase, versionId)
       .then((result) => {
+        if (ticket !== loadGen.current) return;
         const row = asRecord(result);
         const card = parseCard(row.sequence);
         const review = parseVersion(row.review_version);
@@ -189,6 +192,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           {diff.map((line) => <li key={`${line.kind}-${line.text}`}>{line.kind === "link" ? line.text : `${line.kind}: ${line.text}`}</li>)}
         </ul>
       ) : <p className="text-sm text-muted">No labelled changes.</p>}
+      {spendRuleLines(runnability).map((line) => <Notice key={line} tone="warn">{line}</Notice>)}
       {buildPlan ? <BuildPlanList steps={buildPlan} heldByStep={heldByStep} /> : null}
       {intake && sequenceId ? (
         <section className="card grid gap-2 p-4">
@@ -198,9 +202,11 @@ export function SequenceReview({ versionId }: { versionId: string }) {
             intake={intake}
             disabled={busy}
             onSave={async (limit, reason) => {
-              await setDailyIntakeLimit(supabase, { sequenceId, limit, reason });
+              const returned = await setDailyIntakeLimit(supabase, { sequenceId, limit, reason });
+              setIntake((current) => current ? intakeFromStaffSave(current, limit, reason, returned) : current);
               setMessage("Daily limit saved.");
-              load();
+              await load();
+              setIntake((current) => current && current.dailyLimit !== limit ? intakeFromStaffSave(current, limit, reason, null) : current);
             }}
           />
         </section>
@@ -374,10 +380,10 @@ function StepColumn({
           });
           const queues = staffQueueRequests(rawStep);
           const dormant = !insolvencySourcesActive && step.key === INSOLVENCY_STEP_KEY;
-          const status = statuses.find((item) => item.step_key === step.key)?.status;
+          const status = statuses.find((item) => item.step_key === step.key);
           return (
             <li key={step.key}>
-              <p className="text-sm font-semibold">{step.client_label}{status ? <> <RunnabilityStatusChip status={status} /></> : null}</p>
+              <p className="text-sm font-semibold">{step.client_label}{status ? <> <RunnabilityStatusChip status={status.status} team={status.team} /></> : null}</p>
               {dormant ? <p className="text-xs text-warn">Not yet active. Not connected.</p> : null}
               {dormant ? null : queues.map((badge, index) => (
                 <p key={`${badge.queueId || badge.queueRequest || "queue"}-${index}`} className="text-xs text-warn">

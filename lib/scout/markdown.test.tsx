@@ -55,6 +55,9 @@ test("assistant markdown renders emphasis, lists, breaks, and safe links", () =>
   const numbered = html("1. Ideal client: roof owners\n2. Why now: this quarter");
   assert.match(numbered, /<ol><li>Ideal client: roof owners<\/li><li>Why now: this quarter<\/li><\/ol>/);
   assert.match(html("1) First\n2) Second"), /<ol><li>First<\/li><li>Second<\/li><\/ol>/);
+  const headed = html("What the draft has now\n- Who: roof owners - Sectors: construction - Area: Yorkshire");
+  assert.match(headed, /<p>What the draft has now<\/p>/);
+  assert.match(headed, /<ul><li>Who: roof owners<\/li><li>Sectors: construction<\/li><li>Area: Yorkshire<\/li><\/ul>/);
   const inline = html("Here is the draft. - Roof owners in Yorkshire - A new contract starts the approach - We leave insolvent firms out");
   assert.match(inline, /<ul><li>Roof owners in Yorkshire<\/li><li>A new contract starts the approach<\/li><li>We leave insolvent firms out<\/li><\/ul>/);
   assert.equal(inline.includes(" - "), false);

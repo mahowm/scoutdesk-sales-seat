@@ -57,6 +57,50 @@ function pushUnique(target: string[], line: string) {
   if (line && !target.includes(line)) target.push(line);
 }
 
+type WarningItem = { code: string; level: string; message: string };
+
+function warningItems(data: unknown): WarningItem[] {
+  const row = record(data);
+  const warnings = Array.isArray(row?.warnings) ? row.warnings : [];
+  const items: WarningItem[] = [];
+  for (const item of warnings) {
+    if (typeof item === "string") {
+      items.push({ code: "", level: "", message: item.trim() });
+      continue;
+    }
+    const warning = record(item);
+    if (!warning) continue;
+    items.push({
+      code: text(warning.code),
+      level: text(warning.level),
+      message: text(warning.message),
+    });
+  }
+  return items.filter((item) => item.message || item.code);
+}
+
+function isSpendWarning(item: WarningItem): boolean {
+  if (item.level === "info" || item.code === "step_needs_build" || item.code === "step_pending_connect") return false;
+  if (item.level === "spend_rule" || item.code === "contact_before_fit") return true;
+  return /paid contact|contact_before_fit|before the (qualify|fit) step/i.test(item.message);
+}
+
+/** Info warnings are notes. Only the paid-contact rule counts as something to fix before saving. */
+export function blockingWarningCount(data: unknown): number {
+  return warningItems(data).filter(isSpendWarning).length;
+}
+
+/** Staff and Scout see this as something to fix. Info warnings are not included. */
+export function spendRuleLines(data: unknown): string[] {
+  const lines: string[] = [];
+  for (const item of warningItems(data)) {
+    if (!isSpendWarning(item)) continue;
+    const message = item.message || "Paid contact lookup comes before the fit step.";
+    pushUnique(lines, /^fix before saving/i.test(message) ? message : `Fix before saving: ${message}`);
+  }
+  return lines;
+}
+
 /**
  * Plain notes from a runnability payload, old or new.
  * These are information for Scout. They do not block submit.
@@ -159,6 +203,11 @@ export async function loadStepRunnability(
       p_act_as_session: actAs,
     });
     if (error) {
+      if (error.code === "22023") {
+        const message = text(error.message) || "That draft was not accepted.";
+        console.error(`sales.seq_step_runnability failed: 22023`);
+        return { available: false, issues: [message], result: null };
+      }
       if (!isMissingSequenceRpc(error.code, error.message)) {
         console.error(`sales.seq_step_runnability failed: ${(error.code || "").slice(0, 20)}`);
       }

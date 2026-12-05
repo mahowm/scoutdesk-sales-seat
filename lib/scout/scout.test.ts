@@ -161,13 +161,13 @@ test("the model call uses the server key and the trigger list hides sources", as
   assert.equal(text, "Who is your ideal client?");
   assert.equal(seenKey, "test-key");
   assert.equal(seenBody.model, "claude-fable-5-2");
-  assert.equal(seenBody.max_tokens, 16000);
+  assert.equal(seenBody.max_tokens, 8000);
   assert.equal(seenBody.stream, true);
   assert.equal((seenBody.tools as Array<{ name: string }>)[0].name, "submit_sequences");
   assert.equal("thinking" in seenBody, false);
   assert.equal("temperature" in seenBody, false);
   assert.equal("top_p" in seenBody, false);
-  assert.equal("output_config" in seenBody, false);
+  assert.deepEqual(seenBody.output_config, { effort: "low" });
   const system = seenBody.system as Array<{ cache_control?: { type?: string } }>;
   assert.equal(system[0].cache_control?.type, "ephemeral");
   const withEffort = anthropicBody({

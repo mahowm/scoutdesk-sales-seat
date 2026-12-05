@@ -111,6 +111,21 @@ export function intakeLimitError(code?: string | null, message?: string | null):
   return "The daily limit was not saved.";
 }
 
+/** The line shows the limit just saved, even when the next read is still the previous figure. */
+export function intakeFromStaffSave(current: PipelineIntake, limit: number, reason: string, returned: unknown): PipelineIntake {
+  const row = record(returned);
+  const parsed = parseIntake(returned) || parseIntake(row?.intake);
+  if (parsed && parsed.dailyLimit === limit) return { ...parsed, reason: parsed.reason || reason };
+  return {
+    ...current,
+    dailyLimit: limit,
+    paused: limit === 0,
+    remaining: Math.max(0, limit - current.todayCount),
+    limitReached: limit > 0 && current.todayCount >= limit,
+    reason,
+  };
+}
+
 export function dailyIntakeLimitArgs(input: { sequenceId: string; limit: number; reason: string }): Record<string, unknown> {
   return {
     p_sequence_id: input.sequenceId,

@@ -34,6 +34,8 @@ export type ScoutJob = {
   draft?: { name: string; audience: string; steps: Array<{ label: string; role: string | null }> } | null;
   /** A client-safe line when submit is refused. Issue text never goes here. */
   blocking?: string;
+  /** Set when the client starts a new chat. The running turn must not write after this. */
+  cancelled?: boolean;
 };
 
 export function jobKey(userId: string, jobId: string): string {
@@ -71,7 +73,7 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string) 
       return enqueue(async () => {
         if (finished) return;
         const current = (await store.get(key) as ScoutJob | null) ?? blank();
-        if (finished || current.status === "done" || current.status === "error") {
+        if (finished || current.cancelled || current.status === "done" || current.status === "error") {
           finished = true;
           return;
         }
@@ -82,7 +84,7 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string) 
       finished = true;
       await enqueue(async () => {
         const current = (await store.get(key) as ScoutJob | null) ?? blank();
-        if (current.status === "done" || current.status === "error") return;
+        if (current.cancelled || current.status === "done" || current.status === "error") return;
         await store.set(key, { ...blank(), ...current, ...patch, userId, updatedAt: Date.now() });
       });
     },
@@ -178,7 +180,9 @@ export async function executeScoutJob(input: {
     const stored = loaded.error ? null : parseMessagePage(loaded.data).messages;
     const mayStore = stored ? shouldPersistAssistantReply(stored, storedReply) : true;
     if (mayStore) {
-      await recordAssistantTurn({
+      const latest = await input.store.get(key) as ScoutJob | null;
+      if (latest?.cancelled) return;
+      const recorded = await recordAssistantTurn({
         supabase,
         sessionId: opened.sessionId,
         actAs: opened.actAs,
@@ -186,6 +190,7 @@ export async function executeScoutJob(input: {
         content: storedAssistantContent(storedReply, result.body.draft ?? null),
         suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
       });
+      if (!recorded.ok) console.error(`scout history append failed: ${String(recorded.code || "unknown").slice(0, 40)}`);
     }
   }
   await writer.terminal({
@@ -201,6 +206,21 @@ export async function executeScoutJob(input: {
     draft: result.body.draft ?? null,
     ...(result.body.blocking ? { blocking: result.body.blocking } : {}),
   });
+}
+
+/** Marks a running job so a background turn does not write into a chat the client has closed. */
+export async function cancelScoutJob(store: ScoutStore, userId: string, jobId: string): Promise<boolean> {
+  const current = await store.get(jobKey(userId, jobId)) as ScoutJob | null;
+  if (!current || current.userId !== userId) return false;
+  if (current.cancelled || current.status !== "running") return true;
+  await store.set(jobKey(userId, jobId), {
+    ...current,
+    cancelled: true,
+    status: "error",
+    phase: "done",
+    updatedAt: Date.now(),
+  });
+  return true;
 }
 
 export function netlifyBlobStore(): ScoutStore {

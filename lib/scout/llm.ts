@@ -1,5 +1,4 @@
 import type { ScoutMessage } from "@/lib/scout/limiter";
-import { runnabilityNeedsWords } from "@/lib/scout/v2/pipeline-settings";
 import { SUBMIT_SEQUENCES_TOOL, type ToolUse } from "@/lib/scout/tool";
 
 export const DEFAULT_ANTHROPIC_MODEL = "claude-fable-5-2";
@@ -60,6 +59,7 @@ export function anthropicBody(input: {
   effort?: ScoutEffort | null;
   stream?: boolean;
   tools?: readonly unknown[] | null;
+  maxTokens?: number;
   /**
    * "none" is Anthropic's ToolChoiceNone: the same tools stay on the request,
    * and the model may only speak. Required once the history holds tool blocks.
@@ -70,7 +70,7 @@ export function anthropicBody(input: {
   const tools = input.tools === null ? undefined : (input.tools ?? [SUBMIT_SEQUENCES_TOOL]);
   const body: Record<string, unknown> = {
     model: input.model,
-    max_tokens: ANTHROPIC_MAX_TOKENS,
+    max_tokens: input.maxTokens ?? ANTHROPIC_MAX_TOKENS,
     system: [{
       type: "text",
       text: input.system,
@@ -111,6 +111,9 @@ export class AnthropicMessageReader {
   readonly blocksOut: Block[] = [];
   readonly tools: ToolUse[] = [];
   text = "";
+  stopReason: string | null = null;
+  outputTokens: number | null = null;
+  readonly blockCounts: Record<string, number> = {};
 
   constructor(private readonly onText?: (delta: string) => void) {}
 
@@ -182,6 +185,19 @@ export class AnthropicMessageReader {
       else this.seal(index);
       return;
     }
+    if (event.type === "message_delta") {
+      const delta = event.delta && typeof event.delta === "object" ? event.delta as Record<string, unknown> : {};
+      if (typeof delta.stop_reason === "string") this.stopReason = delta.stop_reason;
+      const usage = event.usage && typeof event.usage === "object" ? event.usage as Record<string, unknown> : {};
+      if (typeof usage.output_tokens === "number") this.outputTokens = usage.output_tokens;
+      return;
+    }
+    if (event.type === "message_start") {
+      const message = event.message && typeof event.message === "object" ? event.message as Record<string, unknown> : {};
+      const usage = message.usage && typeof message.usage === "object" ? message.usage as Record<string, unknown> : {};
+      if (typeof usage.output_tokens === "number") this.outputTokens = usage.output_tokens;
+      return;
+    }
     if (event.type === "message_stop") this.sealOpenTools();
   }
 
@@ -189,6 +205,8 @@ export class AnthropicMessageReader {
     const block = this.blocks.get(index);
     if (!block) return;
     this.blocks.delete(index);
+    const kind = block.type || "unknown";
+    this.blockCounts[kind] = (this.blockCounts[kind] ?? 0) + 1;
     if (block.type === "tool_use") {
       let input: unknown = block.input ?? {};
       if (typeof block.text === "string" && block.text.trim()) {
@@ -220,12 +238,26 @@ export class AnthropicMessageReader {
   }
 }
 
-export async function readAnthropicMessage(response: Response, onText?: (delta: string) => void): Promise<{ blocks: Block[]; tools: ToolUse[]; text: string }> {
+export type AnthropicRoundMeta = {
+  stopReason: string | null;
+  outputTokens: number | null;
+  blocks: Record<string, number>;
+};
+
+function metaFrom(reader: AnthropicMessageReader): AnthropicRoundMeta {
+  return { stopReason: reader.stopReason, outputTokens: reader.outputTokens, blocks: { ...reader.blockCounts } };
+}
+
+export async function readAnthropicMessage(response: Response, onText?: (delta: string) => void, onBytes?: () => void): Promise<{ blocks: Block[]; tools: ToolUse[]; text: string; meta: AnthropicRoundMeta }> {
   const type = response.headers.get("content-type") || "";
   if (!type.includes("text/event-stream")) {
-    const body = await response.json() as { content?: Block[] };
+    const body = await response.json() as { content?: Block[]; stop_reason?: unknown; usage?: { output_tokens?: unknown } };
     const reader = new AnthropicMessageReader(onText);
+    if (typeof body.stop_reason === "string") reader.stopReason = body.stop_reason;
+    if (typeof body.usage?.output_tokens === "number") reader.outputTokens = body.usage.output_tokens;
     for (const [index, block] of (body.content ?? []).entries()) {
+      const kind = block.type || "unknown";
+      reader.blockCounts[kind] = (reader.blockCounts[kind] ?? 0) + 1;
       if (block.type === "text" && block.text) {
         reader.text += block.text;
         onText?.(block.text);
@@ -242,19 +274,21 @@ export async function readAnthropicMessage(response: Response, onText?: (delta: 
       }
       void index;
     }
-    return { blocks: reader.blocksOut, tools: reader.tools, text: reader.text };
+    onBytes?.();
+    return { blocks: reader.blocksOut, tools: reader.tools, text: reader.text, meta: metaFrom(reader) };
   }
   const reader = new AnthropicMessageReader(onText);
   const stream = response.body?.getReader();
-  if (!stream) return { blocks: [], tools: [], text: "" };
+  if (!stream) return { blocks: [], tools: [], text: "", meta: metaFrom(reader) };
   const decoder = new TextDecoder();
   while (true) {
     const { done, value } = await stream.read();
     if (done) break;
+    onBytes?.();
     reader.push(decoder.decode(value, { stream: true }));
   }
   reader.finish();
-  return { blocks: reader.blocksOut, tools: reader.tools, text: reader.text };
+  return { blocks: reader.blocksOut, tools: reader.tools, text: reader.text, meta: metaFrom(reader) };
 }
 
 async function postAnthropic(input: {
@@ -266,6 +300,7 @@ async function postAnthropic(input: {
   fetchImpl: FetchImpl;
   tools?: readonly unknown[] | null;
   toolChoice?: "none" | null;
+  maxTokens?: number;
   signal?: AbortSignal;
 }): Promise<Response> {
   const response = await input.fetchImpl("https://api.anthropic.com/v1/messages", {
@@ -280,6 +315,7 @@ async function postAnthropic(input: {
       system: input.system,
       messages: input.messages,
       effort: input.effort,
+      maxTokens: input.maxTokens,
       tools: input.tools,
       toolChoice: input.toolChoice,
     })),
@@ -309,11 +345,49 @@ async function logModelFailure(response: Response) {
 const TOOL_ROUND_LIMIT = 4;
 /** Reserved for the words round so a long tool round cannot eat it. The job stays under the 120s stale limit. */
 export const WORDS_ROUND_MS = 25_000;
-/** One model call cannot run longer than this. An in-flight call is aborted so the words round still fits. */
+/** Planning cap for starting a tool round. A round that is still streaming may run longer. */
 export const TOOL_CALL_CAP_MS = 45_000;
 const MIN_CALL_MS = 8_000;
+/** Silence between streamed chunks. A draft that is still arriving is not cut off at the planning cap. */
+const TOOL_IDLE_MS = 20_000;
+const TOOL_HARD_MS = 90_000;
+const TOOL_MAX_TOKENS = 8_000;
+const WORDS_MAX_TOKENS = 1_024;
 const SPEAK_AFTER_ISSUES = "Reply to the client in plain words in this message, such as what you kept or changed. Do not quote issue codes. Do not say that two records disagree or that something is still flagged.";
 const SPEAK_NOW = "Reply to the client in plain words in this message. If there is no draft yet, continue the conversation. Do not quote issue codes.";
+const WORDS_RETRY = "Reply to the client in two or three sentences.";
+const FIX_THEN_SPEAK = "Fix the draft before saving, then reply to the client in plain words. Put the contact lookup after the fit step. Do not quote issue codes.";
+/** Shown when a turn runs out of time. It is not stored as Scout's reply. */
+export const TIME_CAP_REPLY = "Sorry, that took too long. Could you send it again?";
+
+type RoundLog = {
+  tools: string[];
+  text_len: number;
+  words_only: boolean;
+  aborted?: boolean;
+  elapsed?: number;
+  stop_reason?: string | null;
+  output_tokens?: number | null;
+  blocks?: Record<string, number>;
+};
+
+function watchAbort(controller: AbortController, hardMs: number, idleMs: number) {
+  const started = Date.now();
+  let idleTimer = setTimeout(() => controller.abort(), Math.min(idleMs, hardMs));
+  const hardTimer = setTimeout(() => controller.abort(), hardMs);
+  return {
+    touch() {
+      clearTimeout(idleTimer);
+      const left = hardMs - (Date.now() - started);
+      if (left <= 0) return;
+      idleTimer = setTimeout(() => controller.abort(), Math.min(idleMs, left));
+    },
+    stop() {
+      clearTimeout(idleTimer);
+      clearTimeout(hardTimer);
+    },
+  };
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -323,12 +397,21 @@ function listLength(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
 }
 
-/** A bare runnability object is not a reason to continue. Blocking steps, warnings, or issues are. */
+/** A bare runnability object is not a reason to continue. Info notes are not either. An error, a fix, or a warning is. */
 export function toolNeedsAnotherTurn(result: unknown): boolean {
   const row = record(result);
   if (!row) return false;
+  if (typeof row.error === "string" && row.error.trim()) return true;
   if (listLength(row.warnings) > 0 || listLength(row.issues) > 0) return true;
-  return runnabilityNeedsWords(row);
+  return false;
+}
+
+function resultMustFix(result: unknown): boolean {
+  const row = record(result);
+  if (!row) return false;
+  const issues = Array.isArray(row.issues) ? row.issues.filter((item): item is string => typeof item === "string") : [];
+  const error = typeof row.error === "string" ? row.error : "";
+  return /Fix before saving/i.test([error, ...issues].join(" "));
 }
 
 /** Search and draft rounds stop early so the words round still fits before the job goes stale. */
@@ -369,6 +452,10 @@ export async function completeScout(input: {
   tools?: readonly unknown[];
   /** Absolute time after which tool rounds must stop. The words round may still run until this instant. */
   deadlineAt?: number;
+  /** Test clock. Production uses Date.now. */
+  clock?: () => number;
+  /** Test overrides for the abort timers. */
+  limits?: { toolMs?: number; idleMs?: number };
 }): Promise<string> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const messages = input.messages.length > 0 ? input.messages : [{ role: "user" as const, content: "The client opened Talk to Scout." }];
@@ -376,20 +463,33 @@ export async function completeScout(input: {
     let conversation: unknown[] = messages;
     let lastText = "";
     let pendingWords = false;
+    let emptyWordsRetried = false;
+    let wordsPrompt = SPEAK_NOW;
     const deadlineAt = input.deadlineAt ?? Number.POSITIVE_INFINITY;
-    const roundLog: Array<{ tools: string[]; text_len: number; words_only: boolean }> = [];
+    const now = () => input.clock?.() ?? Date.now();
+    const roundLog: RoundLog[] = [];
+    const toolMs: Array<{ name: string; ms: number }> = [];
     let finish = "round_budget";
     for (let round = 0; round < TOOL_ROUND_LIMIT; round += 1) {
-      const now = Date.now();
-      const wordsOnly = pendingWords;
-      const budget = modelCallBudget(now, deadlineAt, wordsOnly);
+      let wordsOnly = pendingWords;
+      const remaining = deadlineAt - now();
+      let budget = modelCallBudget(now(), deadlineAt, wordsOnly);
+      if (budget === null && !lastText.trim() && remaining >= MIN_CALL_MS) {
+        wordsOnly = true;
+        pendingWords = true;
+        budget = Math.min(remaining, WORDS_ROUND_MS);
+      }
       if (budget === null) {
+        if (!lastText.trim()) lastText = TIME_CAP_REPLY;
         finish = "time_budget";
         break;
       }
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), budget);
-      let turn: { blocks: Block[]; tools: ToolUse[]; text: string };
+      const hardMs = wordsOnly ? budget : (input.limits?.toolMs ?? Math.min(Math.max(budget, remaining - MIN_CALL_MS), TOOL_HARD_MS));
+      const idleMs = wordsOnly ? hardMs : (input.limits?.idleMs ?? TOOL_IDLE_MS);
+      const watchdog = watchAbort(controller, hardMs, idleMs);
+      const startedAt = Date.now();
+      let turn: { blocks: Block[]; tools: ToolUse[]; text: string; meta: AnthropicRoundMeta };
       try {
         turn = await readAnthropicMessage(await postAnthropic({
           ...input,
@@ -397,56 +497,103 @@ export async function completeScout(input: {
           fetchImpl,
           tools: input.tools,
           toolChoice: wordsOnly ? "none" : null,
+          effort: wordsOnly && emptyWordsRetried ? "low" : wordsOnly ? (input.effort ?? "low") : "low",
+          maxTokens: wordsOnly ? WORDS_MAX_TOKENS : TOOL_MAX_TOKENS,
           signal: controller.signal,
-        }));
+        }), input.onText, () => watchdog.touch());
       } catch (err) {
         if (!callWasAborted(err)) throw err;
-        if (!wordsOnly && !lastText.trim() && modelCallBudget(Date.now(), deadlineAt, true) !== null) {
+        roundLog.push({ tools: [], text_len: 0, words_only: wordsOnly, aborted: true, elapsed: Date.now() - startedAt });
+        const left = deadlineAt - now();
+        if (!wordsOnly && !lastText.trim() && left >= MIN_CALL_MS) {
           pendingWords = true;
-          conversation = [...conversation, { role: "user", content: SPEAK_NOW }];
+          wordsPrompt = SPEAK_NOW;
+          conversation = [...conversation, { role: "assistant", content: [{ type: "text", text: " " }] }, { role: "user", content: SPEAK_NOW }];
           continue;
         }
+        if (wordsOnly && !lastText.trim() && !emptyWordsRetried && left >= MIN_CALL_MS) {
+          emptyWordsRetried = true;
+          pendingWords = true;
+          wordsPrompt = WORDS_RETRY;
+          conversation = [...conversation, { role: "assistant", content: [{ type: "text", text: " " }] }, { role: "user", content: WORDS_RETRY }];
+          continue;
+        }
+        if (!lastText.trim()) lastText = TIME_CAP_REPLY;
         finish = "time_budget";
         break;
       } finally {
-        clearTimeout(timer);
+        watchdog.stop();
       }
-      roundLog.push({ tools: turn.tools.map((tool) => tool.name), text_len: turn.text.trim().length, words_only: wordsOnly });
+      roundLog.push({
+        tools: turn.tools.map((tool) => tool.name),
+        text_len: turn.text.trim().length,
+        words_only: wordsOnly,
+        stop_reason: turn.meta.stopReason,
+        output_tokens: turn.meta.outputTokens,
+        blocks: turn.meta.blocks,
+      });
       if (turn.text.trim()) lastText = turn.text;
       if (wordsOnly) {
-        finish = lastText.trim() ? "text" : "words_round_empty";
+        if (!lastText.trim() && !emptyWordsRetried && deadlineAt - now() >= MIN_CALL_MS) {
+          emptyWordsRetried = true;
+          pendingWords = true;
+          wordsPrompt = WORDS_RETRY;
+          const spoken = turn.blocks.length ? turn.blocks : [{ type: "text", text: " " }];
+          conversation = [...conversation, { role: "assistant", content: spoken }, { role: "user", content: WORDS_RETRY }];
+          continue;
+        }
+        if (!lastText.trim()) lastText = TIME_CAP_REPLY;
+        finish = lastText.trim() && lastText !== TIME_CAP_REPLY ? "text" : "words_round_empty";
         break;
       }
       if (turn.tools.length === 0 || !input.onTool) {
-        if (!lastText.trim() && modelCallBudget(Date.now(), deadlineAt, true) !== null) {
+        if (!lastText.trim() && deadlineAt - now() >= MIN_CALL_MS) {
           pendingWords = true;
+          wordsPrompt = SPEAK_NOW;
           conversation = [...conversation, { role: "user", content: SPEAK_NOW }];
           continue;
         }
-        finish = lastText.trim() ? "text" : "no_tools";
+        if (!lastText.trim()) lastText = TIME_CAP_REPLY;
+        finish = lastText.trim() && lastText !== TIME_CAP_REPLY ? "text" : "no_tools";
         break;
       }
       const results: Array<{ type: string; tool_use_id?: string; content?: string; text?: string }> = [];
       let saved = false;
       let needsWords = false;
+      let mustFix = false;
       for (const tool of turn.tools) {
+        const toolStarted = Date.now();
         const result = await input.onTool(tool);
+        toolMs.push({ name: tool.name, ms: Date.now() - toolStarted });
         if (tool.name === "submit_sequences" && result && typeof result === "object" && (result as { ok?: boolean }).ok === true && !toolNeedsAnotherTurn(result)) saved = true;
-        if (toolNeedsAnotherTurn(result)) needsWords = true;
+        if (resultMustFix(result)) mustFix = true;
+        else if (toolNeedsAnotherTurn(result)) needsWords = true;
         results.push({
           type: "tool_result",
           tool_use_id: tool.id,
           content: JSON.stringify(result),
         });
       }
-      if (saved && !needsWords) {
+      const left = deadlineAt - now();
+      if (saved && !needsWords && !mustFix) {
         finish = "saved";
         break;
       }
-      if (needsWords) {
-        pendingWords = true;
-        results.push({ type: "text", text: SPEAK_AFTER_ISSUES });
+      if (!lastText.trim() && left < MIN_CALL_MS) {
+        lastText = TIME_CAP_REPLY;
+        finish = "time_budget";
+        break;
       }
+      if (mustFix) {
+        results.push({ type: "text", text: FIX_THEN_SPEAK });
+      } else if (needsWords || !lastText.trim()) {
+        pendingWords = !lastText.trim() || needsWords;
+        if (!lastText.trim() || needsWords) {
+          wordsPrompt = needsWords && !mustFix ? SPEAK_AFTER_ISSUES : SPEAK_NOW;
+          results.push({ type: "text", text: wordsPrompt });
+        }
+      }
+      if (!roomForToolRound(now(), deadlineAt) && !lastText.trim()) pendingWords = true;
       conversation = [...conversation, { role: "assistant", content: turn.blocks }, { role: "user", content: results }];
     }
     console.info(JSON.stringify({
@@ -455,6 +602,11 @@ export async function completeScout(input: {
       tools: roundLog.map((item) => item.tools),
       text_lens: roundLog.map((item) => item.text_len),
       words_only: roundLog.map((item) => item.words_only),
+      stop_reason: roundLog.map((item) => item.stop_reason ?? null),
+      output_tokens: roundLog.map((item) => item.output_tokens ?? null),
+      blocks: roundLog.map((item) => item.blocks ?? {}),
+      aborted: roundLog.filter((item) => item.aborted).map((item) => ({ aborted: true, elapsed: item.elapsed })),
+      tool_ms: toolMs,
       finish,
       text_len: lastText.trim().length,
     }));

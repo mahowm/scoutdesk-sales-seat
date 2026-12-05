@@ -3,7 +3,7 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createElement } from "react";
 import { IntakeLine } from "@/components/sequences/intake-line";
-import { dailyIntakeLimitArgs, intakeClientLine, intakeLimitError, parseIntake } from "@/lib/sequences/intake";
+import { dailyIntakeLimitArgs, intakeClientLine, intakeFromStaffSave, intakeLimitError, parseIntake } from "@/lib/sequences/intake";
 import { notificationHref } from "@/lib/sequences/notifications";
 import {
   SAVE_CONFLICT,
@@ -276,6 +276,9 @@ test("intake is hidden when missing, and the client line never carries the reaso
   });
   assert.ok(card?.intake);
   assert.equal(intakeClientLine(card!.intake!), "Up to 50 new leads a day, 12 so far today");
+  const savedLimit = intakeFromStaffSave(card!.intake!, 60, "Busier month", { daily_limit: 50, today_count: 12 });
+  assert.equal(savedLimit.dailyLimit, 60);
+  assert.equal(intakeClientLine(savedLimit), "Up to 60 new leads a day, 12 so far today");
   assert.equal(intakeClientLine({ ...card!.intake!, paused: true, dailyLimit: 0 }), "Paused");
   assert.equal(intakeClientLine({ ...card!.intake!, paused: false, dailyLimit: 50, limitReached: true, todayCount: 50 }), "Today's limit reached, more from 00:00");
   const client = renderToStaticMarkup(createElement(IntakeLine, { intake: card!.intake }));

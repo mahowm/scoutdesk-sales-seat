@@ -6,8 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { BuildPlanList, RunnabilityStatusChip } from "@/components/admin/runnability-notice";
 import { ClientChatSurface } from "@/components/sequences/scout-chat";
 import { jobKey, readScoutJob, scoutJobResponse, storedAssistantContent } from "@/lib/scout/jobs";
-import { isFailedReply } from "@/lib/scout/recover";
-import { modelCallBudget, roomForToolRound, roomForWordsRound, toolNeedsAnotherTurn, WORDS_ROUND_MS } from "@/lib/scout/llm";
+import { isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover";
+import { completeScout, modelCallBudget, roomForToolRound, roomForWordsRound, TIME_CAP_REPLY, toolNeedsAnotherTurn, WORDS_ROUND_MS } from "@/lib/scout/llm";
 import { OPENING_QUESTION, replyAfterDraft, runScoutTurn } from "@/lib/scout/turn";
 import { jobPollDecision, shouldSetHomework } from "@/lib/scout/v2/playbook";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
@@ -18,7 +18,8 @@ import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";
 import { CLIENT_NOT_RUNNING_LINE, mapRunnability } from "@/lib/scout/v2/pipeline-settings";
 import { loadVersionBuildPlan } from "@/lib/admin/build-plan";
 import { heldLeadLine, heldStepsFrom, issuesFromRunnability, runnabilitySubmitNote } from "@/lib/scout/v2/runnability";
-import { staffPlainReason } from "@/lib/scout/v2/pipeline-settings";
+import { staffPlainReason, stepsStillToConnect } from "@/lib/scout/v2/pipeline-settings";
+import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
 import { buildV2Tools, stepTypeRunnabilityClause } from "@/lib/scout/v2/tools";
 import { fallbackVocabulary, resetSeqVocabularyCacheForTests, vocabularyFromPayload } from "@/lib/scout/v2/vocabulary";
 import type { ScoutStore } from "@/lib/scout/idempotency";
@@ -295,7 +296,8 @@ test("Qualintro drafts feed seq_step_runnability warnings into Scout's issues", 
     const run = told?.runnability as Array<{ step_key: string; status: string }>;
     assert.deepEqual(run.map((step) => step.step_key), documentedSteps(name).map((step) => step.step_key));
     assert.equal(run.every((step) => step.status === "needs_build"), true);
-    assert.deepEqual(told?.warnings, [CLIENT_NOT_RUNNING_LINE]);
+    assert.deepEqual(told?.notes, [CLIENT_NOT_RUNNING_LINE]);
+    assert.equal(told?.warnings, undefined);
     assert.equal(JSON.stringify(told).includes("not_connected"), false);
     assert.equal((result.body.reply || "").includes(GENERIC), false);
     assert.equal(JSON.stringify(result.body).includes("seq_step_not_runnable"), false);
@@ -450,8 +452,10 @@ const SOLAR_DRAFT = {
 
 test("a bare runnability object does not demand another turn, and the words round is reserved", () => {
   assert.equal(toolNeedsAnotherTurn({ runnability: { submittable: true, blocking_steps: [], warnings: [] } }), false);
-  assert.equal(toolNeedsAnotherTurn({ runnability: { steps: [{ step_key: "m_roof", state: "needs_build" }] } }), true);
+  assert.equal(toolNeedsAnotherTurn({ runnability: { steps: [{ step_key: "m_roof", state: "needs_build" }] } }), false);
+  assert.equal(toolNeedsAnotherTurn({ notes: ["This step still needs building."] }), false);
   assert.equal(toolNeedsAnotherTurn({ issues: ["no_sic_codes"] }), true);
+  assert.equal(toolNeedsAnotherTurn({ error: "Fix before saving: move the contact lookup to after the fit step." }), true);
   assert.equal(roomForToolRound(0, 100_000), true);
   assert.equal(roomForToolRound(80_000, 100_000), false);
   assert.equal(roomForWordsRound(80_000, 100_000), true);
@@ -464,6 +468,8 @@ test("a bare runnability object does not demand another turn, and the words roun
   assert.equal(replyAfterDraft(OPENING_QUESTION, true), "");
   assert.equal(replyAfterDraft("I've kept the roof check.", true), "I've kept the roof check.");
   assert.equal(replyAfterDraft("", false), OPENING_QUESTION);
+  assert.equal(replyAfterDraft("", false, true), TIME_CAP_REPLY);
+  assert.equal(replyAfterDraft("", false, true) === OPENING_QUESTION, false);
 });
 
 test("same-round text keeps the plain sentence when an issue sentence is cleaned", () => {
@@ -615,7 +621,8 @@ test("needs-building and waiting steps save and submit, and the result keeps eve
     heldByStep: { s_build: 14 },
   })));
   assert.match(list, /Steps still to connect or build/);
-  assert.match(list, /Runs now/);
+  assert.equal(list.includes("Runs now"), false);
+  assert.equal(list.includes("Award won"), false);
   assert.match(list, /Waiting to connect/);
   assert.match(list, /Needs building/);
   assert.match(list, /This connects on its own/);
@@ -647,7 +654,19 @@ test("needs-building and waiting steps save and submit, and the result keeps eve
   });
   assert.equal(staging.length, 4);
   assert.equal(staging.find((step) => step.step_key === "s_team")?.status, "runs_now");
-  assert.equal(staging.find((step) => step.step_key === "s_team")?.reason, "Handled by our team.");
+  assert.equal(staging.find((step) => step.step_key === "s_team")?.team, true);
+  assert.equal(staging.find((step) => step.step_key === "s_team")?.reason, "");
+  const teamChip = visibleText(renderToStaticMarkup(createElement(RunnabilityStatusChip, { status: "runs_now", team: true })));
+  assert.match(teamChip, /Handled by our team/);
+  assert.equal(teamChip.includes("Runs now"), false);
+  assert.equal(staffPlainReason("No engine step runs this. Your team carries it out."), null);
+  const gaps = stepsStillToConnect([
+    { step_key: "s_hire", status: "needs_build", client_label: "Hiring", reason: "" },
+    { step_key: "s_ins", status: "needs_build", client_label: "Company in insolvency", reason: "" },
+    { step_key: "s_team", status: "runs_now", client_label: "Assign to a BDM", reason: "No engine step runs this. Your team carries it out.", team: true },
+  ]);
+  assert.deepEqual(gaps.map((step) => step.client_label), ["Hiring", "Company in insolvency"]);
+  assert.equal(gaps.every((step) => step.reason === "This step still needs building."), true);
   assert.equal(staging.find((step) => step.step_key === "s_wait")?.status, "pending_connect");
   assert.equal(staging.find((step) => step.step_key === "s_build")?.status, "needs_build");
   assert.equal(staging.find((step) => step.step_key === "s_award")?.status, "runs_now");
@@ -676,5 +695,184 @@ test("an empty opening still gets a words round before the fallback question", a
   assert.equal(wordsChoice, true);
   assert.equal(result.body.reply, "You fit commercial roofs in the south west.");
   assert.equal((result.body.reply || "").includes(OPENING_QUESTION), false);
+  resetSeqVocabularyCacheForTests();
+});
+
+test("a tool round that will not fit still gets a words round when eight seconds remain", async () => {
+  let t = 0;
+  let words = false;
+  const reply = await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-fable-5-2",
+    system: "sys",
+    messages: [{ role: "user", content: "draft it" }],
+    deadlineAt: 100_000,
+    clock: () => t,
+    tools: [{ name: "search_signals", input_schema: { type: "object" } }],
+    onTool: async () => {
+      t = 90_000;
+      return { ok: true };
+    },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { tool_choice?: { type?: string } };
+      if (body.tool_choice?.type === "none") {
+        words = true;
+        return new Response(JSON.stringify({ content: [{ type: "text", text: "Here is the shape of it." }], stop_reason: "end_turn", usage: { output_tokens: 8 } }), { headers: { "content-type": "application/json" } });
+      }
+      t = 20_000;
+      return new Response(JSON.stringify({
+        content: [{ type: "tool_use", id: "toolu_1", name: "search_signals", input: { query: "roofs" } }],
+        stop_reason: "tool_use",
+        usage: { output_tokens: 20 },
+      }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(words, true);
+  assert.equal(reply, "Here is the shape of it.");
+  assert.equal(reply.includes(OPENING_QUESTION), false);
+});
+
+test("an aborted tool round is logged with elapsed time", async () => {
+  const lines: string[] = [];
+  const original = console.info;
+  console.info = ((line?: unknown) => {
+    if (typeof line === "string") lines.push(line);
+  }) as typeof console.info;
+  try {
+    let round = 0;
+    await completeScout({
+      provider: "anthropic",
+      apiKey: "test",
+      model: "claude-fable-5-2",
+      system: "sys",
+      messages: [{ role: "user", content: "draft it" }],
+      deadlineAt: Date.now() + 100_000,
+      limits: { toolMs: 40, idleMs: 40 },
+      tools: [{ name: "update_draft", input_schema: { type: "object" } }],
+      fetchImpl: (_url, init) => {
+        round += 1;
+        const body = JSON.parse(String(init?.body)) as { tool_choice?: { type?: string } };
+        if (round > 1 || body.tool_choice?.type === "none") {
+          return Promise.resolve(new Response(JSON.stringify({ content: [{ type: "text", text: "I can draft that." }], stop_reason: "end_turn", usage: { output_tokens: 4 } }), { headers: { "content-type": "application/json" } }));
+        }
+        return new Promise((_resolve, reject) => {
+          const fail = () => {
+            const err = new Error("This operation was aborted");
+            err.name = "AbortError";
+            reject(err);
+          };
+          if (init?.signal?.aborted) fail();
+          else init?.signal?.addEventListener("abort", fail, { once: true });
+        });
+      },
+    });
+  } finally {
+    console.info = original;
+  }
+  const logged = lines.flatMap((line) => {
+    try {
+      return [JSON.parse(line) as { event?: string; aborted?: Array<{ aborted?: boolean; elapsed?: number }> }];
+    } catch {
+      return [];
+    }
+  }).find((row) => row.event === "scout_model");
+  assert.equal(logged?.aborted?.[0]?.aborted, true);
+  assert.equal(typeof logged?.aborted?.[0]?.elapsed, "number");
+});
+
+test("an empty model turn is not stored as the opening question", async () => {
+  assert.equal(replyAfterDraft("", false, true), TIME_CAP_REPLY);
+  assert.equal(replyAfterDraft("", false, true).includes(OPENING_QUESTION), false);
+  assert.equal(shouldPersistAssistantReply([{ role: "user", content: "draft it" }], TIME_CAP_REPLY), false);
+  assert.equal(isFailedReply(TIME_CAP_REPLY), true);
+  assert.equal(jobPollDecision({ status: "done", reply: TIME_CAP_REPLY }), "failed");
+  resetSeqVocabularyCacheForTests();
+  const result = await runScoutTurn({
+    supabase: { schema: () => ({ rpc: salesRpc([], { runnability: "missing" }) }) } as never,
+    userId: "empty-stand-in",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async () => new Response(JSON.stringify({ content: [{ type: "text", text: "" }] }), { headers: { "content-type": "application/json" } }),
+    body: { messages: [{ role: "user", content: "draft it" }], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
+  });
+  assert.equal(result.body.reply, TIME_CAP_REPLY);
+  assert.equal((result.body.reply || "").includes(OPENING_QUESTION), false);
+  resetSeqVocabularyCacheForTests();
+});
+
+test("an unknown area stays out of the draft the tool shows", async () => {
+  resetSeqVocabularyCacheForTests();
+  const calls: RpcCall[] = [];
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const store = new Map<string, unknown>();
+  const memory = homeworkMemoryFrom({
+    async get(key) { return store.get(key) ?? null; },
+    async set(key, value) { store.set(key, value); },
+  });
+  await memory.remember("narnia-tool", sessionId, {
+    domain: "",
+    industryKey: "",
+    shortlist: [],
+    facts: [],
+    searches: 0,
+    listSpec: { sic_prefixes: ["4120"], regions: ["Yorkshire"] },
+  });
+  let round = 0;
+  const base = salesRpc(calls, { runnability: "missing" });
+  const result = await runScoutTurn({
+    supabase: {
+      schema: () => ({
+        rpc: async (name: string, args: Record<string, unknown> = {}) => {
+          if (name === "list_spec_validate") {
+            calls.push({ name, args });
+            const regions = Array.isArray((args.p_spec as { regions?: unknown })?.regions) ? (args.p_spec as { regions: string[] }).regions : [];
+            return { data: { usable: true, problems: [], unknown_regions: regions.filter((region) => region.toLowerCase() === "narnia") }, error: null };
+          }
+          return base(name, args);
+        },
+      }),
+    } as never,
+    userId: "narnia-tool",
+    skipRateLimit: true,
+    homeworkMemory: memory,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async () => {
+      round += 1;
+      if (round === 1) {
+        return new Response(JSON.stringify({
+          content: [{
+            type: "tool_use",
+            id: "toolu_area",
+            name: "update_draft",
+            input: {
+              client_label: "Roofs",
+              audience_summary: "Roofing firms in Narnia",
+              settings: {
+                start_mode: "audience_led",
+                watchlist_action: "wait_for_signal",
+                pipeline_settings: { refuse_insolvent: false, match_strictness: "open" },
+                qualification_rules: { list_spec: { sic_prefixes: ["4120"], regions: ["Narnia"] } },
+              },
+              steps: [{
+                key: "w1",
+                type: "watchlist",
+                lane: "buying_moments",
+                client_label: "Who we watch",
+                client_settings: { summary: "Firms in Narnia" },
+                internal: { audience: { description: "Narnia roofers", regions: ["Narnia"] } },
+              }],
+            },
+          }],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "I've kept Yorkshire." }] }), { headers: { "content-type": "application/json" } });
+    },
+    body: { messages: [{ role: "user", content: "Cover Narnia." }], clientId: "c1", sessionId },
+  });
+  assert.equal(result.body.draft?.audience.includes("Narnia"), false);
+  assert.match(result.body.draft?.audience || "", /Yorkshire/);
+  const kept = await memory.recall("narnia-tool", sessionId);
+  assert.deepEqual(kept?.listSpec?.regions, ["Yorkshire"]);
   resetSeqVocabularyCacheForTests();
 });

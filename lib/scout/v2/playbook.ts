@@ -1,3 +1,5 @@
+import { isFailedReply } from "@/lib/scout/recover";
+
 /** Off unless SCOUT_PLAYBOOK is exactly v2. Live stays on v1 while this is unset. */
 export function scoutPlaybook(env: Record<string, string | undefined> = process.env): "v1" | "v2" {
   return (env.SCOUT_PLAYBOOK || "").trim() === "v2" ? "v2" : "v1";
@@ -60,7 +62,7 @@ export function jobPollDecision(job: { status?: string; phase?: string; reply?: 
   if (job.status === "done" || job.status === "error") {
     const reply = scoutJobReply(job.reply);
     if (job.status === "done" && job.draft) return "reply";
-    if ((!reply || /could not reply/i.test(reply)) && !(job.blocking || "").trim()) return "failed";
+    if ((!reply || isFailedReply(reply)) && !(job.blocking || "").trim()) return "failed";
     return "reply";
   }
   return "wait";

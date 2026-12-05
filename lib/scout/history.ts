@@ -315,7 +315,7 @@ export async function recordAssistantTurn(input: {
   clientMsgId: string;
   content: string;
   suggestions?: string[];
-}): Promise<{ ok: boolean; duplicate?: boolean; closed?: boolean; message?: string }> {
+}): Promise<{ ok: boolean; duplicate?: boolean; closed?: boolean; message?: string; code?: string | null }> {
   const content = input.content.trim().slice(0, ASSISTANT_MESSAGE_MAX);
   if (!content || !isScoutSessionId(input.sessionId)) return { ok: true };
   const { data, error } = await input.supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.append, appendMessageArgs({
@@ -331,6 +331,6 @@ export async function recordAssistantTurn(input: {
     data,
   });
   if (!result.ok && result.code === "23505") return { ok: true, duplicate: true };
-  if (!result.ok) return { ok: false, closed: result.closed, message: result.message };
+  if (!result.ok) return { ok: false, closed: result.closed, message: result.message, code: result.code };
   return { ok: true, duplicate: result.data.duplicate === true };
 }
