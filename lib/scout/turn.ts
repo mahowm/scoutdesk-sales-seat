@@ -117,6 +117,14 @@ function cleanMessages(value: unknown): ScoutMessage[] {
   });
 }
 
+/** Used when a draft is on screen and the model sent no words of its own. */
+export const DRAFT_STAGE_FALLBACK = "I've updated the draft on the right. Anything to change?";
+
+function spokenReply(reply: string, draftShown: boolean): string {
+  if (reply.trim()) return reply;
+  return draftShown ? DRAFT_STAGE_FALLBACK : "Who is your ideal client?";
+}
+
 function stubReply(messages: ScoutMessage[]): string {
   const last = [...messages].reverse().find((item) => item.role === "user")?.content || "";
   if (/warehouse|factor|roof|own the building|build it|go ahead/i.test(last)) {
@@ -774,7 +782,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     if (playbook === "v2") reply = guardClientText(reply).text;
     const withDraft = (body: ScoutTurnResult["body"]): ScoutTurnResult["body"] => withEngine(body);
     if (blocking) {
-      return { status: 200, body: withDraft(withSuggestions(reply, { handoff: false, manual: true })) };
+      return { status: 200, body: withDraft(withSuggestions(spokenReply(reply, liveDraft !== null), { handoff: false, manual: true })) };
     }
     if (done && done.saved.length > 0) {
       return {
@@ -790,7 +798,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       reply = `${reply}\n\nScout could not save that lead pipeline. You can fill in the form instead.`.trim();
       return { status: 200, body: withDraft(withSuggestions(reply, { handoff: false, manual: true })) };
     }
-    return { status: 200, body: withDraft(withSuggestions(reply || "Who is your ideal client?", { handoff: false, manual: false })) };
+    return { status: 200, body: withDraft(withSuggestions(spokenReply(reply, liveDraft !== null), { handoff: false, manual: false })) };
   }
 
   const extracted = extractHandoff(completion);

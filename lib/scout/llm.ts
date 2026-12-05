@@ -284,6 +284,24 @@ async function logModelFailure(response: Response) {
   console.error(`Scout model call failed ${response.status} ${detail.slice(0, 2000)}`);
 }
 
+const TOOL_ROUND_LIMIT = 6;
+const TOOL_ROUND_BUDGET_MS = 20_000;
+const ACT_ON_BLOCKING = "A required step cannot run. Call update_draft again now: set internal.optional to true on that step, or switch it to a provider the engine can run. Then reply to the client in your own words. Do not read these issues out.";
+
+function toolNeedsAnotherTurn(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  const row = result as { warnings?: unknown; issues?: unknown; runnability?: unknown };
+  if (Array.isArray(row.warnings) && row.warnings.length > 0) return true;
+  if (Array.isArray(row.issues) && row.issues.length > 0) return true;
+  return Boolean(row.runnability && typeof row.runnability === "object");
+}
+
+function toolBlocksRunnability(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  const steps = (result as { runnability?: { blocking_steps?: unknown } }).runnability?.blocking_steps;
+  return Array.isArray(steps) && steps.length > 0;
+}
+
 export async function completeScout(input: {
   provider: "anthropic" | "openai";
   apiKey: string;
@@ -301,17 +319,25 @@ export async function completeScout(input: {
   if (input.provider === "anthropic") {
     let conversation: unknown[] = messages;
     let lastText = "";
-    for (let round = 0; round < 3; round += 1) {
+    let awaitingWords = false;
+    const started = Date.now();
+    for (let round = 0; round < TOOL_ROUND_LIMIT; round += 1) {
+      if (awaitingWords && Date.now() - started > TOOL_ROUND_BUDGET_MS) break;
       const turn = await readAnthropicMessage(await postAnthropic({ ...input, messages: conversation, fetchImpl }));
-      lastText = turn.text || lastText;
+      if (turn.text.trim()) {
+        lastText = turn.text;
+        awaitingWords = false;
+      }
       if (turn.tools.length === 0 || !input.onTool) return lastText;
-      const results = [];
+      const results: Array<{ type: string; tool_use_id?: string; content?: string; text?: string }> = [];
       let saved = false;
+      let needsWords = false;
+      let blocking = false;
       for (const tool of turn.tools) {
         const result = await input.onTool(tool);
-        const row = result && typeof result === "object" ? result as { ok?: boolean; warnings?: unknown; issues?: unknown } : null;
-        const engineNotes = (Array.isArray(row?.warnings) && row.warnings.length > 0) || (Array.isArray(row?.issues) && row.issues.length > 0);
-        if (tool.name === "submit_sequences" && row?.ok === true && !engineNotes) saved = true;
+        if (tool.name === "submit_sequences" && result && typeof result === "object" && (result as { ok?: boolean }).ok === true && !toolNeedsAnotherTurn(result)) saved = true;
+        if (toolNeedsAnotherTurn(result)) needsWords = true;
+        if (toolBlocksRunnability(result)) blocking = true;
         results.push({
           type: "tool_result",
           tool_use_id: tool.id,
@@ -319,6 +345,8 @@ export async function completeScout(input: {
         });
       }
       if (saved) return lastText;
+      if (blocking) results.push({ type: "text", text: ACT_ON_BLOCKING });
+      if (needsWords && !turn.text.trim()) awaitingWords = true;
       conversation = [...conversation, { role: "assistant", content: turn.blocks }, { role: "user", content: results }];
     }
     return lastText;

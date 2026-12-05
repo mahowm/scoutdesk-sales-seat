@@ -92,7 +92,50 @@ export function submitErrorFields(error: unknown): { code: string; message: stri
   };
 }
 
-/** The engine message plus each step, for Scout and for the staff review page. */
+export type StaffRunnabilityStep = { key: string; label: string; reason: string };
+
+export type StaffRunnabilityView = {
+  steps: StaffRunnabilityStep[];
+  warnings: string[];
+  technical: string;
+};
+
+/** Staff review rows. Blocking steps are separate from the other warnings. */
+export function staffRunnabilityView(data: unknown): StaffRunnabilityView | null {
+  const row = record(data);
+  if (!row) return null;
+  const labels = new Map<string, string>();
+  if (Array.isArray(row.steps)) {
+    for (const item of row.steps) {
+      const step = record(item);
+      const key = text(step?.step_key);
+      const label = text(step?.client_label);
+      if (key && label) labels.set(key, label);
+    }
+  }
+  const steps = blockingStepsFrom(row.blocking_steps).map((step) => ({
+    key: step.step_key,
+    label: labels.get(step.step_key) || step.step_key || step.step_type,
+    reason: step.reason,
+  }));
+  const warnings: string[] = [];
+  if (Array.isArray(row.warnings)) {
+    for (const item of row.warnings) {
+      const warning = record(item);
+      if (!warning || warning.code === "required_step_not_runnable") continue;
+      const message = text(warning.message);
+      if (message && !warnings.includes(message)) warnings.push(message);
+    }
+  }
+  if (steps.length === 0 && warnings.length === 0) return null;
+  return {
+    steps,
+    warnings,
+    technical: staffRunnabilityText(data) || warnings.join(" "),
+  };
+}
+
+/** The engine message plus each step, for the collapsed staff detail. */
 export function staffRunnabilityText(data: unknown): string | null {
   const row = record(data);
   if (!row) return null;

@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { StaffRunnabilityNotice } from "@/components/admin/runnability-notice";
 import { ClientChatSurface } from "@/components/sequences/scout-chat";
 import { jobKey, readScoutJob, scoutJobResponse, storedAssistantContent } from "@/lib/scout/jobs";
 import { isFailedReply } from "@/lib/scout/recover";
-import { runScoutTurn } from "@/lib/scout/turn";
+import { DRAFT_STAGE_FALLBACK, runScoutTurn } from "@/lib/scout/turn";
 import { splitStoredDraft } from "@/lib/scout/v2/draft";
 import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
 import { plainRpcStrings } from "@/lib/scout/v2/rpc-notices";
@@ -429,4 +430,96 @@ test("the client chat, stored reply and draft hide issue text that Scout still r
   assert.equal(/\b[a-z]+_[a-z0-9_]+\b/.test(draftHtml), false);
   assert.equal(/\b[a-z]+_[a-z0-9_]+\b/.test(storedWords), false);
   resetSeqVocabularyCacheForTests();
+});
+
+const SOLAR_DRAFT = {
+  client_label: "Commercial solar",
+  audience_summary: "Warehouses and factories in the South West",
+  settings: { pipeline_settings: { refuse_insolvent: true, match_strictness: "signals_only" } },
+  steps: [{ key: "m_roof", type: "research", lane: "get_to_know_them", client_label: "Check the roof", internal: { role: "main" } }],
+};
+
+test("an update_draft with issues and no text still shows Scout's next reply", async () => {
+  resetSeqVocabularyCacheForTests();
+  const calls: RpcCall[] = [];
+  let round = 0;
+  let toldToFix = false;
+  const modelReply = "The draft is updated. Anything to change?";
+  const result = await runScoutTurn({
+    supabase: { schema: () => ({ rpc: salesRpc(calls, { runnability: runnabilityResult("qualintro-0002.json", false) }) }) } as never,
+    userId: "draft-follow-up",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async (_url, init) => {
+      round += 1;
+      const body = JSON.parse(String(init?.body)) as { messages?: Array<{ content?: unknown }> };
+      const last = body.messages?.at(-1);
+      if (Array.isArray(last?.content) && last.content.some((block) => (block as { text?: string }).text?.includes("internal.optional"))) toldToFix = true;
+      if (round === 1) {
+        return new Response(JSON.stringify({
+          content: [{ type: "tool_use", id: "toolu_draft", name: "update_draft", input: { sequences: [SOLAR_DRAFT] } }],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: modelReply }] }), { headers: { "content-type": "application/json" } });
+    },
+    body: { messages: [{ role: "user", content: "Yes, let's go. We are a commercial solar installer in Bristol." }], clientId: "c1" },
+  });
+  assert.equal(toldToFix, true);
+  assert.ok(round >= 2);
+  assert.equal(result.body.reply, modelReply);
+  assert.equal((result.body.reply || "").includes("Who is your ideal client?"), false);
+  assert.ok(result.body.draft);
+  resetSeqVocabularyCacheForTests();
+});
+
+test("a draft with no model words does not ask who the ideal client is", async () => {
+  resetSeqVocabularyCacheForTests();
+  const calls: RpcCall[] = [];
+  const result = await runScoutTurn({
+    supabase: { schema: () => ({ rpc: salesRpc(calls, { problems: ["no_sic_codes"] }) }) } as never,
+    userId: "draft-empty",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async () => {
+      const first = calls.filter((item) => item.name === "seq_step_runnability").length === 0;
+      if (first) {
+        return new Response(JSON.stringify({
+          content: [{ type: "tool_use", id: "toolu_draft", name: "update_draft", input: { sequences: [SOLAR_DRAFT] } }],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [] }), { headers: { "content-type": "application/json" } });
+    },
+    body: { messages: [{ role: "user", content: "Limit the target list to the region Narnia." }], clientId: "c1" },
+  });
+  assert.equal(result.body.reply, DRAFT_STAGE_FALLBACK);
+  assert.equal((result.body.reply || "").includes("Who is your ideal client?"), false);
+  assert.equal((result.body.reply || "").includes("no_sic_codes"), false);
+  resetSeqVocabularyCacheForTests();
+});
+
+test("the staff review lists each blocking step and keeps the engine text collapsed", () => {
+  const data = {
+    blocking_steps: [
+      { step_key: "m_roof", step_type: "research", reason: "No runnable source for the roof check." },
+      { step_key: "g_contacts", step_type: "find_contacts", reason: "apollo is not connected." },
+    ],
+    warnings: [
+      { code: "required_step_not_runnable", step_key: "m_roof", required: true, message: "m_roof cannot run yet." },
+      { code: "contact_before_fit", step_key: null, required: true, message: "contacts step comes before the fit check" },
+    ],
+    steps: [
+      { step_key: "m_roof", client_label: "Check the roof", reason: "No runnable source for the roof check." },
+      { step_key: "g_contacts", client_label: "Find the facilities manager", reason: "apollo is not connected." },
+    ],
+  };
+  const html = visibleText(renderToStaticMarkup(StaffRunnabilityNotice({ data })));
+  assert.match(html, /These required steps can't run yet/);
+  assert.match(html, /Check the roof/);
+  assert.match(html, /m_roof/);
+  assert.match(html, /No runnable source for the roof check/);
+  assert.match(html, /Find the facilities manager/);
+  assert.match(html, /contacts step comes before the fit check/);
+  assert.match(html, /Technical detail/);
+  assert.match(html, /seq_step_not_runnable/);
+  assert.equal(html.includes("m_roof cannot run yet."), false);
 });
