@@ -561,6 +561,76 @@ test("update_draft shows client labels and does not save the sequence", async ()
   assert.equal((result.body.reply || "").includes("secret"), false);
 });
 
+test("update_draft stamps an industry key that sits on the sequence, and a later draft does not clear it", async () => {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  let round = 0;
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  await runScoutTurn({
+    supabase: {
+      schema: () => ({
+        rpc: async (name: string, args: Record<string, unknown>) => {
+          calls.push({ name, args });
+          if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+          if (name === "scout_get_context") return { data: { client: { website: null }, history: { messages: [{ message_id: 1, role: "user", content: "We look after offices.", suggestions: null, client_msg_id: "22222222-2222-4222-8222-222222222222" }], has_more: false } }, error: null };
+          if (name === "scout_list_sessions") return { data: { sessions: [{ scout_session_id: sessionId, industry_key: null }] }, error: null };
+          if (name === "scout_research_start") return { data: { research_id: "res-9", already_started: false, status: "running" }, error: null };
+          if (name === "scout_research_company") return { data: { facts: [] }, error: null };
+          if (name === "scout_industry_shortlist") return { data: [], error: null };
+          if (name === "scout_session_set_industry") return { data: { applied: true, already_set: false }, error: null };
+          if (name === "scout_research_finish") return { data: { ok: true }, error: null };
+          return { data: null, error: null };
+        },
+      }),
+    } as never,
+    userId: "draft-industry-user",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async () => {
+      round += 1;
+      if (round === 1) {
+        return new Response(JSON.stringify({
+          content: [
+            {
+              type: "tool_use",
+              id: "toolu_draft_key",
+              name: "update_draft",
+              input: {
+                sequences: [{
+                  client_label: "Office managers",
+                  audience_summary: "Offices that just moved",
+                  industry_key: "facilities_management",
+                  steps: [{ client_label: "New office opened" }],
+                }],
+              },
+            },
+            {
+              type: "tool_use",
+              id: "toolu_draft_again",
+              name: "update_draft",
+              input: {
+                client_label: "Office managers",
+                audience_summary: "Offices that just moved",
+                industry_key: null,
+                steps: [{ client_label: "New office opened" }],
+              },
+            },
+          ],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "The draft is on screen." }] }), { headers: { "content-type": "application/json" } });
+    },
+    body: { messages: [], clientId: "c1", sessionId },
+  });
+  const stamps = calls.filter((item) => item.name === "scout_session_set_industry");
+  const finish = calls.find((item) => item.name === "scout_research_finish");
+  assert.equal(stamps.length, 1);
+  assert.equal(stamps[0]?.args.p_session_id, sessionId);
+  assert.equal(stamps[0]?.args.p_industry_key, "facilities_management");
+  assert.equal(stamps[0]?.args.p_act_as_session, null);
+  assert.equal(finish?.args.p_industry_key, "facilities_management");
+  assert.equal(calls.some((item) => item.name === "scout_session_set_industry" && item.args.p_industry_key == null), false);
+});
+
 test("set_industry stamps an active key and sends it when research finishes", async () => {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   let round = 0;

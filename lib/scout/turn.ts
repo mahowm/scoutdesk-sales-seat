@@ -31,7 +31,7 @@ import { guardClientText } from "@/lib/scout/v2/guard";
 import { resolvePlaybook, scoutPlaybook, transcriptEdition, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
-import { classifiedIndustryKey, recordV2Research, sessionIndustryKey, setSessionIndustry } from "@/lib/scout/v2/research-record";
+import { classifiedIndustryKey, recordV2Research, sessionIndustryKey, setSessionIndustry, toolIndustryKey } from "@/lib/scout/v2/research-record";
 import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
 import { alignHandoff, applySignalResolution, clientVisibleStep, contactOrderRejected, placeContactsAfterQualify, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
@@ -488,8 +488,8 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             searches = next;
             return outcome.forModel;
           }
-          if (playbook === "v2" && (tool.name === "set_industry" || (tool.name === "update_draft" && asRecord(tool.input)?.industry_key))) {
-            const key = classifiedIndustryKey(asRecord(tool.input)?.industry_key);
+          if (playbook === "v2" && (tool.name === "set_industry" || tool.name === "update_draft")) {
+            const key = toolIndustryKey(tool.input);
             if (tool.name === "set_industry" && !key) {
               return { ok: false, note: "Leave the industry unset unless it is one of the active keys." };
             }

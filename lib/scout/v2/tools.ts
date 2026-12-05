@@ -79,7 +79,7 @@ export const V2_TOOLS = [
   },
   {
     name: "update_draft",
-    description: "Show the draft in the chat. Send client_label or name, audience_summary, and steps with client_label. This does not save the lead pipeline. shown is true only when that draft will appear on screen. If shown is false, do not say a draft is on screen. You may say it is coming.",
+    description: "Show the draft in the chat. Send client_label or name, audience_summary, and steps with client_label. Put industry_key on this call, or on the sequence, when it is one of the active keys. A later call that omits it leaves the recorded key as it is. This does not save the lead pipeline. shown is true only when that draft will appear on screen. If shown is false, do not say a draft is on screen. You may say it is coming.",
     input_schema: {
       type: "object",
       additionalProperties: true,

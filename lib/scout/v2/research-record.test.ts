@@ -6,7 +6,23 @@ import {
   recordV2Research,
   RESEARCH_JSON_LIMIT,
   researchByteSize,
+  toolIndustryKey,
 } from "@/lib/scout/v2/research-record";
+
+test("an industry key on the draft sequence is kept, and a later empty draft does not clear it", () => {
+  assert.equal(toolIndustryKey({ industry_key: "facilities_management" }), "facilities_management");
+  assert.equal(toolIndustryKey({
+    sequences: [{ client_label: "Roof owners", industry_key: "msp_it_cyber" }],
+  }), "msp_it_cyber");
+  assert.equal(toolIndustryKey({
+    industry_key: null,
+    sequence: { settings: { industry_key: "solar_hvac_energy" } },
+  }), "solar_hvac_energy");
+  assert.equal(toolIndustryKey({ industry_key: "generic", sequences: [{ industry_key: "b2b_recruitment" }] }), "b2b_recruitment");
+  assert.equal(toolIndustryKey({ industry_key: "fleet_van_plant_hire", sequences: [{ industry_key: "lead_reseller" }] }), "fleet_van_plant_hire");
+  assert.equal(toolIndustryKey({ client_label: "Roof owners", industry_key: null }), null);
+  assert.equal(toolIndustryKey({ sequences: [{ client_label: "Roof owners" }] }), null);
+});
 
 test("a research payload stays under the finish limit and generic is not an industry", () => {
   assert.equal(classifiedIndustryKey("solar_hvac_energy"), "solar_hvac_energy");

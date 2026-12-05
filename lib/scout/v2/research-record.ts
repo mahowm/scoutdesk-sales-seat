@@ -92,6 +92,21 @@ export function classifiedIndustryKey(value: unknown): string | null {
   return key;
 }
 
+/**
+ * The industry on a set_industry or update_draft call.
+ * The draft tool puts it on the call, and also on the sequence the panel shows.
+ * A null on a later draft does not clear a key already read.
+ */
+export function toolIndustryKey(input: unknown): string | null {
+  const root = asRecord(input);
+  if (!root) return null;
+  const sequence = Array.isArray(root.sequences) ? asRecord(root.sequences[0]) : asRecord(root.sequence);
+  const settings = asRecord(sequence?.settings) ?? asRecord(root.settings);
+  return classifiedIndustryKey(root.industry_key)
+    || classifiedIndustryKey(sequence?.industry_key)
+    || classifiedIndustryKey(settings?.industry_key);
+}
+
 export function researchPages(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0) return null;
   return value;
