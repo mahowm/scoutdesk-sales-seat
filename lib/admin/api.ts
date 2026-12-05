@@ -62,13 +62,6 @@ export function adminGetClientSuspension(supabase: SupabaseClient, clientId: str
   });
 }
 
-export function adminDisableSignup(supabase: SupabaseClient, input: { clientId: string; note: string }) {
-  return call<Record<string, unknown>>(supabase, "admin_disable_signup", {
-    p_client_id: input.clientId,
-    p_note: input.note.trim(),
-  });
-}
-
 export function adminReenableSignup(supabase: SupabaseClient, input: { clientId: string; note: string }) {
   return call<Record<string, unknown>>(supabase, "admin_reenable_signup", {
     p_client_id: input.clientId,

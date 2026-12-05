@@ -1,7 +1,18 @@
 /** Shown with Try again when a turn does not come back. Not a Scout message. */
 export const SCOUT_TRY_AGAIN = "That reply didn't come through.";
 
-const FAILURE_COPY = /could not reply/i;
+/** Shown with Try again when the turn itself ran out of time. */
+export const TIME_CAP_LINE = "Sorry, that took too long. Could you send it again?";
+
+/** An empty model reply. Not a deadline. Try again uses the ordinary line. */
+export const EMPTY_REPLY = "Scout could not reply just now.";
+
+/** The line beside Try again. A time-cap keeps its own sentence. */
+export function tryAgainCopy(reply?: string | null): string {
+  return /took too long/i.test(reply || "") ? TIME_CAP_LINE : SCOUT_TRY_AGAIN;
+}
+
+const FAILURE_COPY = /could not reply|took too long/i;
 
 export type TurnMessage = { role: string; content: string };
 
@@ -12,7 +23,7 @@ export type PendingScoutTurn = {
   retried?: boolean;
 };
 
-export type JobView = "missing" | "running" | "done" | "failed";
+export type JobView = "missing" | "running" | "done" | "error" | "failed";
 
 export type RecoveryStep = "done" | "poll" | "resubmit" | "try-again";
 
@@ -94,6 +105,7 @@ export function clearPending(storage: { removeItem(key: string): void }, session
  */
 export function nextRecovery(input: { awaiting: boolean; job: JobView | null; retried: boolean }): RecoveryStep {
   if (!input.awaiting) return "done";
+  if (input.job === "error") return "try-again";
   if (input.job === "running") return "poll";
   if (input.job === "done") return "done";
   if (input.retried) return "try-again";
@@ -112,6 +124,7 @@ export function stalledTurnAction(input: {
   returned: boolean;
 }): RecoveryStep {
   if (!input.awaiting) return "done";
+  if (input.job === "error") return "try-again";
   if (input.job === "done" || input.job === "running") return "poll";
   const quietLongEnough = input.waitedMs >= PENDING_GIVE_UP_MS;
   if (!input.retried && (input.returned || quietLongEnough)) return "resubmit";

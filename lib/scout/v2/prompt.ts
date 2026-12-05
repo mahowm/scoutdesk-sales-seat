@@ -33,7 +33,8 @@ export function clientProfileBlock(context: unknown): string {
     ["Website", client.website],
     ["Size", client.size ?? client.size_band],
     ["Age", client.age ?? client.company_age],
-    ["Area", client.area ?? client.region],
+    ["Area", client.area_covered ?? client.area ?? client.region],
+    ["LinkedIn", text(client.linkedin_url) ? "on file" : ""],
     ["Industry", client.industry ?? client.industry_key],
   ];
   const lines = fields.flatMap(([label, value]) => {
@@ -41,6 +42,40 @@ export function clientProfileBlock(context: unknown): string {
     return shown ? [`${label}: ${shown}`] : [];
   });
   return lines.join("\n") || "none yet";
+}
+
+/** Profile-screen values, so Scout does not ask again for an area or a LinkedIn page already on file. */
+export function withClientProfile(
+  context: unknown,
+  profile: { area_covered?: string | null; linkedin_url?: string | null } | null,
+): unknown {
+  const area = text(profile?.area_covered);
+  const linkedin = text(profile?.linkedin_url);
+  if (!area && !linkedin) return context;
+  const row = asRecord(context) ?? {};
+  const client = asRecord(row.client) ?? {};
+  return {
+    ...row,
+    client: {
+      ...client,
+      ...(area ? { area_covered: area } : {}),
+      ...(linkedin ? { linkedin_url: linkedin } : {}),
+    },
+  };
+}
+
+/** Effective settings from sales.scout_get_context, for the model only. */
+export function effectivePipelineNote(context: unknown): string {
+  const effective = asRecord(asRecord(asRecord(context)?.pipeline_settings)?.effective);
+  if (!effective) return "";
+  const lines = ["CURRENT LEAD PIPELINE SETTINGS (already in force):"];
+  if (typeof effective.refuse_insolvent === "boolean") lines.push(`refuse_insolvent: ${effective.refuse_insolvent}`);
+  const match = text(effective.match_strictness);
+  if (match) lines.push(`match_strictness: ${match}`);
+  if (typeof effective.daily_intake_limit === "number") lines.push(`daily_intake_limit: ${effective.daily_intake_limit}`);
+  if (lines.length === 1) return "";
+  lines.push("When you save, keep every key that is already stored. Do not say these field names to the client.");
+  return lines.join("\n");
 }
 
 export function shortlistBlock(rows: unknown[]): string {
@@ -59,7 +94,8 @@ export function buildV2SystemPrompt(input: {
   draft?: unknown;
   callRequest?: boolean;
 }): string {
-  const draft = input.draft == null || input.draft === "" ? "none yet" : typeof input.draft === "string" ? input.draft : JSON.stringify(input.draft);
+  const draftBody = input.draft == null || input.draft === "" ? "" : typeof input.draft === "string" ? input.draft : JSON.stringify(input.draft);
+  const draft = [draftBody, effectivePipelineNote(input.context)].filter(Boolean).join("\n\n") || "none yet";
   const filled = TEMPLATE
     .replaceAll("{{today}}", londonToday(input.now))
     .replaceAll("{{client_profile}}", clientProfileBlock(input.context))

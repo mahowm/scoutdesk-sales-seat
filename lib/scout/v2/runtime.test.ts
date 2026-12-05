@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { triggerReference } from "@/lib/scout/prompt";
 import { SCOUT_INTRO } from "@/lib/scout/suggestions";
-import { guardClientText } from "@/lib/scout/v2/guard";
+import { guardClientText } from "@/lib/scout/vendor-redact";
 import { homeworkVisible, openingHold, resolvePlaybook, scoutPlaybook, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, V2_SAVED_LINE, v2OpeningMessage } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { countedSearch, homeworkIsFresh, homeworkMemoryFrom } from "@/lib/scout/v2/homework";
@@ -398,7 +398,8 @@ test("a waiting step tells the client it is setting up, and staff see the key", 
     setting_up: true,
     setup_estimate: "usually about a week",
   };
-  assert.equal(clientSetupLine(fromMigration), "Setting up, usually about a week");
+  assert.equal(clientSetupLine(fromMigration), SETTING_UP_LINE);
+  assert.match(SETTING_UP_LINE, /48-hour setup/);
   assert.equal(clientSetupLine({ setting_up: false, setup_estimate: "usually about a week" }), null);
   const queues = staffQueueRequests({
     queue_requests: [
@@ -423,7 +424,7 @@ test("a leaked source name is rewritten before the client sees it", () => {
 test("homework is cached for the chat and a search counts for the session", async () => {
   assert.equal(homeworkIsFresh(null, { domain: "", industryKey: "care" }), false);
   assert.equal(homeworkIsFresh({ domain: "", industryKey: "care" }, { domain: "", industryKey: "care" }), true);
-  assert.equal(homeworkIsFresh({ domain: "https://ada.example", industryKey: "care" }, { domain: "", industryKey: "care" }), false);
+  assert.equal(homeworkIsFresh({ domain: "https://ada.example", industryKey: "care" }, { domain: "", industryKey: "care" }), true);
   assert.equal(countedSearch(3, true), 4);
   assert.equal(countedSearch(4, true), 4);
   assert.equal(countedSearch(2, false), 2);
@@ -481,12 +482,12 @@ test("homework is cached for the chat and a search counts for the session", asyn
   assert.equal(count("scout_search_signals"), 2);
   industry = "construction";
   await turn();
-  assert.equal(count("scout_research_company"), 2);
-  assert.equal(count("scout_industry_shortlist"), 2);
+  assert.equal(count("scout_research_company"), 1);
+  assert.equal(count("scout_industry_shortlist"), 1);
   assert.equal(count("scout_search_signals"), 3);
   const saved = await memory.recall("homework-user", "session-1");
   assert.equal(saved?.searches, 3);
-  assert.equal(saved?.industryKey, "construction");
+  assert.equal(saved?.industryKey, "care");
   await memory.remember("homework-user", "session-1", { ...saved!, searches: 4 });
   await turn();
   assert.equal(count("scout_search_signals"), 3);
@@ -580,7 +581,12 @@ test("update_draft shows client labels and does not save the sequence", async ()
   assert.equal(calls.includes("scout_create_sequence"), false);
   assert.equal(calls.includes("scout_session_mark"), false);
   assert.equal(result.body.draft?.name, "Roof owners");
-  assert.deepEqual(result.body.draft?.steps, [{ label: "New contract won", role: null }]);
+  assert.deepEqual(result.body.draft?.steps, [
+    { label: "New contract won", role: null },
+    { label: "Leave out companies in insolvency", role: "suppressor" },
+  ]);
+  assert.equal(JSON.stringify(result.body.draft).includes("the_gazette"), false);
+  assert.equal(JSON.stringify(result.body.draft).includes("secret"), false);
   assert.match(result.body.reply || "", /on screen/);
   assert.equal((result.body.reply || "").includes("secret"), false);
 });

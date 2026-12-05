@@ -1,12 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { adminListClients } from "@/lib/admin/api";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
 import { EmptyState, Notice } from "@/components/ui";
-import { adminSequenceQueue } from "@/lib/sequences/api";
+import { BuildPlanList } from "@/components/admin/runnability-notice";
+import { IntakeEditor, IntakeLine } from "@/components/sequences/intake-line";
+import { intakeFromStaffSave } from "@/lib/sequences/intake";
+import { adminSequenceQueue, setDailyIntakeLimit } from "@/lib/admin/sequence-staff";
+import { mapRunnability, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
+import { queueCoverageBadge } from "@/lib/scout/v2/coverage";
 import {
   displayTitle,
   parseCard,
@@ -22,6 +27,8 @@ type QueueItem = {
   version: number | null;
   summary: string;
   own: boolean;
+  coverage: "Thin coverage" | "No coverage" | null;
+  buildPlan: StepRunnabilityInfo[];
 };
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -48,6 +55,8 @@ function parseItems(value: unknown): { items: QueueItem[]; counts: unknown } {
       version: typeof version.version === "number" ? version.version : card.latest_version,
       summary: [added ? `${added} added` : "", removed ? `${removed} removed` : "", changed ? `${changed} changed` : ""].filter(Boolean).join(", "),
       own: entry.is_own_submission === true,
+      coverage: queueCoverageBadge(entry),
+      buildPlan: mapRunnability(entry.build_plan),
     };
   }).filter((item): item is QueueItem => item !== null && item.versionId !== "");
   return { items, counts: row.counts };
@@ -62,6 +71,8 @@ export function SequenceQueue() {
   const [tabs, setTabs] = useState(queueTabs(null));
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [reloadToken, setReloadToken] = useState(0);
+  const savedLimits = useRef<Record<string, { limit: number; reason: string }>>({});
 
   useEffect(() => {
     void adminListClients(supabase)
@@ -81,7 +92,15 @@ export function SequenceQueue() {
       .then((result) => {
         if (cancelled) return;
         const parsed = parseItems(result);
-        setItems(parsed.items);
+        setItems(parsed.items.map((item) => {
+          const saved = savedLimits.current[item.card.sequence_id];
+          if (!saved || !item.card.intake) return item;
+          if (item.card.intake.dailyLimit === saved.limit) {
+            delete savedLimits.current[item.card.sequence_id];
+            return item;
+          }
+          return { ...item, card: { ...item.card, intake: intakeFromStaffSave(item.card.intake, saved.limit, saved.reason, null) } };
+        }));
         setTabs(queueTabs(parsed.counts));
         setError(null);
       })
@@ -96,7 +115,7 @@ export function SequenceQueue() {
     return () => {
       cancelled = true;
     };
-  }, [clientId, status, supabase]);
+  }, [clientId, reloadToken, status, supabase]);
 
   return (
     <AdminPage title="Lead pipelines" description="Versions waiting for a decision. Approving puts that version live.">
@@ -133,9 +152,30 @@ export function SequenceQueue() {
                 <span className="text-xs text-muted">{item.card.client_name}</span>
               </div>
               <p className="mt-1 text-xs text-muted">{refVersion({ ...item.card, latest_version: item.version })}</p>
+              {item.coverage ? <p className="mt-2 text-xs text-warn">{item.coverage}</p> : null}
               {item.summary ? <p className="mt-2 text-sm">{item.summary}</p> : null}
               {item.own ? <p className="mt-2 text-sm">You submitted this. You can still approve it.</p> : null}
             </Link>
+            {item.card.intake || item.buildPlan.length > 0 ? (
+              <div className="card mt-2 p-4">
+                <IntakeLine intake={item.card.intake} staff />
+                {item.card.intake && item.card.sequence_id ? (
+                  <IntakeEditor
+                    intake={item.card.intake}
+                    disabled={loading}
+                    onSave={async (limit, reason) => {
+                      const returned = await setDailyIntakeLimit(supabase, { sequenceId: item.card.sequence_id, limit, reason });
+                      savedLimits.current[item.card.sequence_id] = { limit, reason };
+                      setItems((current) => current.map((row) => row.card.sequence_id === item.card.sequence_id && row.card.intake
+                        ? { ...row, card: { ...row.card, intake: intakeFromStaffSave(row.card.intake, limit, reason, returned) } }
+                        : row));
+                      setReloadToken((token) => token + 1);
+                    }}
+                  />
+                ) : null}
+                <BuildPlanList steps={item.buildPlan} />
+              </div>
+            ) : null}
           </li>
         ))}
       </ul>

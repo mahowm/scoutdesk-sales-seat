@@ -4,16 +4,19 @@ import test from "node:test";
 import sample from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
 import { clientStepLabels, extractHandoff, handoffPayloads } from "@/lib/scout/handoff";
 import { scoutHttpError } from "@/lib/scout/http";
-import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
+import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic, toolRoundCap, WORDS_ROUND_MS } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
-import { backgroundFunctionUrl, backgroundHostAllowed, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
+import { signalWithTimeout } from "@/lib/scout/abort";
+import { turnClock, TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
+import { backgroundFunctionUrl, backgroundHostAllowed, cancelScoutJob, claimSessionJob, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { appendDraftFence, exclusionLabel, latestStoredDraft, parseStoredDraft, splitDraftSteps, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
 import { buildSystemPrompt, triggerReference } from "@/lib/scout/prompt";
-import { modelSaveError, stripForClient, stripHidden } from "@/lib/scout/redact";
+import { modelSaveError, stripHidden } from "@/lib/scout/redact";
+import { stripForClient } from "@/lib/scout/vendor-redact";
 import { assertPublicUrl, isBlockedIp, SsrfError } from "@/lib/scout/ssrf";
 
 test("a fenced handoff is removed from the text the client sees", () => {
@@ -56,6 +59,9 @@ test("vendor names and internal keys are stripped", () => {
   assert.equal(modelSaveError(saveError), saveError);
   assert.equal(stripForClient(saveError).includes("internal_settings"), false);
   assert.equal(/bright data|companies house|adzuna|gdelt|internal_settings/i.test(shown), false);
+  assert.equal(stripForClient("your Apollo or Lusha preference"), "your contact-data provider preference");
+  assert.equal(stripForClient("**Apollo** or **Lusha**:"), "a contact-data provider:");
+  assert.equal(/apollo|lusha/i.test(stripForClient("Apollo or Lusha")), false);
   const hidden = stripHidden({
     client_label: "Hiring",
     internal: { providers: ["fullenrich"] },
@@ -157,13 +163,13 @@ test("the model call uses the server key and the trigger list hides sources", as
   assert.equal(text, "Who is your ideal client?");
   assert.equal(seenKey, "test-key");
   assert.equal(seenBody.model, "claude-fable-5-2");
-  assert.equal(seenBody.max_tokens, 16000);
+  assert.equal(seenBody.max_tokens, 8000);
   assert.equal(seenBody.stream, true);
   assert.equal((seenBody.tools as Array<{ name: string }>)[0].name, "submit_sequences");
   assert.equal("thinking" in seenBody, false);
   assert.equal("temperature" in seenBody, false);
   assert.equal("top_p" in seenBody, false);
-  assert.equal("output_config" in seenBody, false);
+  assert.deepEqual(seenBody.output_config, { effort: "low" });
   const system = seenBody.system as Array<{ cache_control?: { type?: string } }>;
   assert.equal(system[0].cache_control?.type, "ephemeral");
   const withEffort = anthropicBody({
@@ -344,6 +350,7 @@ test("a streamed tool call is saved once and unsaved claims stay off the page", 
     exclusions: ["Leaves out companies in insolvency", "Leaves out dissolved companies"],
   });
   assert.equal(exclusionLabel("Company in insolvency"), "Leaves out companies in insolvency");
+  assert.equal(exclusionLabel("Leave out companies in insolvency"), "Leaves out companies in insolvency");
   assert.equal(exclusionLabel("Dissolved"), "Leaves out dissolved companies");
   assert.equal(visibleDraft({}).draft, null);
   const fenced = appendDraftFence("Here is the shape.", shown.draft);
@@ -546,6 +553,7 @@ test("a saved sequence does not call the model again", async () => {
     URL: "https://app.scoutdesk.co.uk",
   }, { origin: "https://evil.netlify.app", host: "evil.netlify.app" }), "https://app.scoutdesk.co.uk/.netlify/functions/scout-turn-background");
   assert.equal(newScoutJob("user-1", 1_700_000_000_000).updatedAt, 1_700_000_000_000);
+  assert.equal(newScoutJob("user-1", 1_700_000_000_000).createdAt, 1_700_000_000_000);
   const now = 1_700_000_000_000;
   assert.equal(scoutJobResponse({
     userId: "user-1",
@@ -611,6 +619,15 @@ test("a saved sequence does not call the model again", async () => {
   const saved = await store.get("job/u/1") as { status?: string; reply?: string };
   assert.equal(saved.status, "done");
   assert.match(saved.reply || "", /saved and with our team for review/);
+
+  const watchedStore = memoryStore();
+  const sealed = createJobWriter(watchedStore, "job/u/watch", "u");
+  await sealed.seal();
+  await sealed.progress({ reply: "late", phase: "thinking" });
+  await sealed.terminal({ status: "done", phase: "done", reply: "also late" });
+  const afterWatch = await watchedStore.get("job/u/watch") as { status?: string; reply?: string };
+  assert.equal(afterWatch.status, "error");
+  assert.match(afterWatch.reply || "", /took too long/);
 });
 
 test("build it again returns the saved sequence without calling the model", async () => {
@@ -659,4 +676,90 @@ test("suggestion chips stay outside the draft panel", () => {
   assert.equal(messages.includes("Lead pipeline draft"), false);
   assert.equal(messages.includes("sticky"), false);
   assert.equal(source.includes('aria-label="Lead pipeline draft"'), true);
+});
+
+test("a cancelled write stops the turn", async () => {
+  const store = memoryStore();
+  let stopped = false;
+  const writer = createJobWriter(store, "job/user-1/job-1", "user-1", () => { stopped = true; });
+  await store.set("job/user-1/job-1", { userId: "user-1", status: "running", phase: "thinking", reply: "", cancelled: true, updatedAt: Date.now() });
+  await writer.progress({ reply: "still going" });
+  assert.equal(stopped, true);
+});
+
+test("a second turn is refused while the first is still running", async () => {
+  const store = memoryStore();
+  const running = { ...newScoutJob("user-1"), status: "running" as const, updatedAt: Date.now() };
+  await store.set("job/user-1/job-1", running);
+  assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-1"), true);
+  assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-2"), false);
+});
+
+test("a page timeout does not abort the turn signal", async () => {
+  const parent = new AbortController();
+  const child = signalWithTimeout(parent.signal, 20);
+  await new Promise((resolve) => child.addEventListener("abort", () => resolve(undefined), { once: true }));
+  assert.equal(child.aborted, true);
+  assert.equal(parent.signal.aborted, false);
+  const follow = new AbortController();
+  const linked = signalWithTimeout(follow.signal, 10_000);
+  follow.abort();
+  assert.equal(linked.aborted, true);
+});
+
+test("cancelling a job aborts the turn", async () => {
+  const store = memoryStore();
+  let aborted = false;
+  let started: () => void = () => undefined;
+  const pending = new Promise<void>((resolve) => { started = resolve; });
+  const running = executeScoutJob({
+    jobId: "job-cancel",
+    accessToken: "token",
+    body: { messages: [{ role: "user", content: "Hello" }], clientId: "c1", sessionId: "session-1" },
+    store,
+    env: { SCOUT_LLM_API_KEY: "test-key", NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon" },
+    fetchImpl: (_url, init) => new Promise((_resolve, reject) => {
+      started();
+      const fail = () => {
+        aborted = true;
+        const err = new Error("aborted");
+        err.name = "AbortError";
+        reject(err);
+      };
+      if (init?.signal?.aborted) fail();
+      else init?.signal?.addEventListener("abort", fail, { once: true });
+    }),
+    supabase: {
+      auth: { getUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) },
+      schema() {
+        return {
+          rpc: async (name: string) => {
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") return { data: { client: {} }, error: null };
+            return { data: null, error: { message: "no" } };
+          },
+        };
+      },
+    } as never,
+  });
+  await pending;
+  assert.equal(await cancelScoutJob(store, "user-1", "job-cancel"), true);
+  await running;
+  assert.equal(aborted, true);
+});
+
+test("a late function start still ends inside the stale window", () => {
+  const created = 1_000_000;
+  const late = created + 40_000;
+  const clock = turnClock(created, late);
+  assert.equal(clock.deadlineAt, created + TURN_BUDGET_MS);
+  assert.equal(clock.watchdogMs, TURN_WATCHDOG_MS - 40_000);
+  assert.ok(late + clock.watchdogMs - created <= STALE_JOB_MS);
+  assert.ok(clock.deadlineAt - created <= STALE_JOB_MS);
+});
+
+test("a tool round keeps the 25 second words reserve", () => {
+  assert.equal(toolRoundCap(40_000, 45_000), 40_000 - WORDS_ROUND_MS);
+  assert.equal(toolRoundCap(40_000, 10_000), 10_000);
+  assert.equal(toolRoundCap(20_000, 45_000), 0);
 });

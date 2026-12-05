@@ -5,12 +5,12 @@ import { createPortal } from "react-dom";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ScoutBuild } from "@/components/sequences/scout-build";
 import { ScoutMarkdown } from "@/components/sequences/scout-markdown";
-import { Button, cx, Field } from "@/components/ui";
+import { Button, cx, Field, Notice } from "@/components/ui";
 import { callRequestFieldIssue } from "@/lib/scout/call-request";
 import {
   appendMessageArgs,
   closeSessionArgs,
-  getMessagesArgs,
+  loadScoutHistory,
   interpretHistoryResult,
   legacyTranscriptNotice,
   mergeEarlierMessages,
@@ -30,15 +30,15 @@ import {
   readPending,
   stalledTurnAction,
   SCOUT_TRY_AGAIN,
+  tryAgainCopy,
   turnAwaitingReply,
   writePending,
   type JobView,
   type PendingScoutTurn,
 } from "@/lib/scout/recover";
-import { stripForClient } from "@/lib/scout/redact";
 import { SCOUT_INTRO, SOMETHING_ELSE, splitSuggestions, staticIntro } from "@/lib/scout/suggestions";
 import { appendDraftFence, displayDraftStep, draftStepIsExclusion, latestStoredDraft, splitStoredDraft, type ScoutDraft, type ScoutDraftStep } from "@/lib/scout/v2/draft";
-import { HOMEWORK_LINE, homeworkVisible, openingHold, scoutJobReply, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, v2OpeningMessage } from "@/lib/scout/v2/playbook";
+import { HOMEWORK_LINE, jobPollDecision, openingHold, scoutJobReply, shouldSetHomework, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, v2OpeningMessage } from "@/lib/scout/v2/playbook";
 
 type ChatMessage = { role: "user" | "assistant"; content: string; suggestions?: string[]; id?: string };
 
@@ -88,6 +88,49 @@ type SpeechRec = {
 };
 type SavedSequence = { ref: string; label: string; steps: string[] };
 
+export function ScoutDraftPanel({ draft }: { draft: ScoutDraft }) {
+  return (
+    <>
+      {draft.audience ? <p className="text-sm break-words text-muted">{draft.audience}</p> : null}
+      <DraftSteps steps={draft.steps} />
+      <DraftChoices choices={draft.choices} />
+    </>
+  );
+}
+
+/** Reply, the plain submit line, and the draft. Issue text is not a prop. */
+export function ClientChatSurface({
+  reply,
+  blocking,
+  draft,
+}: {
+  reply: string;
+  blocking?: string | null;
+  draft?: ScoutDraft | null;
+}) {
+  return (
+    <div>
+      {blocking ? <Notice tone="danger">{blocking}</Notice> : null}
+      {reply ? <ScoutMarkdown text={reply} /> : null}
+      {draft ? (
+        <section aria-label="Lead pipeline draft">
+          <h3>{draft.name || "Draft lead pipeline"}</h3>
+          <ScoutDraftPanel draft={draft} />
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
+function DraftChoices({ choices }: { choices?: string[] }) {
+  if (!choices?.length) return null;
+  return (
+    <ul className="mt-3 grid gap-1 text-sm" aria-label="Choices">
+      {choices.map((line) => <li key={line} className="break-words">{line}</li>)}
+    </ul>
+  );
+}
+
 function DraftSteps({ steps }: { steps: Array<string | ScoutDraftStep> }) {
   const rows = steps.map((step, index) => ({ index, text: displayDraftStep(step), exclusion: draftStepIsExclusion(step) }));
   const targets = rows.filter((step) => step.text && !step.exclusion);
@@ -132,7 +175,7 @@ function readStored(userId: string, clientId: string): ChatMessage[] {
     return parsed.flatMap((item) => {
       const row = item && typeof item === "object" ? item as { role?: unknown; content?: unknown } : null;
       const role = row?.role === "assistant" ? "assistant" : row?.role === "user" ? "user" : null;
-      const content = typeof row?.content === "string" ? stripForClient(row.content) : "";
+      const content = typeof row?.content === "string" ? row.content : "";
       return role && content ? [{ role, content }] : [];
     });
   } catch {
@@ -167,6 +210,7 @@ export function ScoutChat({
   const [edition, setEdition] = useState<"v1" | "v2" | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [tryAgain, setTryAgain] = useState(false);
+  const [failLine, setFailLine] = useState(SCOUT_TRY_AGAIN);
   const [steps, setSteps] = useState<string[]>([]);
   const [liveDraft, setLiveDraft] = useState<ScoutDraft | null>(null);
   const [draftOpen, setDraftOpen] = useState(false);
@@ -184,6 +228,7 @@ export function ScoutChat({
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [confirmNew, setConfirmNew] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
+  const [engineBlock, setEngineBlock] = useState<string | null>(null);
   const [booting, setBooting] = useState(true);
   const [mounted, setMounted] = useState(false);
   const started = useRef(false);
@@ -252,8 +297,9 @@ export function ScoutChat({
     if (!historyMode.current && userId && clientId) localStorage.setItem(storageKey(userId, clientId), JSON.stringify(next));
   }
 
-  function applyReply(history: ChatMessage[], body: { reply?: string; suggestions?: string[]; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[]; draft?: ScoutDraft | null }) {
-    const split = splitSuggestions(stripForClient(body.reply || ""));
+  function applyReply(history: ChatMessage[], body: { reply?: string; suggestions?: string[]; manual?: boolean; handoff?: boolean; sequences?: SavedSequence[]; draft?: ScoutDraft | null; blocking?: string }) {
+    setEngineBlock(body.blocking?.trim() ? body.blocking : null);
+    const split = splitSuggestions(body.reply || "");
     const prior = history.map((item) => ({ ...item, suggestions: undefined }));
     const draft = body.draft ?? latestStoredDraft([{ content: split.reply }]);
     remember([...prior, {
@@ -287,9 +333,20 @@ export function ScoutChat({
     return hiddenFetchIsPending({ hidden: document.hidden, leftPage: leftPage.current, errorName: name });
   }
 
+  async function readHistory(sessionId: string, before?: string | null) {
+    const { data } = await supabase.auth.getSession();
+    return loadScoutHistory({
+      token: data.session?.access_token ?? null,
+      sessionId,
+      actAs: actAsSession,
+      limit: 50,
+      before: before ?? null,
+    });
+  }
+
   async function reconcileHistory(): Promise<boolean> {
     if (!historyMode.current || !historySession.current) return false;
-    const loaded = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.get, getMessagesArgs(historySession.current, actAsSession, 50, null));
+    const loaded = await readHistory(historySession.current);
     const pageResult = historyError(loaded.error, loaded.data);
     if (!pageResult.ok) return false;
     const transcript = panelMessages(parseMessagePage(pageResult.data));
@@ -326,35 +383,52 @@ export function ScoutChat({
       }
       if (stale()) return "superseded";
       if (jobResponse.status === 401 || jobResponse.status === 404) return "failed";
-      const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[]; draft?: ScoutDraft | null };
+      const job = await jobResponse.json() as { status?: string; phase?: string; reply?: string; suggestions?: string[]; error?: string; manual?: boolean; handoff?: boolean; playbook?: "v1" | "v2"; sequences?: SavedSequence[]; draft?: ScoutDraft | null; blocking?: string };
+      if (stale()) return "superseded";
       const reply = scoutJobReply(job.reply);
       if (job.draft) setLiveDraft(job.draft);
-      setHomework(homeworkVisible(job));
+      setHomework(shouldSetHomework(stale(), job));
+      const decision = jobPollDecision(job);
       if (job.playbook === "v1" || job.playbook === "v2") {
         setEdition(job.playbook);
         const id = turnSessionId();
         if (id) sessionStorage.setItem(`sd-scout-playbook:${id}`, job.playbook);
       }
-      if (job.phase === "homework" && job.status === "running" && !reply) {
+      if (decision === "wait" && job.phase === "homework" && !reply) {
         setBuilding(false);
         continue;
       }
-      if (job.phase === "building" && job.status === "running") {
+      if (decision === "wait" && job.phase === "building") {
         setBuilding(true);
         continue;
       }
-      if (reply && job.status === "running") {
+      if (reply && decision === "wait") {
         setHomework(false);
         setBuilding(false);
-        const split = splitSuggestions(stripForClient(reply));
+        const split = splitSuggestions(reply);
         setMessages([...history, { role: "assistant", content: split.reply }]);
       }
-      if (job.status === "done" || job.status === "error") {
-        if (stale() || await reconcileHistory()) return "superseded";
-        setBuilding(false);
+      if (decision !== "wait") {
+        if (stale()) return "superseded";
+        setWaiting(false);
+        setBusy(false);
         setHomework(false);
-        if (!reply || isFailedReply(reply)) return "failed";
-        applyReply(history, { reply, suggestions: job.suggestions, handoff: job.handoff, sequences: job.sequences, draft: job.draft });
+        setBuilding(false);
+        inFlight.current = false;
+        if (await reconcileHistory()) return "superseded";
+        const blocking = typeof job.blocking === "string" && job.blocking.trim() ? job.blocking : undefined;
+        if (decision === "failed") {
+          setFailLine(tryAgainCopy(reply || (typeof job.error === "string" ? job.error : "")));
+          return "failed";
+        }
+        applyReply(history, {
+          reply: reply && !isFailedReply(reply) ? reply : "",
+          suggestions: job.suggestions,
+          handoff: job.handoff,
+          sequences: job.sequences,
+          draft: job.draft,
+          blocking,
+        });
         forgetTurn();
         return "reply";
       }
@@ -370,6 +444,8 @@ export function ScoutChat({
     setBuilding(false);
     setHomework(false);
     setWaiting(true);
+    setFailLine(SCOUT_TRY_AGAIN);
+    setEngineBlock(null);
     inFlight.current = true;
     let paused = false;
     try {
@@ -407,7 +483,7 @@ export function ScoutChat({
           return "paused";
         }
         const body = await response.json().catch(() => ({})) as { error?: string };
-        if (body.error && !isFailedReply(body.error)) setBanner(stripForClient(body.error));
+        if (body.error && !isFailedReply(body.error)) setBanner(body.error);
         return "failed";
       }
       const started = await response.json() as { jobId?: string };
@@ -429,14 +505,45 @@ export function ScoutChat({
       if (mine()) {
         inFlight.current = false;
         setBusy(false);
-        if (!paused) setHomework(false);
+        setWaiting(false);
+        setHomework(false);
+        setBuilding(false);
+      } else {
+        setHomework(false);
       }
     }
+  }
+
+  async function releaseFinishedTurn(chat: Array<{ role: string; content: string }>) {
+    if (!turnAwaitingReply(chat)) {
+      setWaiting(false);
+      setTryAgain(false);
+      return;
+    }
+    const pending = readPending(sessionStorage, turnSessionId());
+    let job: JobView | null = null;
+    if (pending?.jobId) {
+      try {
+        job = await jobView(pending.jobId);
+      } catch {
+        job = "failed";
+      }
+    }
+    if (job === "running") {
+      setWaiting(true);
+      return;
+    }
+    inFlight.current = false;
+    setWaiting(false);
+    setHomework(false);
+    setBuilding(false);
+    setTryAgain(true);
   }
 
   async function resumeChat() {
     historyMode.current = true;
     setBusy(true);
+    try {
     const flagBody = await fetch("/api/scout").then((response) => response.json()).catch(() => ({})) as { playbook?: string };
     const flag = flagBody.playbook === "v2" ? "v2" : "v1";
     const opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession, flag));
@@ -456,7 +563,7 @@ export function ScoutChat({
       return;
     }
     historySession.current = id;
-    const loaded = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.get, getMessagesArgs(id, actAsSession, 50, null));
+    const loaded = await readHistory(id);
     const pageResult = historyError(loaded.error, loaded.data);
     if (!pageResult.ok) {
       setBanner(pageResult.message);
@@ -493,13 +600,18 @@ export function ScoutChat({
     if (chat.length === 0) {
       if (legacy) setBanner(legacy);
       setMessages([]);
-      setBusy(false);
-      setBooting(false);
       return;
     }
     setMessages(chat);
-    setBusy(false);
-    setBooting(false);
+    messagesRef.current = chat;
+    await releaseFinishedTurn(chat);
+    } catch {
+      setBanner("Scout could not open this chat.");
+      setTryAgain(true);
+    } finally {
+      setBusy(false);
+      setBooting(false);
+    }
   }
 
   useEffect(() => {
@@ -543,7 +655,7 @@ export function ScoutChat({
     const id = historySession.current;
     if (!historyMode.current || !id || !nextBefore || loadingEarlier) return;
     setLoadingEarlier(true);
-    const loaded = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.get, getMessagesArgs(id, actAsSession, 50, nextBefore));
+    const loaded = await readHistory(id, nextBefore);
     const pageResult = historyError(loaded.error, loaded.data);
     if (!pageResult.ok) {
       setBanner(pageResult.message);
@@ -564,6 +676,15 @@ export function ScoutChat({
     switching.current = true;
     flightGen.current += 1;
     inFlight.current = false;
+    const pending = readPending(sessionStorage, id);
+    if (pending?.jobId) {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      await fetch(`/api/scout/jobs/${pending.jobId}`, {
+        method: "DELETE",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }).catch(() => undefined);
+    }
     clearPending(sessionStorage, id);
     sessionStorage.removeItem(`sd-scout-playbook:${id}`);
     historySession.current = null;
@@ -767,9 +888,11 @@ export function ScoutChat({
     const response = await fetch(`/api/scout/jobs/${jobId}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     if (response.status === 404) return "missing";
     if (!response.ok) return "failed";
-    const job = await response.json() as { status?: string };
+    const job = await response.json() as { status?: string; reply?: string; error?: string };
+    setFailLine(tryAgainCopy(typeof job.reply === "string" ? job.reply : job.error));
     if (job.status === "running") return "running";
     if (job.status === "done") return "done";
+    if (job.status === "error") return "error";
     return "failed";
   }
 
@@ -784,11 +907,11 @@ export function ScoutChat({
         forgetTurn();
         waitingSince.current = null;
         setWaiting(false);
+        setBusy(false);
         setTryAgain(false);
         return;
       }
       if (waitingSince.current == null) waitingSince.current = Date.now();
-      setWaiting(true);
       setTryAgain(false);
       const transcript = messagesRef.current.filter((item) => !(item.role === "assistant" && isFailedReply(item.content)));
       const pending = readPending(sessionStorage, turnSessionId());
@@ -808,14 +931,30 @@ export function ScoutChat({
         waitedMs: Date.now() - (waitingSince.current ?? Date.now()),
         returned,
       });
-      if (step === "poll" && pending?.jobId && !inFlight.current) {
+      if (job === "error" || job === "failed" || job === "missing") {
+        inFlight.current = false;
+        waitingSince.current = null;
+        setWaiting(false);
+        setBusy(false);
+        setHomework(false);
+        setBuilding(false);
+        setTryAgain(true);
+        return;
+      }
+      const finished = job === "done";
+      if (step === "poll") setWaiting(true);
+      if (step === "poll" && pending?.jobId && (!inFlight.current || finished)) {
+        inFlight.current = false;
         const { data } = await supabase.auth.getSession();
         const outcome = await pollJob(pending.jobId, transcript, data.session?.access_token || "", flightGen.current);
         if (outcome === "paused") setWaiting(true);
-        if (outcome === "failed") {
+        else {
           waitingSince.current = null;
           setWaiting(false);
-          setTryAgain(true);
+          setBusy(false);
+          setHomework(false);
+          setBuilding(false);
+          if (outcome === "failed") setTryAgain(true);
         }
         return;
       }
@@ -825,6 +964,7 @@ export function ScoutChat({
       if (step === "try-again") {
         waitingSince.current = null;
         setWaiting(false);
+        setBusy(false);
         setTryAgain(true);
         return;
       }
@@ -926,7 +1066,7 @@ export function ScoutChat({
             <Button type="button" variant="secondary" onClick={() => { setCallOpen((open) => !open); setCallNote(null); }}>Request a call</Button>
           ) : null}
           {historyFlag ? (
-            <button type="button" className="text-sm text-muted underline disabled:opacity-50" disabled={busy || booting} onClick={() => setConfirmNew(true)}>Start a new lead pipeline</button>
+            <button type="button" className="text-sm text-muted underline disabled:opacity-50" disabled={booting} onClick={() => setConfirmNew(true)}>Start a new lead pipeline</button>
           ) : null}
           {liveDraft && !draftOpen ? (
             <button type="button" className="hidden text-sm text-muted underline md:inline" onClick={() => setDraftOpen(true)}>Show lead pipeline</button>
@@ -960,6 +1100,7 @@ export function ScoutChat({
         {intro === "loading" ? <p className="text-sm text-muted">Loading your chat…</p> : null}
         {intro === "v1" ? <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p> : null}
         {banner ? <p className="text-sm text-muted">{banner}</p> : null}
+        {engineBlock ? <ClientChatSurface reply="" blocking={engineBlock} /> : null}
         {hasMore ? (
           <button type="button" className="text-sm text-muted underline" onClick={() => void loadEarlier()} disabled={loadingEarlier}>
             {loadingEarlier ? "Loading earlier…" : "Load earlier"}
@@ -1001,7 +1142,7 @@ export function ScoutChat({
         {waiting && !tryAgain && !building && !homework ? <ScoutThinking /> : null}
         {tryAgain ? (
           <div className="grid justify-items-start gap-2">
-            <p className="text-sm text-muted">{SCOUT_TRY_AGAIN}</p>
+            <p className="text-sm text-muted">{failLine}</p>
             <Button
               type="button"
               onClick={() => {
@@ -1023,8 +1164,7 @@ export function ScoutChat({
             <button type="button" className="shrink-0 text-sm text-muted underline" onClick={() => setDraftOpen(false)}>Hide</button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
-            {liveDraft.audience ? <p className="text-sm break-words text-muted">{liveDraft.audience}</p> : null}
-            <DraftSteps steps={liveDraft.steps} />
+            <ScoutDraftPanel draft={liveDraft} />
           </div>
         </section>
       ) : null}
@@ -1042,8 +1182,7 @@ export function ScoutChat({
           </button>
           {draftOpen ? (
             <div className="max-h-36 overflow-y-auto px-4 pb-3">
-              {liveDraft.audience ? <p className="text-sm break-words text-muted">{liveDraft.audience}</p> : null}
-              <DraftSteps steps={liveDraft.steps} />
+              <ScoutDraftPanel draft={liveDraft} />
             </div>
           ) : null}
         </section>

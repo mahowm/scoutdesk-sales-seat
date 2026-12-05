@@ -1,4 +1,4 @@
-import { guardClientText } from "@/lib/scout/v2/guard";
+import { guardClientText } from "@/lib/scout/vendor-redact";
 import { V2_LOCKED_INTRO } from "@/lib/scout/v2/playbook";
 import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
 import { industryShortlist } from "@/lib/scout/v2/signals";

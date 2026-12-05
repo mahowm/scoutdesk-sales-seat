@@ -1,7 +1,24 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { adminDisableSignup, adminGetClientSuspension, adminReenableSignup } from "@/lib/admin/api";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { adminGetClientSuspension, adminReenableSignup } from "@/lib/admin/api";
+
+async function disableSignup(supabase: SupabaseClient, clientId: string, note: string) {
+  const { data } = await supabase.auth.getSession();
+  const token = data.session?.access_token;
+  const response = await fetch("/api/admin/disable-signup", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ clientId, note }),
+  });
+  const body = await response.json() as { bans?: unknown; still_banned?: unknown; error?: string };
+  if (!response.ok) throw new Error(body.error || "Sign-up was not disabled.");
+  return body;
+}
 import { useAdmin } from "@/components/admin/context";
 import { banChecklist, suspensionNoteError, type BanRow } from "@/lib/signup/flow";
 import { Button, Field, Notice } from "@/components/ui";
@@ -55,7 +72,7 @@ export function SignupSuspension({
     try {
       const result = enable
         ? await adminReenableSignup(supabase, { clientId, note })
-        : await adminDisableSignup(supabase, { clientId, note });
+        : await disableSignup(supabase, clientId, note);
       const nextBans = banChecklist(result.bans ?? result.still_banned);
       setBans(nextBans);
       setSuspended(!enable);

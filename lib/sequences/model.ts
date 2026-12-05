@@ -1,5 +1,7 @@
 /** Lead source sequences (0066). Client views never keep internal or vendor fields. */
 
+import { parseIntake, type PipelineIntake } from "@/lib/sequences/intake";
+
 export const SEQUENCES_LATER = "Lead pipelines arrive shortly";
 export const SAVE_CONFLICT = "someone else edited this, reload";
 export const WRONG_STATE = "That action does not fit the current state.";
@@ -112,6 +114,8 @@ export type SequenceCard = {
   start_mode: string | null;
   setting_up: boolean;
   setup_estimate: string | null;
+  /** Missing when the card was built before daily intake. The screen hides it. */
+  intake?: PipelineIntake;
 };
 
 export type SequenceComment = {
@@ -262,6 +266,7 @@ export function parseCard(value: unknown): SequenceCard | null {
     start_mode: text(row.start_mode) || text(record(row.settings)?.start_mode) || null,
     setting_up: row.setting_up === true,
     setup_estimate: text(row.setup_estimate) || null,
+    ...(Object.prototype.hasOwnProperty.call(row, "intake") ? { intake: parseIntake(row.intake) ?? undefined } : {}),
   };
 }
 

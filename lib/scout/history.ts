@@ -2,6 +2,37 @@ import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ScoutMessage } from "@/lib/scout/limiter";
 
+/** One page of chat, with assistant text redacted on the server. */
+export async function loadScoutHistory(input: {
+  token: string | null;
+  sessionId: string;
+  actAs: string | null;
+  limit?: number;
+  before?: string | null;
+}): Promise<{ data: unknown; error: { code?: string | null; message?: string | null; hint?: string | null } | null }> {
+  try {
+    const response = await fetch("/api/scout/history", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(input.token ? { Authorization: `Bearer ${input.token}` } : {}),
+      },
+      body: JSON.stringify({
+        sessionId: input.sessionId,
+        actAs: input.actAs,
+        limit: input.limit ?? 50,
+        before: input.before ?? null,
+      }),
+    });
+    const body = await response.json().catch(() => null) as { data?: unknown; error?: { code?: string | null; message?: string | null; hint?: string | null } } | null;
+    if (!response.ok) return { data: null, error: { message: "Scout could not open this chat.", code: String(response.status) } };
+    if (body?.error) return { data: null, error: body.error };
+    return { data: body?.data ?? null, error: null };
+  } catch {
+    return { data: null, error: { message: "Scout could not open this chat.", code: null } };
+  }
+}
+
 /** Off unless SCOUT_HISTORY_ENABLED is true or 1. Live stays on the browser transcript until 0076 is there. */
 export function scoutHistoryEnabled(env: Record<string, string | undefined> = process.env): boolean {
   const value = (env.SCOUT_HISTORY_ENABLED || "").trim().toLowerCase();
@@ -315,7 +346,7 @@ export async function recordAssistantTurn(input: {
   clientMsgId: string;
   content: string;
   suggestions?: string[];
-}): Promise<{ ok: boolean; duplicate?: boolean; closed?: boolean; message?: string }> {
+}): Promise<{ ok: boolean; duplicate?: boolean; closed?: boolean; message?: string; code?: string | null }> {
   const content = input.content.trim().slice(0, ASSISTANT_MESSAGE_MAX);
   if (!content || !isScoutSessionId(input.sessionId)) return { ok: true };
   const { data, error } = await input.supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.append, appendMessageArgs({
@@ -331,6 +362,6 @@ export async function recordAssistantTurn(input: {
     data,
   });
   if (!result.ok && result.code === "23505") return { ok: true, duplicate: true };
-  if (!result.ok) return { ok: false, closed: result.closed, message: result.message };
+  if (!result.ok) return { ok: false, closed: result.closed, message: result.message, code: result.code };
   return { ok: true, duplicate: result.data.duplicate === true };
 }
