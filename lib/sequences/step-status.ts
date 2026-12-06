@@ -6,7 +6,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
  *
  * The call is pipeline_step_status(p_sequence_id, p_act_as_session default null).
  * It returns { pipeline, steps, checked_at }. A staff key may arrive for staff
- * who are not acting as a client. The adapter drops it and never returns it.
+ * who are not acting as a client. pipeline.match_strictness may arrive too.
+ * The adapter drops both, and never returns the internal words.
  */
 export const PIPELINE_STEP_STATUS_FIELDS = {
   rpc: "pipeline_step_status",
@@ -48,7 +49,25 @@ export const PIPELINE_STEP_STATUS_FIELDS = {
   /** Other steps that show the same stage numbers. The ids are not rendered, and the counts are never added together. */
   sharesCountsWith: "shares_counts_with",
   lastActivityAt: "last_activity_at",
+  matchStrictness: "match_strictness",
 } as const;
+
+/**
+ * Keys and words that must never reach the client panel.
+ * match_strictness is an internal setting. Its values are not client copy.
+ */
+export const STEP_STATUS_STRIP = [
+  PIPELINE_STEP_STATUS_FIELDS.staff,
+  PIPELINE_STEP_STATUS_FIELDS.matchStrictness,
+  "strict",
+  "signals_only",
+  "events_only",
+] as const;
+
+const STRIPPED_WORDS = new RegExp(
+  `\\b(?:${STEP_STATUS_STRIP.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})\\b`,
+  "gi",
+);
 
 /** One read when the panel opens, then at most this often. */
 export const STEP_STATUS_REFRESH_MS = 60_000;
@@ -116,7 +135,13 @@ function unwrap(data: unknown): Record<string, unknown> | null {
 }
 
 function text(value: unknown): string {
-  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  if (typeof value !== "string") return "";
+  STRIPPED_WORDS.lastIndex = 0;
+  return value
+    .replace(STRIPPED_WORDS, "")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([,.])/g, "$1")
+    .trim();
 }
 
 function countValue(value: unknown): number | null {

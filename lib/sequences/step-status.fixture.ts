@@ -5,7 +5,7 @@
  * A staff key is included so the adapter can prove it is dropped.
  */
 
-const STAFF = { marker: "STAFF_ONLY_DETAIL" };
+const STAFF = { marker: "STAFF_ONLY_DETAIL", match_strictness: "strict" };
 
 function counts(partial: {
   entered?: number | null;
@@ -96,6 +96,7 @@ export const PIPELINE_STEP_STATUS_FIXTURE = {
     },
     enrolment: { on: true, text: "Leads are being added automatically." },
     leads: { total: 77, active: 69, unfit: 8, awaiting_start: 0, via_signals: 3, via_list: 74 },
+    match_strictness: "signals_only",
   },
   steps: [
     step({
@@ -201,7 +202,7 @@ export const PIPELINE_STEP_STATUS_FIXTURE = {
       counts_scope: "stage",
       shares_counts_with: ["roof_check"],
       last_activity_at: "2026-12-06T09:40:14.767987+00:00",
-      staff: STAFF,
+      staff: { marker: "STAFF_ONLY_DETAIL", match_strictness: "events_only" },
     }),
     step({
       order: 10,

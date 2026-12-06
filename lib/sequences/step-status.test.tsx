@@ -14,6 +14,7 @@ import { formatWhen } from "@/lib/format";
 import {
   PIPELINE_STEP_STATUS_FIELDS,
   STEP_STATUS_REFRESH_MS,
+  STEP_STATUS_STRIP,
   intakeTodayLine,
   isMissingStepStatusRpc,
   loadPipelineStepStatus,
@@ -160,6 +161,14 @@ test("the panel renders the QUAL-0002 header and the two amber stage steps", () 
   assert.match(panel, /55 leads at this stage are waiting at &quot;Check the site and power use&quot; first\./);
   assert.match(panel, /Looks into the company in more depth/);
   assert.equal(panel.includes(STAFF), false);
+  const raw = JSON.stringify(PIPELINE_STEP_STATUS_FIXTURE);
+  for (const word of ["match_strictness", "signals_only", "events_only", "strict"]) {
+    assert.equal(raw.includes(word), true, word);
+  }
+  const shown = `${JSON.stringify(view)}\n${panel}`.toLowerCase();
+  for (const word of STEP_STATUS_STRIP) {
+    assert.equal(shown.includes(word), false, word);
+  }
   assert.equal(panel.includes("waiting_on_other_step"), false);
   assert.equal(panel.includes("being_built"), false);
   assert.equal(panel.includes("site_check"), false);
@@ -196,6 +205,43 @@ test("the panel renders the QUAL-0002 header and the two amber stage steps", () 
   assert.match(built, /In progress/);
   assert.match(built, /0 passed/);
   assert.equal(built.includes("waiting"), false);
+});
+
+test("match_strictness is stripped even when it is the only text", () => {
+  const planted = parsePipelineStepStatus({
+    pipeline: {
+      colour: "amber",
+      headline: "signals_only",
+      match_strictness: "strict",
+      summary: { green: 0, amber: 1, red: 0, grey: 0 },
+      intake_today: 30,
+      daily_intake_limit: 50,
+      enrolment: { on: true, text: "events_only" },
+    },
+    steps: [{
+      order: 1,
+      label: "strict",
+      description: "match_strictness",
+      status_text: "signals_only",
+      colour: "amber",
+      counts: { passed: 1, held: 1 },
+    }],
+    staff: { match_strictness: "events_only" },
+  });
+  assert.ok(planted);
+  assert.equal(planted.headline, "");
+  assert.equal(planted.enrolmentText, "");
+  assert.equal(planted.steps[0].label, "Step");
+  assert.equal(planted.steps[0].statusText, "");
+  assert.equal(planted.steps[0].description, "");
+  const plantedHtml = html(createElement(PipelineStepStatusPanel, { view: planted }));
+  const shown = `${JSON.stringify(planted)}\n${plantedHtml}`.toLowerCase();
+  for (const word of STEP_STATUS_STRIP) {
+    assert.equal(shown.includes(word), false, word);
+  }
+  assert.match(plantedHtml, /In progress/);
+  assert.match(plantedHtml, /1 passed/);
+  assert.match(plantedHtml, /1 waiting/);
 });
 
 test("a real fault stays red and an unknown colour does not become red", () => {
