@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { useDesk } from "@/components/desk-provider";
 import { IntakeLine } from "@/components/sequences/intake-line";
+import { PipelineStepStatus } from "@/components/sequences/step-status";
 import { PipelineThread } from "@/components/sequences/pipeline-thread";
 import { SequenceCounts } from "@/components/sequences/sequence-counts";
 import { StepEditor } from "@/components/sequences/step-editor";
@@ -285,6 +286,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
           <p className="text-sm text-muted">Read only.</p>
         )}
       </header>
+      {card.sequence_id ? <PipelineStepStatus sequenceId={card.sequence_id} /> : null}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {notice ? <Notice tone="good">{notice}</Notice> : null}
       {showLiveBanner ? <Notice tone="warn">{LIVE_KEEPS_RUNNING}</Notice> : null}
