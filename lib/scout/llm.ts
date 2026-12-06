@@ -496,6 +496,11 @@ function speakableBlocks(blocks: Block[]): Block[] {
   return withoutThinking(blocks).filter((block) => block.type !== "text" || Boolean(block.text?.trim()));
 }
 
+/** A blank text block makes the next request fail, so the turn dies after the tool. */
+function historyBlocks(blocks: Block[]): Block[] {
+  return blocks.filter((block) => block.type !== "text" || Boolean(block.text?.trim()));
+}
+
 /** Append a note. Thinking blocks are passed back whole, signatures included, in their original order. */
 function withUserNote(conversation: unknown[], note: string, assistant?: Block[]): unknown[] {
   const next = assistant && assistant.length > 0 ? [...conversation, { role: "assistant", content: assistant }] : conversation;
@@ -687,6 +692,8 @@ export async function completeScout(input: {
     let emptyWordsRetried = false;
     let wordsPrompt = SPEAK_NOW;
     let draftNudged = false;
+    let oweDraftSpeech = false;
+    let forcedDraftSpeech = false;
     const deadlineAt = input.deadlineAt ?? Number.POSITIVE_INFINITY;
     const now = () => input.clock?.() ?? Date.now();
     const outOfTime = () => input.signal?.aborted === true || deadlineAt - now() < MIN_CALL_MS;
@@ -751,6 +758,13 @@ export async function completeScout(input: {
             tools: roundLog.map((item) => item.tools),
             text_lens: roundLog.map((item) => item.text_len),
           }));
+          if (oweDraftSpeech && !forcedDraftSpeech && !providerLimit && deadlineAt - now() >= MIN_CALL_MS) {
+            forcedDraftSpeech = true;
+            pendingWords = true;
+            wordsPrompt = SPEAK_NOW;
+            conversation = withUserNote(conversation, SPEAK_NOW);
+            continue;
+          }
           throw err;
         }
         roundLog.push({ tools: [], text_len: 0, words_only: wordsOnly, aborted: true, elapsed: Date.now() - startedAt });
@@ -798,6 +812,13 @@ export async function completeScout(input: {
       if (wordsOnly) {
         if (!lastText.trim()) {
           roundLog[roundLog.length - 1].empty_reason = emptyWordsReason(turn.blocks, turn.meta.stopReason);
+        }
+        if (!lastText.trim() && oweDraftSpeech && !forcedDraftSpeech && deadlineAt - now() >= MIN_CALL_MS) {
+          forcedDraftSpeech = true;
+          pendingWords = true;
+          wordsPrompt = SPEAK_NOW;
+          conversation = withUserNote(conversation, SPEAK_NOW, historyBlocks(turn.blocks));
+          continue;
         }
         if (!lastText.trim() && !emptyWordsRetried && deadlineAt - now() >= MIN_CALL_MS) {
           emptyWordsRetried = true;
@@ -853,20 +874,26 @@ export async function completeScout(input: {
       }
       if (finish === "cancelled") break;
       const left = deadlineAt - now();
+      const drafted = turn.tools.some((tool) => tool.name === "update_draft" || tool.name === "submit_sequences");
+      const stopForTool = turn.meta.stopReason === "tool_use" || turn.tools.length > 0;
+      if (!saved && drafted && !lastText.trim()) oweDraftSpeech = true;
       if (saved && !needsWords && !mustFix) {
         finish = "saved";
         break;
       }
-      if (!lastText.trim() && left < MIN_CALL_MS) {
+      if (!lastText.trim() && left < MIN_CALL_MS && !(oweDraftSpeech && !forcedDraftSpeech)) {
         if (!lastText.trim()) lastText = outOfTime() ? TIME_CAP_REPLY : EMPTY_REPLY;
         finish = outOfTime() ? "time_budget" : "empty_reply";
         break;
       }
       const canTool = roomForToolRound(now(), deadlineAt);
-      const drafted = turn.tools.some((tool) => tool.name === "update_draft" || tool.name === "submit_sequences");
       if (mustFix) {
         pendingWords = false;
         results.push({ type: "text", text: FIX_THEN_SPEAK });
+      } else if (!lastText.trim() && (drafted || stopForTool && !canTool)) {
+        pendingWords = true;
+        wordsPrompt = needsWords ? SPEAK_AFTER_ISSUES : SPEAK_NOW;
+        results.push({ type: "text", text: wordsPrompt });
       } else if (!lastText.trim() && canTool && !drafted && !needsWords) {
         pendingWords = false;
       } else if (needsWords || !lastText.trim()) {
@@ -876,8 +903,8 @@ export async function completeScout(input: {
           results.push({ type: "text", text: wordsPrompt });
         }
       }
-      if (!canTool && !lastText.trim()) pendingWords = true;
-      conversation = [...conversation, { role: "assistant", content: turn.blocks }, { role: "user", content: results }];
+      if (!mustFix && (oweDraftSpeech || !canTool) && !lastText.trim()) pendingWords = true;
+      conversation = [...conversation, { role: "assistant", content: historyBlocks(turn.blocks) }, { role: "user", content: results }];
     }
     console.info(JSON.stringify({
       event: "scout_model",

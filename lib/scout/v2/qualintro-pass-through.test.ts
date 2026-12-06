@@ -1149,6 +1149,76 @@ test("a text-less tool round can call another tool while time remains", async ()
   assert.equal(reply, "Here is the draft.");
 });
 
+test("update_draft with no text still gets a reply after an empty end_turn", async () => {
+  const choices: Array<string | undefined> = [];
+  let blanks = 0;
+  const reply = await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-opus-5-5",
+    system: "sys",
+    messages: [{ role: "user", content: "Yes, sort that" }],
+    deadlineAt: Date.now() + 100_000,
+    tools: [{ name: "update_draft", input_schema: { type: "object" } }],
+    onTool: async () => ({ ok: true, shown: true, issues: ["One feed is still being set up."] }),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { tool_choice?: { type?: string }; messages?: unknown };
+      choices.push(body.tool_choice?.type);
+      const encoded = JSON.stringify(body.messages ?? []);
+      if (encoded.includes('"text":" "') || encoded.includes('"text":""')) blanks += 1;
+      if (choices.length === 1) {
+        return new Response(JSON.stringify({
+          content: [
+            { type: "text", text: " " },
+            { type: "tool_use", id: "toolu_draft", name: "update_draft", input: { client_label: "Care homes" } },
+          ],
+          stop_reason: "tool_use",
+        }), { headers: { "content-type": "application/json" } });
+      }
+      if (choices.length === 2) {
+        return new Response(JSON.stringify({ content: [], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "I've updated the draft." }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(blanks, 0);
+  assert.equal(choices[1], "none");
+  assert.equal(choices[2], "none");
+  assert.equal(reply, "I've updated the draft.");
+});
+
+test("a rejected follow-up after update_draft still gets one text round", async () => {
+  let calls = 0;
+  const reply = await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-opus-5-5",
+    system: "sys",
+    messages: [{ role: "user", content: "please submit, and fix the order yourself" }],
+    deadlineAt: Date.now() + 100_000,
+    tools: [{ name: "update_draft", input_schema: { type: "object" } }],
+    onTool: async () => ({ ok: true, shown: true }),
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(JSON.stringify({
+          content: [{ type: "tool_use", id: "toolu_draft", name: "update_draft", input: { client_label: "Care homes" } }],
+          stop_reason: "tool_use",
+        }), { headers: { "content-type": "application/json" } });
+      }
+      if (calls === 2) {
+        return new Response(JSON.stringify({
+          type: "error",
+          error: { type: "invalid_request_error", message: "text content blocks must be non-empty" },
+        }), { status: 400, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "I've updated the draft." }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(calls, 3);
+  assert.equal(reply, "I've updated the draft.");
+});
+
 test("a search cap keeps the same tools and returns the thinking block unchanged", async () => {
   const lists: string[][] = [];
   let signature = "";

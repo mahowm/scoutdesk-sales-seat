@@ -437,6 +437,21 @@ test("staff can adjust a live lead pipeline, and the locked line stays only when
   assert.match(fromDraft, /Effective: Open\. Source: From this draft\./);
   assert.match(fromDraft, /Effective: Strict \(all required steps connected\)\. Source: Set by staff\./);
   assert.equal(fromDraft.includes("Source: set on this version"), false);
+
+  const requested = renderToStaticMarkup(
+    <MatchStrictnessControl
+      settings={{ pipeline_settings: { match_strictness: "strict" } }}
+      internal={{}}
+      versionStatus="changes_requested"
+      canEdit
+      onSaveDraft={async () => {
+        throw new Error("no save");
+      }}
+    />,
+  );
+  assert.match(requested, /Strictness can be changed once there(?:'|&#x27;)s a draft or a live version\./);
+  assert.equal(requested.includes("Save on this draft"), false);
+  assert.equal(requested.includes("<select"), false);
 });
 
 test("the live setter sends the reason and null to clear", async () => {
@@ -517,8 +532,8 @@ test("a draft strictness change uses the draft setter and then the returned vers
   assert.equal(draftStrictnessError({ code: "22023", message: "reason too short" }), "A reason needs at least 5 characters.");
   assert.equal(draftStrictnessError({ code: "22023", message: "bad value" }), "That choice was not accepted.");
   assert.equal(draftStrictnessError({ code: "P0002", message: "missing" }), "That lead pipeline could not be found.");
-  assert.equal(draftStrictnessError({ code: "55000", message: "no", hint: "no_draft_version" }), "This lead pipeline has no draft to change.");
-  assert.equal(draftStrictnessError({ code: "55000", message: "archived in the message", hint: "no_draft_version" }), "This lead pipeline has no draft to change.");
+  assert.equal(draftStrictnessError({ code: "55000", message: "no", hint: "no_draft_version" }), "Strictness can be changed once there's a draft or a live version.");
+  assert.equal(draftStrictnessError({ code: "55000", message: "archived in the message", hint: "no_draft_version" }), "Strictness can be changed once there's a draft or a live version.");
   assert.equal(draftStrictnessError({ code: "55000", message: "no", hint: "pipeline_archived" }), "This lead pipeline is archived.");
   const pending = draftVersionSettings({
     draft_version: {

@@ -15,6 +15,8 @@ export type { MatchStrictness };
 
 export const LIVE_PIPELINE_DRAFT_LINE = "Changes to a live lead pipeline go into a new draft for approval.";
 
+export const STRICTNESS_NEEDS_VERSION = "Strictness can be changed once there's a draft or a live version.";
+
 export const STAFF_STRICT_KEPT_LINE = "Staff set this. A Scout draft cannot replace it.";
 
 export const MATCH_STRICTNESS_CHOICES: ReadonlyArray<{
@@ -316,9 +318,14 @@ export function showLiveDraftLine(versionStatus: string, canAdjustLive: boolean)
   return LIVE_VERSIONS.has(versionStatus) && !canAdjustLive;
 }
 
-/** The version on screen is a draft, so its own value is the draft strictness. */
+/** The version on screen is a draft the setter can update in place. changes_requested is not that draft. */
 export function showDraftMatchEditor(versionStatus: string): boolean {
-  return DRAFT_VERSIONS.has(versionStatus);
+  return versionStatus === "draft";
+}
+
+/** A changes-requested version with neither a draft nor a live version cannot take a strictness change. */
+export function strictnessNeedsVersion(versionStatus: string, canAdjustLive: boolean): boolean {
+  return versionStatus === "changes_requested" && !canAdjustLive;
 }
 
 /** Live adjustment, including when this screen is the draft of a live lead pipeline. */
@@ -392,7 +399,7 @@ export function draftStrictnessError(error: { code?: string | null; message?: st
   if (code === "P0002") return "That lead pipeline could not be found.";
   if (code === "55000") {
     if (hint === "pipeline_archived") return "This lead pipeline is archived.";
-    if (hint === "no_draft_version") return "This lead pipeline has no draft to change.";
+    if (hint === "no_draft_version") return STRICTNESS_NEEDS_VERSION;
     if (/archiv/i.test(detail)) return "This lead pipeline is archived.";
     return "This lead pipeline has no draft to change.";
   }

@@ -266,8 +266,18 @@ export function SequenceReview({ versionId }: { versionId: string }) {
             if (!sequenceId) throw new Error("That lead pipeline could not be found.");
             const returned = await setDraftMatchStrictness(supabase, { sequenceId, value, reason });
             const written = parseDraftMatchWrite(returned);
-            if (written?.version != null) setExpectedVersion(written.version);
             await load();
+            if (written?.version != null) setExpectedVersion(written.version);
+            if (written) {
+              setSettings((current) => {
+                const pipeline = current.pipeline_settings && typeof current.pipeline_settings === "object"
+                  ? { ...(current.pipeline_settings as Record<string, unknown>) }
+                  : {};
+                if (written.after) pipeline.match_strictness = written.after;
+                else delete pipeline.match_strictness;
+                return { ...current, pipeline_settings: pipeline };
+              });
+            }
             setMessage(value === null ? "Draft choice cleared." : "Saved on this draft.");
           }}
         />

@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Button, Field } from "@/components/ui";
 import {
   LIVE_PIPELINE_DRAFT_LINE,
+  STRICTNESS_NEEDS_VERSION,
   MATCH_STRICTNESS_CHOICES,
   STAFF_STRICT_KEPT_LINE,
   adjustmentNote,
@@ -16,6 +17,7 @@ import {
   showDraftMatchEditor,
   showLiveDraftLine,
   showLiveMatchEditor,
+  strictnessNeedsVersion,
   type MatchStrictness,
   type StaffMatchStatus,
 } from "@/lib/admin/match-strictness";
@@ -58,7 +60,8 @@ export function MatchStrictnessControl({
   const showDraft = draftRecord != null && (onDraft || draftSettings != null);
   const showLive = showLiveMatchEditor(versionStatus, canAdjustLive);
   const liveLine = showLiveDraftLine(versionStatus, canAdjustLive);
-  const readOnly = !showLive && !showDraft;
+  const needsVersion = strictnessNeedsVersion(versionStatus, canAdjustLive) && !showDraft && !showLive;
+  const readOnly = !showLive && !showDraft && !needsVersion;
   const readOnlyValue = live && !onDraft ? live.value : draftView.value;
   const readOnlySource = live && !onDraft ? live.sourceLabel : draftView.sourceLabel;
 
@@ -91,6 +94,7 @@ export function MatchStrictnessControl({
           onCommit={onSaveDraft}
         />
       ) : null}
+      {needsVersion ? <p className="text-sm">{STRICTNESS_NEEDS_VERSION}</p> : null}
       {readOnly ? (
         <div className="card grid gap-3 p-4">
           <p className="text-sm">Effective: {matchStrictnessLabel(readOnlyValue)}. Source: {readOnlySource}.</p>
