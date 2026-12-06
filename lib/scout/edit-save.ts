@@ -72,7 +72,13 @@ export function isVersionConflict(error: { code?: string | null; message?: strin
   return code === "PT409" || code === "409" || /\bPT409\b/.test(message);
 }
 
-type RpcError = { code?: string | null; message?: string | null } | null;
+type RpcError = { code?: string | null; message?: string | null; details?: string | null; hint?: string | null } | null;
+
+/** The engine sentence, including the detail field PostgREST keeps beside message. */
+export function rpcErrorText(error: RpcError, fallback: string): string {
+  const parts = [error?.message, error?.details, error?.hint].map((item) => item?.trim() || "").filter(Boolean);
+  return parts.join(" ") || fallback;
+}
 type Rpc = (name: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: RpcError }>;
 
 export function versionIdFromSave(data: unknown, fallback: string | null): string {
@@ -128,8 +134,7 @@ export async function saveEditDraft(
   }
   if (isVersionConflict(saved.error)) return { data: saved.data, versionId: "", conflict: true, error: EDIT_CONFLICT_LINE };
   if (saved.error) {
-    const message = saved.error.message?.trim() || "The lead pipeline was not saved.";
-    return { data: saved.data, versionId: "", conflict: false, error: message };
+    return { data: saved.data, versionId: "", conflict: false, error: rpcErrorText(saved.error, "The lead pipeline was not saved.") };
   }
   const versionId = versionIdFromSave(saved.data, fallback);
   if (!versionId) return { data: saved.data, versionId: "", conflict: false, error: "The lead pipeline was not saved." };

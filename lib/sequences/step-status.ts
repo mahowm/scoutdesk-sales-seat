@@ -139,6 +139,8 @@ function text(value: unknown): string {
   STRIPPED_WORDS.lastIndex = 0;
   return value
     .replace(STRIPPED_WORDS, "")
+    .replace(/\bsequences\b/gi, "lead pipelines")
+    .replace(/\bsequence\b/gi, "lead pipeline")
     .replace(/\s{2,}/g, " ")
     .replace(/\s+([,.])/g, "$1")
     .trim();

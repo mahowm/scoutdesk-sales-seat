@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { anthropicBody } from "@/lib/scout/llm";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ScoutMarkdown } from "@/components/sequences/scout-markdown";
+import { anthropicBody, anthropicCachePrefix } from "@/lib/scout/llm";
 import { EDIT_CONFLICT_LINE, draftVersionFromStart, editDraftArgs, prepareEditDefinition, saveEditDraft, saveRoute } from "@/lib/scout/edit-save";
 import { mapRunnability } from "@/lib/scout/v2/pipeline-settings";
 import { memoryStore } from "@/lib/scout/idempotency";
@@ -19,6 +22,8 @@ import {
   clientChangeNote,
   continueBlockedLine,
   continuationWelcome,
+  quotedChangeNote,
+  withShownWelcome,
   openChangeRequestFrom,
   editingLines,
   liveChatPlan,
@@ -318,6 +323,24 @@ test("an edit chat saves the draft, keeps step keys, and says so plainly on a se
   assert.equal(opened.ok && opened.openChange?.decision_note, "Please add hiring.");
   const welcome = opened.ok ? continuationWelcome([], opened.openChange) : null;
   assert.match(welcome?.line || "", /Please add hiring/);
+  const stopped = continuationWelcome([], openChangeRequestFrom({ decision_note: "No change needed." }));
+  assert.equal(stopped.line.includes(`.".`), false);
+  assert.match(stopped.line, /"No change needed"\. Shall I sort that first\?/);
+  assert.equal(quotedChangeNote("Please add hiring"), `"Please add hiring".`);
+  const shown = withShownWelcome([{ role: "user", content: "Yes, please sort that" }], stopped.line);
+  assert.equal(shown[1]?.role, "assistant");
+  assert.match(shown[1]?.content || "", /No change needed/);
+  assert.match(shown[2]?.content || "", /sort that/);
+  const fenced = threadMessageText("Here is the change.\n\n**Ready**\n- one more\n```scoutdraft\n{\"name\":\"Roof\"}\n```");
+  assert.equal(fenced.includes("scoutdraft"), false);
+  assert.equal(fenced.includes("Roof"), false);
+  assert.match(fenced, /\*\*Ready\*\*/);
+  assert.match(fenced, /- one more/);
+  const rendered = renderToStaticMarkup(createElement(ScoutMarkdown, { text: fenced }));
+  assert.match(rendered, /<strong>Ready<\/strong>/);
+  assert.match(rendered, /<li>one more<\/li>/);
+  assert.equal(rendered.includes("**"), false);
+  assert.equal(rendered.includes("scoutdraft"), false);
   assert.equal((welcome?.line || "").includes("copy"), false);
   assert.equal((welcome?.line || "").includes("changes_requested"), false);
   assert.equal(clientChangeNote("Please add hiring."), "Please add hiring.");
@@ -363,11 +386,23 @@ test("the playbook block stays identical and the pipeline snapshot is trimmed on
     stream: false,
   });
   const systemA = bodyA.system as Array<{ text: string; cache_control?: { type: string } }>;
-  const systemB = bodyB.system as Array<{ text: string }>;
+  const systemB = bodyB.system as Array<{ text: string; cache_control?: { type: string } }>;
   assert.equal(systemA[0].text, systemB[0].text);
   assert.equal(systemA[0].cache_control?.type, "ephemeral");
+  assert.equal(systemA[1].text, systemB[1]?.text);
+  assert.equal(systemA[1].text.includes("PIPELINE CONTEXT"), true);
+  assert.equal(systemA[1].text.includes("Ada"), false);
   // Opus 5.5 caches a prefix of at least 512 tokens. One English word is at least one token.
   assert.ok(systemA[0].text.trim().split(/\s+/).length >= 512);
+  assert.equal(anthropicCachePrefix(bodyA, 1), anthropicCachePrefix(bodyB, 1));
+  const lastA = (bodyA.messages as Array<{ content: Array<{ text?: string; cache_control?: unknown }> }>)[0].content;
+  const lastB = (bodyB.messages as Array<{ content: Array<{ text?: string; cache_control?: unknown }> }>)[2].content;
+  assert.equal(lastA[lastA.length - 1].cache_control, undefined);
+  assert.equal(lastB[lastB.length - 1].cache_control, undefined);
+  assert.equal(lastA[lastA.length - 1].text?.includes("Ada"), true);
+  assert.equal(lastB[lastB.length - 1].text?.includes("Bea"), true);
+  assert.equal(cacheSpots(bodyA).length <= 4, true);
+  assert.equal(cacheSpots(bodyB).length <= 4, true);
   assert.equal(JSON.stringify(bodyA.tools, (key, value) => (key === "cache_control" ? undefined : value)), JSON.stringify(bodyB.tools, (key, value) => (key === "cache_control" ? undefined : value)));
   assert.equal(cacheSpots(bodyA).length, 4);
   assert.equal(cacheSpots(bodyB).length, 4);

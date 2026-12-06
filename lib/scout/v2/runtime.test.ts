@@ -721,6 +721,7 @@ test("contact lookup is placed after qualify, and the order error is not client 
   assert.ok((contacts?.position ?? 0) < (steps.find((step) => step.type === "email_draft")?.position ?? 0));
   assert.equal(steps.findIndex((step) => step.type === "qualify") < steps.findIndex((step) => step.type === "find_contacts"), true);
   assert.equal(contactOrderRejected("step f_people looks up paid contact details before the qualify step"), true);
+  assert.equal(contactOrderRejected("step g_contacts looks up paid contact details before the qualify step. Move find_contacts after qualify."), true);
   assert.equal(contactOrderRejected("start_mode must be event_led or audience_led."), false);
   const prompt = buildV2SystemPrompt({ context: { client: { name: "North" } }, websiteSummary: "" });
   assert.match(prompt, /Never put find_contacts/);

@@ -11,6 +11,7 @@ import {
   liveMatchReasonIssue,
   matchStrictnessArgs,
   matchStrictnessCanSave,
+  draftMatchSaveError,
   matchStrictnessDefinition,
   matchStrictnessEditorMode,
   matchStrictnessError,
@@ -87,6 +88,20 @@ test("a draft save writes only match_strictness and leaves every other key", () 
   assert.equal(matchStrictnessReasonIssue(""), "A reason is required.");
   assert.equal(matchStrictnessReasonIssue("  "), "A reason is required.");
   assert.equal(matchStrictnessReasonIssue("Client asked"), null);
+});
+
+test("a draft strictness save shows the step-order sentence and does not call the live setter", () => {
+  const sentence = "step g_contacts looks up paid contact details before the qualify step. Move find_contacts after qualify.";
+  assert.equal(draftMatchSaveError({ code: "22023", message: sentence }), sentence);
+  assert.equal(draftMatchSaveError({ code: "22023", message: "", details: sentence }), sentence);
+  assert.match(draftMatchSaveError({ code: "P0002", message: "not found" }), /could not be found/);
+  assert.equal(matchStrictnessDefinition({
+    versionStatus: "live",
+    canEdit: true,
+    steps: [step],
+    settings: stored,
+    value: "strict",
+  }), null);
 });
 
 test("a live or approved version produces no definition to write", () => {

@@ -41,8 +41,9 @@ import { withCoverageSnapshot } from "@/lib/scout/v2/coverage";
 import { mirrorEmptyProfileFields } from "@/lib/scout/v2/profile-mirror";
 import { readExplicitPipelineSettings } from "@/lib/scout/v2/pipeline-settings";
 import { scoutPromptParts, withClientProfile } from "@/lib/scout/v2/prompt";
+import { continuationWelcome, withShownWelcome } from "@/lib/sequences/thread";
 import { contextWithoutPipeline, editTargetFromContext, type PipelineContextMemory, resolvePipelineSnapshot, sessionPurpose, sessionPurposeFromList } from "@/lib/scout/v2/pipeline-context";
-import { EDIT_CONFLICT_LINE, draftVersionFromStart, prepareEditDefinition, saveEditDraft, saveRoute } from "@/lib/scout/edit-save";
+import { EDIT_CONFLICT_LINE, draftVersionFromStart, prepareEditDefinition, rpcErrorText, saveEditDraft, saveRoute } from "@/lib/scout/edit-save";
 import { buildV2Tools } from "@/lib/scout/v2/tools";
 import { getServerSeqVocabulary } from "@/lib/scout/v2/provider-fallback";
 import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
@@ -182,7 +183,7 @@ export function clientWantsDraft(text: string): boolean {
 function fixBeforeSaving(message: string): string {
   const detail = message.trim();
   if (/^fix before saving/i.test(detail)) return detail;
-  return `Fix before saving: move the contact lookup to after the fit step. ${detail}`.trim();
+  return `Fix before saving: ${detail}`.trim();
 }
 
 function stubReply(messages: ScoutMessage[]): string {
@@ -258,7 +259,7 @@ async function saveHandoff(
         created = await supabase.schema("sales").rpc("scout_create_sequence", argsFor(payload));
       }
       if (created.error) {
-        const message = typeof created.error.message === "string" ? created.error.message : "";
+        const message = rpcErrorText(created.error, "");
         throw new Error(contactOrderRejected(message) ? fixBeforeSaving(message) : (message || "The lead pipeline was not saved."));
       }
       versionId = typeof asRecord(created.data)?.version_id === "string" ? asRecord(created.data)?.version_id as string : "";
@@ -282,7 +283,7 @@ async function saveHandoff(
       p_act_as_session: actAs,
     });
     let sent = await submit(item.versionId);
-    if (sent.error && contactOrderRejected(sent.error.message)) {
+    if (sent.error && contactOrderRejected(rpcErrorText(sent.error, ""))) {
       if (edit) {
         const again = await saveEditDraft(
           (name, args) => Promise.resolve(supabase.schema("sales").rpc(name, args)),
@@ -303,7 +304,7 @@ async function saveHandoff(
       }
     }
     if (sent.error) {
-      const message = typeof sent.error.message === "string" ? sent.error.message : "";
+      const message = rpcErrorText(sent.error, "");
       const note = runnabilitySubmitNote(sent.error);
       if (!note) {
         submitted = false;
@@ -338,6 +339,7 @@ type ScoutReady = {
   editVersionId?: string | null;
   editSequenceId?: string;
   decisionNote?: string;
+  continuationLine?: string;
   jobId?: string;
   stickyPlaybook: "v1" | "v2" | null;
   draft: unknown;
@@ -423,6 +425,7 @@ export async function openScoutTurn(input: {
     editVersionId: typeof body.editVersionId === "string" ? body.editVersionId : null,
     editSequenceId: typeof body.editSequenceId === "string" ? body.editSequenceId : "",
     decisionNote: typeof body.decisionNote === "string" ? body.decisionNote.slice(0, 2000) : "",
+    continuationLine: typeof body.continuationLine === "string" ? body.continuationLine.slice(0, 2000) : "",
     callRequest: callRequestEnabled(input.env),
     env: input.env,
     websiteMemory: input.websiteMemory,
@@ -672,7 +675,14 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       openChangeNote: ready.decisionNote ? guardClientText(ready.decisionNote).text : "",
     })
     : `${buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest })}${historyOn ? `\n\n${HISTORY_DATA_NOTE}` : ""}`;
-  const modelMessages = messagesForModel(messages.length > 0 ? messages : [{ role: "user" as const, content: playbook === "v2" ? "The client has just opened Talk to Scout. Send your first message now." : OPENING }]);
+  const shownWelcome = ready.continuationLine?.trim()
+    || (ready.decisionNote?.trim()
+      ? continuationWelcome([], { version: null, version_id: null, decision_note: ready.decisionNote, review_reason: null, decided_at: null }).line
+      : "");
+  const modelMessages = withShownWelcome(
+    messagesForModel(messages.length > 0 ? messages : [{ role: "user" as const, content: playbook === "v2" ? "The client has just opened Talk to Scout. Send your first message now." : OPENING }]),
+    shownWelcome,
+  );
   const attachSession = historyOn ? ready.sessionId : null;
   let liveDraft: ScoutDraft | null = storedDraft;
   let lastDefinition: HandoffSequence | null = homework?.sequence ?? null;

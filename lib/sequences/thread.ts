@@ -1,3 +1,5 @@
+import { splitStoredDraft } from "@/lib/scout/v2/draft";
+
 const LONDON = "Europe/London";
 
 export type ThreadVersion = {
@@ -203,9 +205,10 @@ export function sessionDivider(session: ThreadSession, index: number): string {
   return [`Chat ${index + 1}`, londonDay(session.created_at), who, version, versionChip(session.version)].filter(Boolean).join(" · ");
 }
 
-/** Past chats are text. A suggestions fence is not a button. */
+/** Past chats are text. A suggestions fence is not a button, and a draft fence is not shown raw. */
 export function threadMessageText(content: string): string {
-  return content.replace(/```suggestions[\s\S]*?```/gi, "").trim();
+  const withoutSuggestions = content.replace(/```suggestions[\s\S]*?```/gi, "");
+  return splitStoredDraft(withoutSuggestions).reply.trim();
 }
 
 export function threadSections(thread: PipelineThreadView): ThreadSection[] {
@@ -267,6 +270,12 @@ export function clientChangeNote(note: string | null | undefined): string | null
   return cleaned || null;
 }
 
+/** One full stop after the quote, even when the staff note already ends with one. */
+export function quotedChangeNote(note: string): string {
+  const body = note.replace(/[.?!…]+$/u, "").trim();
+  return `"${body}".`;
+}
+
 export function openChangeRequestFrom(value: unknown): OpenChangeRequest | null {
   const row = asRecord(value);
   if (!row) return null;
@@ -291,7 +300,7 @@ export function continuationWelcome(sessions: ThreadSession[], openChange?: Open
   const note = clientChangeNote(openChange?.decision_note) || clientChangeNote(openChangeNote(sessions));
   if (note) {
     return {
-      line: `Welcome back. Our team asked for a change: "${note}". Shall I sort that first?`,
+      line: `Welcome back. Our team asked for a change: ${quotedChangeNote(note)} Shall I sort that first?`,
       chips: [...CHANGE_CHIPS],
     };
   }
@@ -335,6 +344,19 @@ export function startEditOutcome(input: {
     }) : [],
     openChange: openChangeRequestFrom(row?.open_change_request),
   };
+}
+
+/** The welcome is already on screen. Put it in the model context once, ahead of the client's reply. */
+export function withShownWelcome(messages: Array<{ role: "user" | "assistant"; content: string }>, welcome: string): Array<{ role: "user" | "assistant"; content: string }> {
+  const line = welcome.trim();
+  if (!line) return messages;
+  const snippet = line.slice(0, 80);
+  if (messages.some((item) => item.content.includes(snippet))) return messages;
+  return [
+    { role: "user", content: "The client is continuing this lead pipeline. The next message is already on screen. Answer what they say next, and do not repeat that message." },
+    { role: "assistant", content: line },
+    ...messages,
+  ];
 }
 
 export function liveChatPlan(

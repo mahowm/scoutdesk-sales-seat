@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { matchStrictnessArgs, matchStrictnessError, type MatchStrictness } from "@/lib/admin/match-strictness";
+import { draftMatchSaveError, matchStrictnessArgs, matchStrictnessError, type MatchStrictness } from "@/lib/admin/match-strictness";
 import { dailyIntakeLimitArgs, intakeLimitError } from "@/lib/sequences/intake";
 import { salesStaffCall, SequenceError } from "@/lib/sequences/api";
 
@@ -118,13 +118,15 @@ export function staffResumeSequence(supabase: SupabaseClient, sequenceId: string
   return salesStaffCall(supabase, "resume_sequence", { p_sequence_id: sequenceId, p_note: note || null });
 }
 
-export function staffSaveDraft(
+export async function staffSaveDraft(
   supabase: SupabaseClient,
   input: { sequenceId: string; expectedVersion: number; definition: Record<string, unknown> },
 ) {
-  return salesStaffCall(supabase, "save_sequence_draft", {
+  const { data, error } = await supabase.schema("sales").rpc("save_sequence_draft", {
     p_sequence_id: input.sequenceId,
     p_definition: input.definition,
     p_expected_version: input.expectedVersion,
   });
+  if (error) throw new SequenceError(draftMatchSaveError(error), error.code);
+  return data;
 }

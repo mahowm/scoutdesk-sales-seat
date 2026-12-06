@@ -4,7 +4,7 @@
  */
 
 import { formatWhen } from "@/lib/format";
-import { definitionForSave, type SequenceStep } from "@/lib/sequences/model";
+import { definitionForSave, sequenceErrorText, type SequenceStep } from "@/lib/sequences/model";
 import {
   DEFAULT_MATCH_STRICTNESS,
   MATCH_STRICTNESS_FIELD,
@@ -292,6 +292,22 @@ export function matchStrictnessArgs(input: {
     p_value: input.value,
     p_reason: input.reason.trim(),
   };
+}
+
+/**
+ * A draft save still replaces the whole version, so a step-order check can reject it.
+ * 0155's setter only adjusts a live version, and returns 55000 when there is none.
+ * Show the engine sentence instead of pretending the choice itself was rejected.
+ */
+export function draftMatchSaveError(error: { code?: string | null; message?: string | null; details?: string | null; hint?: string | null } | null): string {
+  const message = error?.message?.trim() || "";
+  const details = error?.details?.trim() || "";
+  const hint = error?.hint?.trim() || "";
+  const combined = [message, details, hint].filter(Boolean).join(" ");
+  if (/paid contact|before the qualify step|find_contacts|contact_before_fit/i.test(combined)) {
+    return message || details || "Move the contact lookup to after the fit step, then save again.";
+  }
+  return sequenceErrorText(error?.code, message || details || null);
 }
 
 /** Plain text for the four setter errors. No function names. */

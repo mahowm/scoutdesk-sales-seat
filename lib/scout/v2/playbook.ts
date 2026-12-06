@@ -61,7 +61,6 @@ export function shouldSetHomework(stale: boolean, job: { phase?: string; status?
 export function jobPollDecision(job: { status?: string; phase?: string; reply?: string; blocking?: string; draft?: unknown }): "wait" | "reply" | "failed" {
   if (job.status === "done" || job.status === "error") {
     const reply = scoutJobReply(job.reply);
-    if (job.status === "done" && job.draft) return "reply";
     if ((!reply || isFailedReply(reply)) && !(job.blocking || "").trim()) return "failed";
     return "reply";
   }
