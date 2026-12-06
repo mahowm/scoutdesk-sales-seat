@@ -1,6 +1,13 @@
 import { formatWhen } from "@/lib/format";
 import { isMissingSequenceRpc } from "@/lib/sequences/model";
 
+/** Where staff get a key. Steps are plain text, never HTML. */
+export type KeySource = {
+  url: string;
+  steps: string;
+  steps_list: string[];
+};
+
 /** A registered key name. The value is never part of this shape. */
 export type ConnectorSecretRow = {
   secret_name: string;
@@ -8,6 +15,11 @@ export type ConnectorSecretRow = {
   required: boolean;
   set: boolean;
   updated_at: string | null;
+  settable: boolean;
+  key_source_url: string | null;
+  key_source_steps: string;
+  key_source_steps_list: string[];
+  shared_with: string[];
 };
 
 export type ConnectorWithSecrets = {
@@ -15,6 +27,8 @@ export type ConnectorWithSecrets = {
   connector_name: string;
   connection_status: string;
   all_required_set: boolean;
+  key_source: KeySource | null;
+  key_source_missing: boolean;
   secrets: ConnectorSecretRow[];
 };
 
@@ -86,6 +100,8 @@ export type ConnectorCard = {
   connector_name: string;
   connection_status: string;
   all_required_set: boolean | null;
+  key_source: KeySource | null;
+  key_source_missing: boolean;
   secrets: ConnectorSecretRow[];
   auto: ConnectorAutoRow | null;
 };
@@ -153,6 +169,63 @@ function optionalNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function plainLines(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => (typeof item === "string" ? [item.trim()] : [])).filter(Boolean);
+}
+
+function parseSharedWith(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const names: string[] = [];
+  for (const item of value) {
+    if (typeof item === "string") {
+      const name = item.trim();
+      if (name) names.push(name);
+      continue;
+    }
+    const row = asRecord(item);
+    const name = text(row?.connector_name) || text(row?.name);
+    if (name) names.push(name);
+  }
+  return names;
+}
+
+function parseSteps(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** Known fields only. A value, if one is ever returned, is dropped. Absent settable stays editable. */
+export function parseSecretRow(value: unknown): ConnectorSecretRow | null {
+  const secret = asRecord(value);
+  const secretName = text(secret?.secret_name);
+  if (!secret || !secretName) return null;
+  const steps = parseSteps(secret.key_source_steps);
+  const stepsList = plainLines(secret.key_source_steps_list);
+  return {
+    secret_name: secretName,
+    label: text(secret.label) || secretName,
+    required: flag(secret.required),
+    set: flag(secret.set),
+    updated_at: optionalText(secret.updated_at),
+    settable: secret.settable !== false,
+    key_source_url: optionalText(secret.key_source_url),
+    key_source_steps: steps,
+    key_source_steps_list: stepsList.length > 0 ? stepsList : steps.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+    shared_with: parseSharedWith(secret.shared_with),
+  };
+}
+
+function parseKeySource(value: unknown): KeySource | null {
+  const row = asRecord(value);
+  if (!row) return null;
+  const url = optionalText(row.url) ?? "";
+  const steps = parseSteps(row.steps);
+  const stepsList = plainLines(row.steps_list);
+  const list = stepsList.length > 0 ? stepsList : steps.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (!url && list.length === 0) return null;
+  return { url, steps, steps_list: list };
+}
+
 /** Known fields only. A value, if one is ever returned, is dropped. */
 export function parseConnectorSecrets(value: unknown): ConnectorSecretsPayload {
   const row = asRecord(value);
@@ -162,25 +235,17 @@ export function parseConnectorSecrets(value: unknown): ConnectorSecretsPayload {
     const entry = asRecord(item);
     const connectorCode = text(entry?.connector_code);
     if (!entry || !connectorCode) continue;
-    const secrets: ConnectorSecretRow[] = [];
-    const secretList = Array.isArray(entry.secrets) ? entry.secrets : [];
-    for (const secretItem of secretList) {
-      const secret = asRecord(secretItem);
-      const secretName = text(secret?.secret_name);
-      if (!secret || !secretName) continue;
-      secrets.push({
-        secret_name: secretName,
-        label: text(secret.label) || secretName,
-        required: flag(secret.required),
-        set: flag(secret.set),
-        updated_at: optionalText(secret.updated_at),
-      });
-    }
+    const secrets = (Array.isArray(entry.secrets) ? entry.secrets : []).flatMap((secretItem) => {
+      const secret = parseSecretRow(secretItem);
+      return secret ? [secret] : [];
+    });
     connectors.push({
       connector_code: connectorCode,
       connector_name: text(entry.connector_name) || connectorCode,
       connection_status: text(entry.connection_status),
       all_required_set: flag(entry.all_required_set),
+      key_source: parseKeySource(entry.key_source),
+      key_source_missing: flag(entry.key_source_missing),
       secrets,
     });
   }
@@ -281,6 +346,8 @@ export function mergeConnectorCards(
       connector_name: row.connector_name,
       connection_status: row.connection_status,
       all_required_set: null,
+      key_source: null,
+      key_source_missing: false,
       secrets: [],
       auto: row,
     });
@@ -291,6 +358,8 @@ export function mergeConnectorCards(
       existing.connector_name = existing.connector_name || row.connector_name;
       existing.connection_status = existing.connection_status || row.connection_status;
       existing.all_required_set = row.all_required_set;
+      existing.key_source = row.key_source;
+      existing.key_source_missing = row.key_source_missing;
       existing.secrets = row.secrets;
     } else {
       byCode.set(row.connector_code, {
@@ -298,6 +367,8 @@ export function mergeConnectorCards(
         connector_name: row.connector_name,
         connection_status: row.connection_status,
         all_required_set: row.all_required_set,
+        key_source: row.key_source,
+        key_source_missing: row.key_source_missing,
         secrets: row.secrets,
         auto: null,
       });
@@ -359,6 +430,154 @@ export function migrationArgs(connectorCode: string, ref: string): { p_connector
 
 export function holdArgs(connectorCode: string, hold: boolean): { p_connector_code: string; p_hold: boolean } {
   return { p_connector_code: connectorCode, p_hold: hold };
+}
+
+export function keySourceLines(steps: string): string[] {
+  return steps.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+export function keySourceHttps(url: string): string | null {
+  const address = url.trim();
+  if (!address || /\s/u.test(address) || address.length > 500) return null;
+  try {
+    const parsed = new URL(address);
+    if (parsed.protocol !== "https:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function keySourceHost(url: string): string | null {
+  const href = keySourceHttps(url);
+  if (!href) return null;
+  return new URL(href).hostname;
+}
+
+/** Blank address and blank steps clear the source. Otherwise both must be valid. */
+export function keySourceIssue(url: string, steps: string): string | null {
+  const address = url.trim();
+  const lines = keySourceLines(steps);
+  const body = lines.join("\n");
+  if (!address && lines.length === 0) return null;
+  if (!address || !keySourceHttps(address)) return "Use an https address, with no spaces, of at most 500 characters.";
+  if (lines.length < 1 || lines.length > 3) return "Write 1 to 3 steps, one on each line.";
+  if (body.length > 400) return "Steps must be 400 characters or fewer.";
+  if (/[<>]/.test(body)) return "Steps must be plain text.";
+  return null;
+}
+
+/** Both fields are always sent. p_secret_name goes out when there is more than one key. */
+export function keySourceArgs(input: {
+  connectorCode: string;
+  secretName: string;
+  secretCount: number;
+  url: string;
+  steps: string;
+  clear?: boolean;
+}): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    p_connector_code: input.connectorCode,
+    p_url: input.clear ? "" : input.url.trim(),
+    p_steps: input.clear ? "" : keySourceLines(input.steps).join("\n"),
+  };
+  if (input.secretCount !== 1) args.p_secret_name = input.secretName;
+  return args;
+}
+
+function keySourceInputMessage(message: string): string {
+  const raw = message.toLowerCase();
+  if (/plain text|html|markup/.test(raw)) return "Steps must be plain text.";
+  if (/too long|400/.test(raw)) return "Steps must be 400 characters or fewer.";
+  if (/secret_name/.test(raw) && /not registered/.test(raw)) return "That key name is not registered.";
+  if (/several|more than one|secret_name/.test(raw)) return "Choose which key this source belongs to.";
+  if (/1 to 3|three steps|number of steps/.test(raw)) return "Write 1 to 3 steps, one on each line.";
+  if (/url|https/.test(raw)) return "Use an https address, with no spaces, of at most 500 characters.";
+  return "That source was not accepted.";
+}
+
+/** Staff sentences for the source call. The typed key is never involved. */
+export function keySourceError(code: string | null | undefined, message: string | null | undefined): string {
+  if (isMissingSequenceRpc(code, message)) return "This is not on this database yet.";
+  const raw = message ?? "";
+  switch (code) {
+    case "42501":
+      if (/internal/i.test(raw)) return "This key is internal, so it has no website and cannot be edited.";
+      return "You don't have permission to do this";
+    case "P0002":
+      return "Connector not found";
+    case "55000":
+      if (/retired/i.test(raw)) return "This connector is retired.";
+      if (/key name|registered/i.test(raw)) return "This connector has no registered key name.";
+      return "This connector is not in the right state.";
+    case "22023":
+      return keySourceInputMessage(raw);
+    default:
+      return "That source was not saved.";
+  }
+}
+
+export type KeySourceSave = {
+  ok: boolean;
+  connector_code: string;
+  secret_name: string;
+  key_source_url: string | null;
+  key_source_steps: string;
+  key_source_steps_list: string[];
+  cleared: boolean;
+  shared_with: string[];
+  secrets: ConnectorSecretRow[];
+};
+
+export function parseKeySourceSave(value: unknown): KeySourceSave {
+  const row = asRecord(value);
+  const secrets = (Array.isArray(row?.secrets) ? row.secrets : []).flatMap((item) => {
+    const secret = parseSecretRow(item);
+    return secret ? [secret] : [];
+  });
+  const secretName = text(row?.secret_name);
+  const shared = parseSharedWith(row?.shared_with);
+  return {
+    ok: flag(row?.ok),
+    connector_code: text(row?.connector_code),
+    secret_name: secretName,
+    key_source_url: optionalText(row?.key_source_url),
+    key_source_steps: parseSteps(row?.key_source_steps),
+    key_source_steps_list: plainLines(row?.key_source_steps_list),
+    cleared: flag(row?.cleared),
+    shared_with: shared,
+    secrets: secrets.map((secret) => secret.secret_name === secretName ? { ...secret, shared_with: shared } : secret),
+  };
+}
+
+export function deriveConnectorSource(secrets: ConnectorSecretRow[]): { key_source: KeySource | null; key_source_missing: boolean } {
+  const first = secrets.find((secret) => secret.key_source_url);
+  return {
+    key_source: first?.key_source_url
+      ? { url: first.key_source_url, steps: first.key_source_steps, steps_list: first.key_source_steps_list }
+      : null,
+    key_source_missing: secrets.some((secret) => secret.settable && !secret.key_source_url),
+  };
+}
+
+/** Replace one connector's keys from the save reply. Secret values are not kept. */
+export function applyKeySourceSave(payload: ConnectorSecretsPayload, save: KeySourceSave): ConnectorSecretsPayload {
+  const derived = deriveConnectorSource(save.secrets);
+  return {
+    ...payload,
+    connectors: payload.connectors.map((connector) => {
+      if (connector.connector_code !== save.connector_code) return connector;
+      return { ...connector, ...derived, secrets: save.secrets };
+    }),
+  };
+}
+
+export function alsoUsedBy(names: string[]): string | null {
+  const unique = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
+  if (unique.length === 0) return null;
+  if (unique.length === 1) return `Also used by ${unique[0]}.`;
+  if (unique.length === 2) return `Also used by ${unique[0]} and ${unique[1]}.`;
+  return `Also used by ${unique.slice(0, -1).join(", ")} and ${unique.at(-1)}.`;
 }
 
 function withoutSecret(message: string, secret?: string): string {

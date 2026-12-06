@@ -8,6 +8,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { ConnectorKeysPanel } from "@/components/admin/connector-keys";
 import {
   actionMessage,
+  alsoUsedBy,
+  applyKeySourceSave,
   autoChangeSentence,
   blockerSentence,
   blockersBeyondTicks,
@@ -23,6 +25,10 @@ import {
   healthTick,
   holdArgs,
   keyNameCount,
+  keySourceArgs,
+  keySourceError,
+  keySourceHost,
+  keySourceIssue,
   mergeConnectorCards,
   migrationArgs,
   migrationMarkIssue,
@@ -33,7 +39,7 @@ import {
   updatedLabel,
   verdictSentence,
 } from "@/lib/admin/connector-keys";
-import { markConnectorMigration, setConnectorAutoHold, submitConnectorSecret, type SecretField } from "@/lib/admin/connector-keys-api";
+import { markConnectorMigration, saveConnectorKeySource, setConnectorAutoHold, submitConnectorSecret, type SecretField } from "@/lib/admin/connector-keys-api";
 
 const SECRET = "adzuna-live-app-key-91";
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -331,7 +337,7 @@ test("the key is cleared before the call, never logged, and never sent to a serv
 
     const api = readFileSync(join(root, "lib/admin/connector-keys-api.ts"), "utf8");
     const view = readFileSync(join(root, "components/admin/connector-keys.tsx"), "utf8");
-    const secretBox = view.slice(view.indexOf("function SecretBox"), view.indexOf("function MigrationReview"));
+    const secretBox = view.slice(view.indexOf("function SecretBox"), view.indexOf("function KeySource"));
     assert.match(api, /schema\("sales"\)/);
     assert.match(api, /admin_set_connector_secret/);
     assert.doesNotMatch(api, /console\./);
@@ -395,6 +401,7 @@ test("the keys panel fits a narrow screen, shows badges in UK time, and has no w
       secretsNote={null}
       statusNote={null}
       onChanged={async () => undefined}
+      onKeySourceSaved={() => undefined}
     />,
   );
   assert.match(html, /overflow-x-clip/);
@@ -439,6 +446,7 @@ test("the keys panel fits a narrow screen, shows badges in UK time, and has no w
       secretsNote={null}
       statusNote={null}
       onChanged={async () => undefined}
+      onKeySourceSaved={() => undefined}
       initialOnlyWithKeys={false}
     />,
   );
@@ -475,6 +483,7 @@ test("the keys panel fits a narrow screen, shows badges in UK time, and has no w
       secretsNote={null}
       statusNote={null}
       onChanged={async () => undefined}
+      onKeySourceSaved={() => undefined}
     />,
   );
   const lockedPasswords = locked.match(/<input[^>]*type="password"[^>]*>/g) ?? [];
@@ -489,4 +498,251 @@ test("the keys panel fits a narrow screen, shows badges in UK time, and has no w
   assert.match(mark[0], /disabled/);
   assert.match(hold[0], /disabled/);
   assert.equal(locked.includes(SECRET), false);
+  assert.equal(locked.includes("Add where to get this key"), false);
 });
+
+const HMLR_STEPS = [
+  "Sign in to the Use land and property data service.",
+  "Open API access for the companies that own property file.",
+  "Copy the API key.",
+];
+const HMLR_SHOWN = [...HMLR_STEPS.slice(0, 2), "Copy the API key. <script>alert(1)</script>"];
+
+test("a key source is plain text, per key, and saved only when the reader can set keys", async () => {
+  const parsed = parseConnectorSecrets({
+    can_set: true,
+    connectors: [
+      {
+        connector_code: "hm_land_registry_uk_companies_that_own_property",
+        connector_name: "HM Land Registry",
+        connection_status: "connected",
+        all_required_set: true,
+        key_source_missing: false,
+        key_source: {
+          url: "https://use-land-property-data.service.gov.uk/",
+          steps: HMLR_SHOWN.join("\n"),
+          steps_list: HMLR_SHOWN,
+          value: "must-not-appear",
+        },
+        secrets: [
+          {
+            secret_name: "opshand_hmlr_ccod_key",
+            label: "CCOD key",
+            required: true,
+            set: true,
+            settable: true,
+            updated_at: null,
+            key_source_url: "https://use-land-property-data.service.gov.uk/",
+            key_source_steps: HMLR_SHOWN.join("\n"),
+            key_source_steps_list: HMLR_SHOWN,
+            value: "must-not-appear",
+            shared_with: [{ connector_name: "Adzuna" }, { connector_name: "Companies House" }],
+          },
+          {
+            secret_name: "opshand_internal_key",
+            label: "Internal key",
+            required: false,
+            set: true,
+            settable: false,
+            key_source_url: "https://secret.example/do-not-show",
+            key_source_steps_list: ["Do not show this."],
+            value: "must-not-appear",
+          },
+        ],
+      },
+      {
+        connector_code: "adzuna_api",
+        connector_name: "Adzuna",
+        connection_status: "not_connected",
+        all_required_set: false,
+        key_source_missing: true,
+        secrets: [
+          {
+            secret_name: "opshand_adzuna_app_id",
+            label: "App ID",
+            required: true,
+            set: false,
+            settable: true,
+            key_source_url: "https://developer.adzuna.com/signup",
+            key_source_steps_list: ["Create an App ID."],
+          },
+          {
+            secret_name: "opshand_adzuna_app_key",
+            label: "App key",
+            required: true,
+            set: false,
+            settable: true,
+            key_source_url: null,
+            key_source_steps_list: [],
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(JSON.stringify(parsed).includes("must-not-appear"), false);
+  assert.equal(parsed.connectors[0].key_source?.url, "https://use-land-property-data.service.gov.uk/");
+  assert.equal(parsed.connectors[0].secrets[0].key_source_steps_list.length, 3);
+  assert.equal(parsed.connectors[0].secrets[1].settable, false);
+  assert.equal(alsoUsedBy(parsed.connectors[0].secrets[0].shared_with), "Also used by Adzuna and Companies House.");
+  assert.equal(keySourceHost("https://use-land-property-data.service.gov.uk/"), "use-land-property-data.service.gov.uk");
+  assert.equal(keySourceIssue("", ""), null);
+  assert.match(keySourceIssue("http://example.com", "One step.") || "", /https/);
+  assert.match(keySourceIssue("https://example.com/a b", "One step.") || "", /spaces/);
+  assert.match(keySourceIssue(`https://example.com/${"a".repeat(500)}`, "One step.") || "", /500/);
+  assert.match(keySourceIssue("https://example.com/key", "One\nTwo\nThree\nFour") || "", /1 to 3/);
+  assert.match(keySourceIssue("https://example.com/key", "x".repeat(401)) || "", /400/);
+  assert.match(keySourceIssue("https://example.com/key", "Hello <b>there</b>") || "", /plain text/);
+  assert.equal(keySourceIssue("https://use-land-property-data.service.gov.uk/", HMLR_STEPS.join("\n")), null);
+  assert.equal("p_secret_name" in keySourceArgs({
+    connectorCode: "hm_land_registry_uk_companies_that_own_property",
+    secretName: "opshand_hmlr_ccod_key",
+    secretCount: 1,
+    url: "https://use-land-property-data.service.gov.uk/",
+    steps: HMLR_STEPS.join("\n"),
+  }), false);
+  assert.equal(keySourceArgs({
+    connectorCode: "adzuna_api",
+    secretName: "opshand_adzuna_app_id",
+    secretCount: 2,
+    url: " https://developer.adzuna.com/signup ",
+    steps: " Create an App ID. \n",
+  }).p_secret_name, "opshand_adzuna_app_id");
+  assert.deepEqual(keySourceArgs({
+    connectorCode: "adzuna_api",
+    secretName: "opshand_adzuna_app_key",
+    secretCount: 2,
+    url: "https://developer.adzuna.com/signup",
+    steps: "Create an App ID.",
+    clear: true,
+  }), {
+    p_connector_code: "adzuna_api",
+    p_secret_name: "opshand_adzuna_app_key",
+    p_url: "",
+    p_steps: "",
+  });
+  const leaked = "super-secret-key-value";
+  assert.equal(keySourceError("42501", "not staff admin at aal2"), "You don't have permission to do this");
+  assert.match(keySourceError("42501", "this key is internal and cannot be edited"), /internal/);
+  assert.equal(keySourceError("P0002", "missing"), "Connector not found");
+  assert.match(keySourceError("55000", "connector is retired"), /retired/);
+  assert.match(keySourceError("55000", "no registered key name"), /no registered key name/);
+  assert.match(keySourceError("22023", "several keys, so give secret_name"), /which key/);
+  assert.match(keySourceError("22023", "secret_name is not registered"), /not registered/);
+  assert.match(keySourceError("22023", "bad url"), /https/);
+  assert.match(keySourceError("22023", "steps too long"), /400/);
+  assert.match(keySourceError("22023", "steps must be plain text"), /plain text/);
+  assert.match(keySourceError("22023", "steps must be 1 to 3"), /1 to 3/);
+  for (const message of [
+    keySourceError("42501", `internal ${leaked}`),
+    keySourceError("22023", leaked),
+    keySourceError("55000", leaked),
+  ]) {
+    assert.equal(message.includes(leaked), false);
+  }
+
+  let calls = 0;
+  const refused = client(async () => {
+    calls += 1;
+    return { data: null, error: null };
+  });
+  await assert.rejects(
+    () => saveConnectorKeySource(refused, {
+      canSet: false,
+      connectorCode: "hm_land_registry_uk_companies_that_own_property",
+      secretName: "opshand_hmlr_ccod_key",
+      secretCount: 1,
+      url: "https://use-land-property-data.service.gov.uk/",
+      steps: HMLR_STEPS.join("\n"),
+    }),
+    /permission/,
+  );
+  assert.equal(calls, 0);
+
+  const savedSecrets = [
+    {
+      secret_name: "opshand_hmlr_ccod_key",
+      label: "CCOD key",
+      required: true,
+      set: true,
+      settable: true,
+      key_source_url: "https://use-land-property-data.service.gov.uk/",
+      key_source_steps_list: HMLR_STEPS.slice(0, 3),
+      value: leaked,
+    },
+  ];
+  const writer = client(async (name, args) => {
+    assert.equal(name, "admin_set_connector_key_source");
+    assert.equal(args.p_url, "https://use-land-property-data.service.gov.uk/");
+    assert.equal("p_secret_name" in args, false);
+    return {
+      data: {
+        ok: true,
+        connector_code: "hm_land_registry_uk_companies_that_own_property",
+        secret_name: "opshand_hmlr_ccod_key",
+        key_source_url: "https://use-land-property-data.service.gov.uk/",
+        key_source_steps: HMLR_STEPS.join("\n"),
+        key_source_steps_list: HMLR_STEPS,
+        cleared: false,
+        shared_with: ["Adzuna", "Companies House"],
+        secrets: savedSecrets,
+      },
+      error: null,
+    };
+  });
+  const saved = await saveConnectorKeySource(writer, {
+    canSet: true,
+    connectorCode: "hm_land_registry_uk_companies_that_own_property",
+    secretName: "opshand_hmlr_ccod_key",
+    secretCount: 1,
+    url: "https://use-land-property-data.service.gov.uk/",
+    steps: HMLR_STEPS.join("\n"),
+  });
+  assert.equal(JSON.stringify(saved).includes(leaked), false);
+  assert.equal(saved.shared_with.join(", "), "Adzuna, Companies House");
+  const refreshed = applyKeySourceSave(parsed, saved);
+  assert.equal(refreshed.connectors[0].secrets[0].key_source_url, "https://use-land-property-data.service.gov.uk/");
+  assert.equal(refreshed.connectors[0].secrets.length, 1);
+  assert.equal(alsoUsedBy(refreshed.connectors[0].secrets[0].shared_with), "Also used by Adzuna and Companies House.");
+
+  const html = renderToStaticMarkup(
+    <ConnectorKeysPanel
+      supabase={{} as SupabaseClient}
+      loading={false}
+      secrets={parsed}
+      status={null}
+      secretsNote={null}
+      statusNote={null}
+      onChanged={async () => undefined}
+      onKeySourceSaved={() => undefined}
+      initialOnlyWithKeys={false}
+    />,
+  );
+  assert.match(html, /Where to get this key:/);
+  assert.match(html, /href="https:\/\/use-land-property-data\.service\.gov\.uk\/"/);
+  assert.match(html, /use-land-property-data\.service\.gov\.uk/);
+  assert.match(html, /target="_blank"/);
+  assert.match(html, /rel="noopener noreferrer"/);
+  assert.match(html, /Sign in to the Use land and property data service\./);
+  assert.match(html, /Open API access for the companies that own property file\./);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.equal(html.includes("<script>"), false);
+  assert.match(html, /Also used by Adzuna and Companies House/);
+  assert.match(html, /developer\.adzuna\.com/);
+  assert.match(html, /No source added yet/);
+  assert.match(html, /Add where to get this key/);
+  assert.equal(html.includes("secret.example"), false);
+  assert.equal(html.includes("Do not show this."), false);
+  assert.equal(html.includes("must-not-appear"), false);
+  assert.equal((html.match(/type="password"/g) ?? []).length, 3);
+  const view = readFileSync(join(root, "components/admin/connector-keys.tsx"), "utf8");
+  assert.equal(view.includes("dangerouslySetInnerHTML"), false);
+  assert.equal(lockedSourceHasNoServerRoute(), true);
+});
+
+function lockedSourceHasNoServerRoute(): boolean {
+  const api = readFileSync(join(root, "lib/admin/connector-keys-api.ts"), "utf8");
+  return api.includes("admin_set_connector_key_source")
+    && api.includes('schema("sales")')
+    && !api.includes("fetch(")
+    && !/["']use server["']/.test(api);
+}
