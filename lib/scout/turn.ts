@@ -1083,7 +1083,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         })),
       };
     }
-    return { status: 502, body: { error: "Scout could not reply just now. You can fill in the form instead.", manual: true } };
+    return { status: 502, body: { error: EMPTY_REPLY, manual: true } };
   }
   await closeResearch(industryState.key, industryState.set);
 

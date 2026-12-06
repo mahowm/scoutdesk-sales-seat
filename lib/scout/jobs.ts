@@ -8,7 +8,7 @@ import { TIME_CAP_REPLY } from "@/lib/scout/llm";
 import { stripForClient } from "@/lib/scout/vendor-redact";
 import { splitSuggestions } from "@/lib/scout/suggestions";
 import { assistantClientMsgId, getMessagesArgs, parseMessagePage, recordAssistantTurn, SCOUT_HISTORY_RPC, scoutHistoryEnabled } from "@/lib/scout/history";
-import { isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover";
+import { EMPTY_REPLY, isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover";
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
 import { appendDraftFence } from "@/lib/scout/v2/draft";
 import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
@@ -87,7 +87,7 @@ function storeWithTimeout(store: ScoutStore, signal?: AbortSignal): ScoutStore {
     },
   };
 }
-export const STALE_JOB_ERROR = "Scout could not reply just now. You can fill in the form instead.";
+export const STALE_JOB_ERROR = EMPTY_REPLY;
 
 export type ScoutJob = {
   userId: string;
@@ -239,7 +239,7 @@ export async function beginScoutJob(input: {
         ...input.job,
         status: "error",
         phase: "done",
-        error: "Scout could not reply just now. You can fill in the form instead.",
+        error: STALE_JOB_ERROR,
         manual: true,
       }).catch((err) => logStartFailure("job_set", err));
       return { status: 503 };

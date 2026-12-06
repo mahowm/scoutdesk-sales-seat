@@ -1,5 +1,6 @@
 import { createClient as createSupabase } from "@supabase/supabase-js";
 import { scoutHttpError } from "@/lib/scout/http";
+import { EMPTY_REPLY } from "@/lib/scout/recover";
 import { netlifyBlobStore, readJobForMessage } from "@/lib/scout/jobs";
 import { publicEnv } from "@/lib/supabase/env";
 import { createClient as createCookieClient } from "@/lib/supabase/server";
@@ -33,6 +34,6 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     if (!jobId) return json(404, { jobId: null });
     return json(200, { jobId });
   } catch {
-    return json(503, { error: "Scout could not reply just now. You can fill in the form instead.", manual: true });
+    return json(503, { error: EMPTY_REPLY, manual: true });
   }
 }

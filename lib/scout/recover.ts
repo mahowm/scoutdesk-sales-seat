@@ -4,8 +4,8 @@ export const SCOUT_TRY_AGAIN = "That reply didn't come through.";
 /** Shown with Try again when the turn itself ran out of time. */
 export const TIME_CAP_LINE = "Sorry, that took too long. Could you send it again?";
 
-/** An empty model reply. Not a deadline. Try again uses the ordinary line. */
-export const EMPTY_REPLY = "Scout could not reply just now.";
+/** An empty model reply. Not a deadline. Shown with Try again. Not a form. */
+export const EMPTY_REPLY = "Scout could not reply just now. Please try again.";
 
 /** The line beside Try again. A time-cap keeps its own sentence. An empty reply or a 503 says Scout could not reply. */
 export function tryAgainCopy(reply?: string | null, status?: number): string {

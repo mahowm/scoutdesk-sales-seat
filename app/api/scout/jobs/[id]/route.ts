@@ -1,5 +1,6 @@
 import { createClient as createSupabase } from "@supabase/supabase-js";
 import { scoutHttpError } from "@/lib/scout/http";
+import { EMPTY_REPLY } from "@/lib/scout/recover";
 import { cancelScoutJob, netlifyBlobStore, readScoutJob, scoutJobResponse } from "@/lib/scout/jobs";
 import { publicEnv } from "@/lib/supabase/env";
 import { createClient as createCookieClient } from "@/lib/supabase/server";
@@ -34,7 +35,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     if (!job) return json(404, { error: "That conversation could not be found." });
     return json(200, scoutJobResponse(job));
   } catch {
-    return json(503, { error: "Scout could not reply just now. You can fill in the form instead.", manual: true });
+    return json(503, { error: EMPTY_REPLY, manual: true });
   }
 }
 
@@ -61,6 +62,6 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     if (!cancelled) return json(404, { error: "That conversation could not be found." });
     return json(200, { cancelled: true });
   } catch {
-    return json(503, { error: "Scout could not reply just now. You can fill in the form instead.", manual: true });
+    return json(503, { error: EMPTY_REPLY, manual: true });
   }
 }

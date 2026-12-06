@@ -153,6 +153,7 @@ test("the model call uses the server key and the trigger list hides sources", as
       const headers = init.headers as Record<string, string>;
       seenKey = headers["x-api-key"];
       assert.equal(headers["anthropic-version"], ANTHROPIC_VERSION);
+      assert.equal(headers["anthropic-beta"], "thinking-binding-controls-2026-08-01");
       seenBody = JSON.parse(String(init.body)) as Record<string, unknown>;
       return new Response(JSON.stringify({
         content: [
@@ -168,7 +169,7 @@ test("the model call uses the server key and the trigger list hides sources", as
   assert.equal(seenBody.max_tokens, 8000);
   assert.equal(seenBody.stream, true);
   assert.equal((seenBody.tools as Array<{ name: string }>)[0].name, "submit_sequences");
-  assert.equal("thinking" in seenBody, false);
+  assert.deepEqual(seenBody.thinking, { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });
   assert.equal("temperature" in seenBody, false);
   assert.equal("top_p" in seenBody, false);
   assert.deepEqual(seenBody.output_config, { effort: "low" });

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createClient as createSupabase } from "@supabase/supabase-js";
 import { scoutHttpError } from "@/lib/scout/http";
+import { EMPTY_REPLY } from "@/lib/scout/recover";
 import { beginScoutJob, clientJobId, netlifyBlobStore, newScoutJob, startBackgroundJob } from "@/lib/scout/jobs";
 import { openScoutTurn } from "@/lib/scout/turn";
 import { scoutPlaybook } from "@/lib/scout/v2/playbook";
@@ -71,6 +72,6 @@ export async function POST(request: Request) {
     }),
   });
   if (outcome.status === 409) return json(409, { error: "Scout is still replying to your last message." });
-  if (outcome.status === 503) return json(503, { error: "Scout could not reply just now. You can fill in the form instead.", manual: true });
+  if (outcome.status === 503) return json(503, { error: EMPTY_REPLY, manual: true });
   return json(202, { jobId: clientJobId(outcome, jobId) });
 }

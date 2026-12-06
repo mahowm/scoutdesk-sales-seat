@@ -109,21 +109,28 @@ function contentBlocks(content: unknown): Array<Record<string, unknown>> {
   });
 }
 
-function withLatestMessageCache(messages: unknown[], turnNote: string): unknown[] {
+/**
+ * The per-turn block stays on the user message that started the job.
+ * Moving it onto a later tool_result changes the prefix a thinking block was signed against.
+ * The cache breakpoint stays on the last message. cache_control is not part of that prefix.
+ */
+function withLatestMessageCache(messages: unknown[], turnNote: string, turnAt?: number): unknown[] {
+  const pin = turnAt != null && turnAt >= 0 && turnAt < messages.length ? turnAt : messages.length - 1;
   return messages.map((message, index) => {
     if (!message || typeof message !== "object") return message;
     const row = { ...(message as Record<string, unknown>) };
     const blocks = contentBlocks(row.content);
+    const withNote = index === pin && turnNote ? [...blocks, { type: "text", text: turnNote }] : blocks;
     const last = index === messages.length - 1;
-    if (!last) {
-      row.content = blocks;
+    if (!last || withNote.length === 0) {
+      row.content = withNote;
       return row;
     }
-    const marked = blocks.map((block, blockIndex) => (
-      blockIndex === blocks.length - 1 ? { ...block, cache_control: CACHE } : block
+    const noteHere = index === pin && Boolean(turnNote) && withNote.length > 1;
+    const cacheAt = noteHere ? withNote.length - 2 : withNote.length - 1;
+    row.content = withNote.map((block, blockIndex) => (
+      blockIndex === cacheAt ? { ...block, cache_control: CACHE } : block
     ));
-    if (turnNote) marked.push({ type: "text", text: turnNote });
-    row.content = marked;
     return row;
   });
 }
@@ -178,6 +185,8 @@ export function anthropicBody(input: {
    * https://platform.claude.com/docs/en/api/messages
    */
   toolChoice?: "none" | null;
+  /** Index of the user message that opened this job. The per-turn block stays on it. */
+  turnAt?: number;
 }): Record<string, unknown> {
   const tools = input.tools === null ? undefined : withLastToolCache(input.tools ?? [SUBMIT_SEQUENCES_TOOL]);
   const body: Record<string, unknown> = {
@@ -186,7 +195,12 @@ export function anthropicBody(input: {
     system: systemBlocks(input.system),
     ...(tools ? { tools } : {}),
     ...(input.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
-    messages: withLatestMessageCache(input.messages, turnNoteOf(input.system)),
+    // 2026-10-21 accepts this only with the thinking-binding-controls beta header.
+    thinking: {
+      type: "adaptive",
+      block_binding: { prefix_mismatch_behavior: "drop_block" },
+    },
+    messages: withLatestMessageCache(input.messages, turnNoteOf(input.system), input.turnAt),
     stream: input.stream !== false,
   };
   if (input.effort) body.output_config = { effort: input.effort };
@@ -395,10 +409,8 @@ export async function readAnthropicMessage(response: Response, onText?: (delta: 
         if (block.name && block.id) {
           reader.tools.push({ id: block.id, name: block.name, input: block.input });
         }
-      } else if (block.type === "thinking") {
-        reader.blocksOut.push(thinkingBlock(block));
-      } else if (block.type === "redacted_thinking") {
-        reader.blocksOut.push(redactedBlock(block));
+      } else if (block.type === "thinking" || block.type === "redacted_thinking") {
+        reader.blocksOut.push({ ...block });
       }
       void index;
     }
@@ -430,6 +442,7 @@ async function postAnthropic(input: {
   toolChoice?: "none" | null;
   maxTokens?: number;
   signal?: AbortSignal;
+  turnAt?: number;
 }): Promise<Response> {
   const response = await input.fetchImpl("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -437,6 +450,7 @@ async function postAnthropic(input: {
       "content-type": "application/json",
       "x-api-key": input.apiKey,
       "anthropic-version": ANTHROPIC_VERSION,
+      "anthropic-beta": "thinking-binding-controls-2026-08-01",
     },
     body: JSON.stringify(anthropicBody({
       model: input.model,
@@ -446,6 +460,7 @@ async function postAnthropic(input: {
       maxTokens: input.maxTokens,
       tools: input.tools,
       toolChoice: input.toolChoice,
+      turnAt: input.turnAt,
     })),
     signal: input.signal,
   });
@@ -466,12 +481,13 @@ export function redactProviderError(detail: string): string {
     .replace(/\bsk-[A-Za-z0-9_-]{6,}/g, "[redacted]")
     .replace(/\b(bearer\s+)[A-Za-z0-9._-]{6,}/gi, "$1[redacted]")
     .replace(/\b((?:api[_-]?key|token|secret|authorization|password)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, "$1[redacted]")
-    .slice(0, 300);
+    .slice(0, 1000);
 }
 
 async function logModelFailure(response: Response): Promise<{ providerLimit: boolean }> {
   const detail = await response.text().catch(() => "");
-  console.error(`Scout model call failed ${response.status} ${redactProviderError(detail)}`);
+  const requestId = response.headers.get("request-id") || "";
+  console.error(`Scout model call failed ${response.status} request_id=${requestId.slice(0, 120)} ${redactProviderError(detail)}`);
   return { providerLimit: /invalid_request_error/i.test(detail) && /usage limit/i.test(detail) };
 }
 
@@ -496,10 +512,6 @@ function speakableBlocks(blocks: Block[]): Block[] {
   return withoutThinking(blocks).filter((block) => block.type !== "text" || Boolean(block.text?.trim()));
 }
 
-/** A blank text block makes the next request fail, so the turn dies after the tool. */
-function historyBlocks(blocks: Block[]): Block[] {
-  return blocks.filter((block) => block.type !== "text" || Boolean(block.text?.trim()));
-}
 
 /** Append a note. Thinking blocks are passed back whole, signatures included, in their original order. */
 function withUserNote(conversation: unknown[], note: string, assistant?: Block[]): unknown[] {
@@ -515,6 +527,7 @@ function withUserNote(conversation: unknown[], note: string, assistant?: Block[]
 }
 const SPEAK_AFTER_ISSUES = "Reply to the client in plain words in this message, such as what you kept or changed. Do not quote issue codes. Do not say that two records disagree or that something is still flagged.";
 const SPEAK_NOW = "Reply to the client in plain words in this message. If there is no draft yet, continue the conversation. Do not quote issue codes.";
+const SPEAK_PLAIN = "Reply to the client in plain text in this message. Do not return only your thinking.";
 const WORDS_RETRY = "Reply to the client in two or three sentences.";
 const DRAFT_NUDGE = "The client asked for the draft and there is no draft yet. Call update_draft in this turn before you reply. Do not say the draft is coming.";
 const FIX_THEN_SPEAK = "Fix the draft before saving, then reply to the client in plain words. Put the contact lookup after the fit step and call submit_sequences again. Do not mention a form. Do not quote issue codes.";
@@ -685,6 +698,7 @@ export async function completeScout(input: {
 }): Promise<string> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const messages = input.messages.length > 0 ? input.messages : [{ role: "user" as const, content: "The client opened Talk to Scout." }];
+  const turnAt = messages.length - 1;
   if (input.provider === "anthropic") {
     let conversation: unknown[] = messages;
     let lastText = "";
@@ -735,6 +749,7 @@ export async function completeScout(input: {
         turn = await readAnthropicMessage(await postAnthropic({
           ...input,
           messages: conversation,
+          turnAt,
           fetchImpl,
           tools: input.tools,
           toolChoice: wordsOnly ? "none" : null,
@@ -817,14 +832,15 @@ export async function completeScout(input: {
           forcedDraftSpeech = true;
           pendingWords = true;
           wordsPrompt = SPEAK_NOW;
-          conversation = withUserNote(conversation, SPEAK_NOW, historyBlocks(turn.blocks));
+          conversation = withUserNote(conversation, SPEAK_NOW, turn.blocks);
           continue;
         }
         if (!lastText.trim() && !emptyWordsRetried && deadlineAt - now() >= MIN_CALL_MS) {
           emptyWordsRetried = true;
           pendingWords = true;
-          wordsPrompt = WORDS_RETRY;
-          conversation = withUserNote(conversation, WORDS_RETRY, speakableBlocks(turn.blocks));
+          const thoughtOnly = emptyWordsReason(turn.blocks, turn.meta.stopReason) === "thinking_only";
+          wordsPrompt = thoughtOnly ? SPEAK_PLAIN : WORDS_RETRY;
+          conversation = withUserNote(conversation, wordsPrompt, turn.blocks);
           continue;
         }
         if (!lastText.trim()) lastText = outOfTime() ? TIME_CAP_REPLY : EMPTY_REPLY;
@@ -843,8 +859,12 @@ export async function completeScout(input: {
       if (turn.tools.length === 0 || !input.onTool) {
         if (!lastText.trim() && deadlineAt - now() >= MIN_CALL_MS) {
           pendingWords = true;
-          wordsPrompt = SPEAK_NOW;
-          conversation = [...conversation, { role: "user", content: SPEAK_NOW }];
+          const thoughtOnly = emptyWordsReason(turn.blocks, turn.meta.stopReason) === "thinking_only";
+          wordsPrompt = thoughtOnly ? SPEAK_PLAIN : SPEAK_NOW;
+          const prior = turn.blocks;
+          conversation = prior.length > 0
+            ? [...conversation, { role: "assistant", content: prior }, { role: "user", content: wordsPrompt }]
+            : [...conversation, { role: "user", content: wordsPrompt }];
           continue;
         }
         if (!lastText.trim()) lastText = outOfTime() ? TIME_CAP_REPLY : EMPTY_REPLY;
@@ -904,7 +924,7 @@ export async function completeScout(input: {
         }
       }
       if (!mustFix && (oweDraftSpeech || !canTool) && !lastText.trim()) pendingWords = true;
-      conversation = [...conversation, { role: "assistant", content: historyBlocks(turn.blocks) }, { role: "user", content: results }];
+      conversation = [...conversation, { role: "assistant", content: turn.blocks }, { role: "user", content: results }];
     }
     console.info(JSON.stringify({
       event: "scout_model",
