@@ -2,8 +2,8 @@ import type { ScoutMessage } from "@/lib/scout/limiter";
 import { EMPTY_REPLY, TIME_CAP_LINE } from "@/lib/scout/recover";
 import { SUBMIT_SEQUENCES_TOOL, type ToolUse } from "@/lib/scout/tool";
 
-/** Claude API id for Sonnet 5.5. SCOUT_LLM_MODEL overrides it. */
-export const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5";
+/** Claude API id for Opus 5.5. A fixed id with no date suffix. SCOUT_LLM_MODEL overrides it. */
+export const DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5";
 export const DEFAULT_OPENAI_MODEL = "gpt-4.1";
 export const ANTHROPIC_VERSION = "2026-10-21";
 export const ANTHROPIC_MAX_TOKENS = 16000;

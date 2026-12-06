@@ -100,14 +100,16 @@ test("a missing model key is a 503 that offers the form", () => {
   assert.equal(ready.missing, false);
   if (!ready.missing && !ready.stub) {
     assert.equal(ready.provider, "anthropic");
-    assert.equal(ready.model, "claude-sonnet-5-5");
+    assert.equal(ready.model, "claude-opus-5-5");
     assert.equal(ready.effort, null);
   }
-  const chosen = readScoutLlm({ SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_MODEL: "claude-opus-5-5", SCOUT_LLM_EFFORT: "high" });
+  const chosen = readScoutLlm({ SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_MODEL: "claude-sonnet-5-5", SCOUT_LLM_EFFORT: "high" });
   if (!chosen.missing && !chosen.stub) {
-    assert.equal(chosen.model, "claude-opus-5-5");
+    assert.equal(chosen.model, "claude-sonnet-5-5");
     assert.equal(chosen.effort, "high");
   }
+  const blank = readScoutLlm({ SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_MODEL: "  " });
+  if (!blank.missing && !blank.stub) assert.equal(blank.model, "claude-opus-5-5");
   const ignored = readScoutLlm({ SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_EFFORT: "max" });
   if (!ignored.missing && !ignored.stub) assert.equal(ignored.effort, null);
   const openai = readScoutLlm({ SCOUT_LLM_PROVIDER: "openai", SCOUT_LLM_API_KEY: "test-key" });

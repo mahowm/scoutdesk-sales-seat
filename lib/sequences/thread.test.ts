@@ -362,9 +362,12 @@ test("the playbook block stays identical and the pipeline snapshot is trimmed on
     tools,
     stream: false,
   });
-  const systemA = bodyA.system as Array<{ text: string }>;
+  const systemA = bodyA.system as Array<{ text: string; cache_control?: { type: string } }>;
   const systemB = bodyB.system as Array<{ text: string }>;
   assert.equal(systemA[0].text, systemB[0].text);
+  assert.equal(systemA[0].cache_control?.type, "ephemeral");
+  // Opus 5.5 caches a prefix of at least 512 tokens. One English word is at least one token.
+  assert.ok(systemA[0].text.trim().split(/\s+/).length >= 512);
   assert.equal(JSON.stringify(bodyA.tools, (key, value) => (key === "cache_control" ? undefined : value)), JSON.stringify(bodyB.tools, (key, value) => (key === "cache_control" ? undefined : value)));
   assert.equal(cacheSpots(bodyA).length, 4);
   assert.equal(cacheSpots(bodyB).length, 4);
