@@ -1,22 +1,38 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 /**
- * Names for sales.pipeline_step_status. This is the only place they are written.
- * When the interface doc arrives, change the strings here.
+ * Names for sales.pipeline_step_status (migration 0153). This is the only
+ * place they are written.
  *
- * The call returns one object: an overall colour, today's intake against the
- * daily limit, and an ordered steps array. A one-element array is accepted
- * because PostgREST sometimes wraps a single row.
+ * The call is pipeline_step_status(p_sequence_id, p_act_as_session default null).
+ * It returns { pipeline, steps, checked_at }. A staff key may arrive for staff
+ * who are not acting as a client. The adapter drops it and never returns it.
  */
 export const PIPELINE_STEP_STATUS_FIELDS = {
   rpc: "pipeline_step_status",
   sequenceId: "p_sequence_id",
   actAsSession: "p_act_as_session",
-  colour: "colour",
-  intakeToday: "intake_today",
-  dailyLimit: "daily_limit",
+  pipeline: "pipeline",
   steps: "steps",
-  name: "name",
+  checkedAt: "checked_at",
+  staff: "staff",
+  colour: "colour",
+  headline: "headline",
+  summary: "summary",
+  green: "green",
+  amber: "amber",
+  red: "red",
+  grey: "grey",
+  intakeToday: "intake_today",
+  dailyLimit: "daily_intake_limit",
+  enrolment: "enrolment",
+  enrolmentOn: "on",
+  enrolmentText: "text",
+  order: "order",
+  stepKey: "step_key",
+  label: "label",
+  description: "description",
+  required: "required",
   statusCode: "status_code",
   statusText: "status_text",
   counts: "counts",
@@ -24,66 +40,71 @@ export const PIPELINE_STEP_STATUS_FIELDS = {
   passed: "passed",
   atStep: "at_step",
   held: "held",
+  rejected: "rejected",
+  review: "review",
+  errored: "errored",
+  passed7d: "passed_7d",
+  countsScope: "counts_scope",
+  /** Other steps that show the same stage numbers. The ids are not rendered, and the counts are never added together. */
+  sharesCountsWith: "shares_counts_with",
+  lastActivityAt: "last_activity_at",
 } as const;
+
+/** One read when the panel opens, then at most this often. */
+export const STEP_STATUS_REFRESH_MS = 60_000;
 
 export const STEP_STATUS_COLOURS = ["green", "amber", "red", "grey"] as const;
 export type StepStatusColour = (typeof STEP_STATUS_COLOURS)[number];
 
-/** Short label beside every light, so colour is never the only signal. */
-export const STEP_STATUS_COPY: Record<StepStatusColour, { label: string; fallback: string }> = {
-  green: { label: "Running", fallback: "Leads are moving through this step." },
-  amber: { label: "In progress", fallback: "This step is being connected, or leads are waiting for a result." },
-  red: { label: "Fault", fallback: "This step has a fault." },
-  grey: { label: "Not reached", fallback: "No leads have reached this step yet." },
+/** Text beside every light, so colour is never the only signal. Amber is not a fault. */
+export const STEP_STATUS_COPY: Record<StepStatusColour, { label: string; tally: string }> = {
+  green: { label: "Running", tally: "running" },
+  amber: { label: "In progress", tally: "in progress" },
+  red: { label: "Needs attention", tally: "need attention" },
+  grey: { label: "Not tracked", tally: "not tracked" },
 };
 
-export type PipelineStepCounts = {
-  entered: number;
-  passed: number;
-  atStep: number;
-  held: number;
+export type StepCounts = {
+  entered: number | null;
+  passed: number | null;
+  atStep: number | null;
+  held: number | null;
+  rejected: number | null;
+  review: number | null;
+  errored: number | null;
+  passed7d: number | null;
 };
 
-/** Client view of one step. status_code is read and then dropped. */
+/** Client view of one step. status_code is not kept. staff is never copied. */
 export type PipelineStepView = {
-  name: string;
+  order: number;
+  label: string;
+  description: string;
+  required: boolean;
   colour: StepStatusColour;
   statusText: string;
-  counts: PipelineStepCounts;
+  counts: StepCounts | null;
 };
 
 export type PipelineStatusView = {
   colour: StepStatusColour;
-  intakeToday: number;
+  headline: string;
+  summary: Record<StepStatusColour, number>;
+  intakeToday: number | null;
   dailyLimit: number | null;
+  enrolmentText: string;
+  checkedAt: string | null;
   steps: PipelineStepView[];
 };
 
 export type StepStatusLoad =
   | { state: "ready"; view: PipelineStatusView }
   | { state: "hidden" }
+  | { state: "signed_out" }
   | { state: "unavailable" };
 
-const NOT_A_FAULT = new Set([
-  "not_built",
-  "not_built_yet",
-  "building",
-  "connecting",
-  "being_connected",
-  "not_connected",
-  "waiting",
-  "waiting_result",
-  "pending",
-  "setup",
-  "in_progress",
-]);
-
-const UNSAFE_TEXT = /PGRST|\bSQLSTATE\b|schema cache|does not exist|permission denied|\bcore\.|\bsales\.[a-z_]+\(|data[-_ ]provider|\bvendor\b|\bsupplier\b|relation ["']|function ["']/i;
-const INTERNAL_TOKEN = /[a-z0-9]+_[a-z0-9_]+/i;
-
 const numberFormat = new Intl.NumberFormat("en-GB");
-
-let loggedMissing = false;
+const logged = new Set<string>();
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -94,7 +115,12 @@ function unwrap(data: unknown): Record<string, unknown> | null {
   return record(data);
 }
 
-function whole(value: unknown): number | null {
+function text(value: unknown): string {
+  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+}
+
+function countValue(value: unknown): number | null {
+  if (value === null || value === undefined || value === "") return null;
   const number = typeof value === "number"
     ? value
     : typeof value === "string" && /^\d+$/.test(value.trim())
@@ -104,55 +130,25 @@ function whole(value: unknown): number | null {
   return Math.trunc(number);
 }
 
-function count(value: unknown): number {
-  return whole(value) ?? 0;
-}
-
 function readColour(value: unknown): StepStatusColour {
-  const text = typeof value === "string" ? value.trim().toLowerCase() : "";
-  if (text === "green" || text === "amber" || text === "red" || text === "grey") return text;
+  const name = text(value).toLowerCase();
+  if (name === "green" || name === "amber" || name === "red" || name === "grey") return name;
   return "grey";
 }
 
-function notAFault(statusCode: string, statusText: string): boolean {
-  if (NOT_A_FAULT.has(statusCode.trim().toLowerCase())) return true;
-  return /not built|being built|being connected|our team is (connecting|building)|waiting for/i.test(statusText);
-}
-
-/** Red is a real fault only. Building, connecting, and waiting stay amber. */
-export function shownColour(colour: StepStatusColour, statusCode: string, statusText: string): StepStatusColour {
-  if (colour === "red" && notAFault(statusCode, statusText)) return "amber";
-  return colour;
-}
-
-function unsafe(value: string): boolean {
-  return UNSAFE_TEXT.test(value) || INTERNAL_TOKEN.test(value);
-}
-
-function oneLine(value: unknown): string {
-  return typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
-}
-
-function clientName(value: unknown): string {
-  const text = oneLine(value);
-  if (!text || unsafe(text)) return "Step";
-  return text;
-}
-
-function clientStatus(value: unknown, colour: StepStatusColour): string {
-  const text = oneLine(value);
-  if (!text || unsafe(text)) return STEP_STATUS_COPY[colour].fallback;
-  return text;
-}
-
-function readCounts(value: unknown): PipelineStepCounts {
+function readCounts(value: unknown): StepCounts | null {
   const row = record(value);
+  if (!row) return null;
   const fields = PIPELINE_STEP_STATUS_FIELDS;
   return {
-    entered: count(row?.[fields.entered]),
-    passed: count(row?.[fields.passed]),
-    atStep: count(row?.[fields.atStep]),
-    held: count(row?.[fields.held]),
+    entered: countValue(row[fields.entered]),
+    passed: countValue(row[fields.passed]),
+    atStep: countValue(row[fields.atStep]),
+    held: countValue(row[fields.held]),
+    rejected: countValue(row[fields.rejected]),
+    review: countValue(row[fields.review]),
+    errored: countValue(row[fields.errored]),
+    passed7d: countValue(row[fields.passed7d]),
   };
 }
 
@@ -160,71 +156,100 @@ function readStep(value: unknown): PipelineStepView | null {
   const row = record(value);
   if (!row) return null;
   const fields = PIPELINE_STEP_STATUS_FIELDS;
-  const statusCode = oneLine(row[fields.statusCode]);
-  const rawText = oneLine(row[fields.statusText]);
-  const colour = shownColour(readColour(row[fields.colour]), statusCode, rawText);
+  const order = countValue(row[fields.order]);
   return {
-    name: clientName(row[fields.name]),
-    colour,
-    statusText: clientStatus(rawText, colour),
+    order: order ?? 0,
+    label: text(row[fields.label]) || "Step",
+    description: text(row[fields.description]),
+    required: row[fields.required] === true,
+    colour: readColour(row[fields.colour]),
+    statusText: text(row[fields.statusText]),
     counts: readCounts(row[fields.counts]),
   };
 }
 
-function overallColour(given: StepStatusColour, steps: PipelineStepView[]): StepStatusColour {
-  if (given !== "red" || steps.length === 0 || steps.some((step) => step.colour === "red")) return given;
-  if (steps.some((step) => step.colour === "amber")) return "amber";
-  if (steps.some((step) => step.colour === "green")) return "green";
-  return "grey";
+function readSummary(value: unknown): Record<StepStatusColour, number> {
+  const row = record(value);
+  const fields = PIPELINE_STEP_STATUS_FIELDS;
+  return {
+    green: countValue(row?.[fields.green]) ?? 0,
+    amber: countValue(row?.[fields.amber]) ?? 0,
+    red: countValue(row?.[fields.red]) ?? 0,
+    grey: countValue(row?.[fields.grey]) ?? 0,
+  };
 }
 
 export function parsePipelineStepStatus(data: unknown): PipelineStatusView | null {
   const row = unwrap(data);
   if (!row) return null;
   const fields = PIPELINE_STEP_STATUS_FIELDS;
-  const known = [fields.colour, fields.intakeToday, fields.dailyLimit, fields.steps];
-  if (!known.some((key) => Object.prototype.hasOwnProperty.call(row, key))) return null;
-  const listed = row[fields.steps];
-  const steps = Array.isArray(listed)
-    ? listed.map(readStep).filter((step): step is PipelineStepView => step !== null)
-    : [];
-  const colour = overallColour(readColour(row[fields.colour]), steps);
+  const pipeline = record(row[fields.pipeline]) ?? row;
+  const listed = row[fields.steps] ?? pipeline[fields.steps];
+  if (!Array.isArray(listed) && !record(row[fields.pipeline])) return null;
+  const steps = (Array.isArray(listed) ? listed : [])
+    .map(readStep)
+    .filter((step): step is PipelineStepView => step !== null)
+    .sort((a, b) => a.order - b.order || a.label.localeCompare(b.label, "en-GB"));
+  const enrolment = record(pipeline[fields.enrolment]);
   return {
-    colour,
-    intakeToday: count(row[fields.intakeToday]),
-    dailyLimit: whole(row[fields.dailyLimit]),
+    colour: readColour(pipeline[fields.colour]),
+    headline: text(pipeline[fields.headline]),
+    summary: readSummary(pipeline[fields.summary]),
+    intakeToday: countValue(pipeline[fields.intakeToday]),
+    dailyLimit: countValue(pipeline[fields.dailyLimit]),
+    enrolmentText: text(enrolment?.[fields.enrolmentText]),
+    checkedAt: text(row[fields.checkedAt]) || null,
     steps,
   };
 }
 
 export function isMissingStepStatusRpc(code?: string | null, message?: string | null): boolean {
   if (code === "PGRST202" || code === "42883") return true;
+  if (code === "P0002" || code === "42501") return false;
   return /could not find the function|schema cache|does not exist/i.test(message || "");
 }
 
-function logMissing() {
-  if (loggedMissing) return;
-  loggedMissing = true;
-  console.error("sales.pipeline_step_status is not available; step status stays hidden until it is.");
-}
-
-export function intakeTodayLine(today: number, limit: number | null): string | null {
-  if (limit === null) return null;
+export function intakeTodayLine(today: number | null, limit: number | null): string | null {
+  if (today === null || limit === null) return null;
   return `${numberFormat.format(today)} of ${numberFormat.format(limit)} today`;
 }
 
-export function passedLine(passed: number): string {
+export function summaryLine(summary: Record<StepStatusColour, number>): string {
+  return STEP_STATUS_COLOURS
+    .map((colour) => `${numberFormat.format(summary[colour])} ${STEP_STATUS_COPY[colour].tally}`)
+    .join(", ");
+}
+
+/** A dash when the step is not tracked. Zero is a real count. */
+export function passedLine(passed: number | null): string {
+  if (passed === null) return "—";
   return `${numberFormat.format(passed)} passed`;
 }
 
-export function atStepLine(atStep: number): string | null {
-  if (atStep <= 0) return null;
-  return `${numberFormat.format(atStep)} at this step`;
+/** Only leads actually waiting on this step. Shared stage counts are not added. */
+export function waitingLine(held: number | null): string | null {
+  if (held === null || held <= 0) return null;
+  return `${numberFormat.format(held)} waiting`;
 }
 
-export function heldLine(held: number): string | null {
-  if (held <= 0) return null;
-  return `${numberFormat.format(held)} held`;
+/** Description, plus rejected, review and at_step when they are above zero. */
+export function stepDetail(step: PipelineStepView): string {
+  const parts: string[] = [];
+  if (step.description) parts.push(step.description);
+  const counts = step.counts;
+  if (counts) {
+    if (counts.rejected !== null && counts.rejected > 0) parts.push(`${numberFormat.format(counts.rejected)} did not fit`);
+    if (counts.review !== null && counts.review > 0) parts.push(`${numberFormat.format(counts.review)} with our team for review`);
+    if (counts.atStep !== null && counts.atStep > 0) parts.push(`${numberFormat.format(counts.atStep)} at this step`);
+  }
+  const clean = parts.map((part) => part.replace(/[.\s]+$/g, "")).filter(Boolean);
+  return clean.length ? `${clean.join(". ")}.` : "";
+}
+
+function logOnce(key: string, line: string) {
+  if (logged.has(key)) return;
+  logged.add(key);
+  console.error(line);
 }
 
 export async function loadPipelineStepStatus(
@@ -241,31 +266,23 @@ export async function loadPipelineStepStatus(
       [fields.actAsSession]: session,
     });
     if (error) {
+      if (error.code === "42501") return { state: "signed_out" };
+      if (error.code === "P0002") return { state: "unavailable" };
       if (isMissingStepStatusRpc(error.code, error.message)) {
-        logMissing();
+        logOnce("missing", "sales.pipeline_step_status is not available; step status stays hidden until it is.");
         return { state: "hidden" };
       }
-      console.error(`sales.pipeline_step_status failed: ${(error.code || "error").slice(0, 20)}`);
-      return { state: "unavailable" };
-    }
-    const row = record(data);
-    if (row && row.applied === false) {
-      const message = typeof row.error === "string" ? row.error : "";
-      if (isMissingStepStatusRpc(null, message)) {
-        logMissing();
-        return { state: "hidden" };
-      }
-      console.error("sales.pipeline_step_status was not applied");
+      logOnce(error.code || "error", `sales.pipeline_step_status failed: ${(error.code || "error").slice(0, 20)}`);
       return { state: "unavailable" };
     }
     const view = parsePipelineStepStatus(data);
     if (!view) {
-      console.error("sales.pipeline_step_status returned a shape the portal could not read.");
+      logOnce("shape", "sales.pipeline_step_status returned a shape the portal could not read.");
       return { state: "hidden" };
     }
     return { state: "ready", view };
   } catch {
-    console.error("sales.pipeline_step_status failed");
+    logOnce("thrown", "sales.pipeline_step_status failed");
     return { state: "unavailable" };
   }
 }
