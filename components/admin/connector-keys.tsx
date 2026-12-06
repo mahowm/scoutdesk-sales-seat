@@ -8,11 +8,14 @@ import {
   loadConnectorAutoStatus,
   loadConnectorSecrets,
   markConnectorMigration,
+  saveConnectorKeySource,
   setConnectorAutoHold,
   submitConnectorSecret,
 } from "@/lib/admin/connector-keys-api";
 import {
   actionMessage,
+  alsoUsedBy,
+  applyKeySourceSave,
   autoChangeSentence,
   autoOverview,
   blockersBeyondTicks,
@@ -22,6 +25,8 @@ import {
   healthDetails,
   healthTick,
   keyNameCount,
+  keySourceHost,
+  keySourceHttps,
   mergeConnectorCards,
   migrationMarkIssue,
   migrationTick,
@@ -29,6 +34,7 @@ import {
   statusWords,
   switchSentence,
   updatedLabel,
+  type KeySourceSave,
   type ConnectorAutoPayload,
   type ConnectorCard,
   type ConnectorSecretsPayload,
@@ -78,6 +84,10 @@ export function ConnectorKeys() {
     apply(await readConnectorKeys(supabase));
   }
 
+  function onKeySourceSaved(save: KeySourceSave) {
+    setSecrets((current) => (current ? applyKeySourceSave(current, save) : current));
+  }
+
   useEffect(() => {
     let cancelled = false;
     void readConnectorKeys(supabase)
@@ -103,6 +113,7 @@ export function ConnectorKeys() {
       secretsNote={secretsNote}
       statusNote={statusNote}
       onChanged={reload}
+      onKeySourceSaved={onKeySourceSaved}
     />
   );
 }
@@ -115,6 +126,7 @@ export function ConnectorKeysPanel({
   secretsNote,
   statusNote,
   onChanged,
+  onKeySourceSaved,
   initialOnlyWithKeys = true,
 }: {
   supabase: SupabaseClient;
@@ -124,6 +136,7 @@ export function ConnectorKeysPanel({
   secretsNote: string | null;
   statusNote: string | null;
   onChanged: () => Promise<void>;
+  onKeySourceSaved: (save: KeySourceSave) => void;
   initialOnlyWithKeys?: boolean;
 }) {
   const cards = mergeConnectorCards(secrets, status);
@@ -184,7 +197,7 @@ export function ConnectorKeysPanel({
       <ul className="grid min-w-0 gap-3">
         {visible.map((card) => (
           <li key={card.connector_code} className="min-w-0">
-            <ConnectorCardView card={card} canSet={canSet} canEdit={canEdit} supabase={supabase} onChanged={onChanged} />
+            <ConnectorCardView card={card} canSet={canSet} canEdit={canEdit} supabase={supabase} onChanged={onChanged} onKeySourceSaved={onKeySourceSaved} />
           </li>
         ))}
       </ul>
@@ -198,12 +211,14 @@ function ConnectorCardView({
   canEdit,
   supabase,
   onChanged,
+  onKeySourceSaved,
 }: {
   card: ConnectorCard;
   canSet: boolean;
   canEdit: boolean;
   supabase: SupabaseClient;
   onChanged: () => Promise<void>;
+  onKeySourceSaved: (save: KeySourceSave) => void;
 }) {
   const auto = card.auto;
   const treated = auto ? effectiveSentence(card.connection_status, auto.effective_status) : null;
@@ -270,10 +285,15 @@ function ConnectorCardView({
               secretCount={card.secrets.length}
               label={secret.label}
               required={secret.required}
+              settable={secret.settable}
               set={secret.set}
               updatedAt={secret.updated_at}
+              sourceUrl={secret.key_source_url}
+              sourceSteps={secret.key_source_steps_list}
+              sharedWith={secret.shared_with}
               canSet={canSet}
               onChanged={onChanged}
+              onKeySourceSaved={onKeySourceSaved}
             />
           ))}
         </div>
@@ -308,10 +328,15 @@ function SecretBox({
   secretCount,
   label,
   required,
+  settable,
   set,
   updatedAt,
+  sourceUrl,
+  sourceSteps,
+  sharedWith,
   canSet,
   onChanged,
+  onKeySourceSaved,
 }: {
   supabase: SupabaseClient;
   connectorCode: string;
@@ -319,10 +344,15 @@ function SecretBox({
   secretCount: number;
   label: string;
   required: boolean;
+  settable: boolean;
   set: boolean;
   updatedAt: string | null;
+  sourceUrl: string | null;
+  sourceSteps: string[];
+  sharedWith: string[];
   canSet: boolean;
   onChanged: () => Promise<void>;
+  onKeySourceSaved: (save: KeySourceSave) => void;
 }) {
   const fieldId = `connector-key-${connectorCode}-${secretName}`;
   const field = useRef<HTMLInputElement>(null);
@@ -361,32 +391,176 @@ function SecretBox({
   }
 
   return (
-    <form className="grid min-w-0 gap-2" autoComplete="off" method="dialog" onSubmit={onSubmit}>
+    <div className="grid min-w-0 gap-2">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <label htmlFor={fieldId} className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{label}</label>
+        <span className="min-w-0 text-sm font-semibold [overflow-wrap:anywhere]">{label}</span>
         <span className={set ? "inline-flex min-h-11 items-center rounded-full bg-moss px-3 text-sm font-semibold text-pine" : "inline-flex min-h-11 items-center rounded-full bg-warn-bg px-3 text-sm font-semibold text-warn"}>
           {set ? "Set" : "Not set"}
         </span>
         <span className="text-sm text-muted">{required ? "Required" : "Optional"}</span>
       </div>
       <p className="text-sm text-muted">{updatedLabel(updatedAt)}</p>
-      <input
-        id={fieldId}
-        ref={field}
-        className="input min-h-11 w-full min-w-0"
-        type="password"
-        autoComplete="new-password"
-        autoCorrect="off"
-        autoCapitalize="none"
-        spellCheck={false}
-        disabled={!canSet || busy}
-        maxLength={2000}
-      />
-      <Button type="submit" className="min-h-11 w-full sm:w-auto" disabled={!canSet || busy}>
-        {busy ? "Saving…" : "Save key"}
-      </Button>
+      {settable ? (
+        <form className="grid min-w-0 gap-2" autoComplete="off" method="dialog" onSubmit={onSubmit}>
+          <label htmlFor={fieldId} className="sr-only">{label}</label>
+          <input
+            id={fieldId}
+            ref={field}
+            className="input min-h-11 w-full min-w-0"
+            type="password"
+            autoComplete="new-password"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            disabled={!canSet || busy}
+            maxLength={2000}
+          />
+          <Button type="submit" className="min-h-11 w-full sm:w-auto" disabled={!canSet || busy}>
+            {busy ? "Saving…" : "Save key"}
+          </Button>
+          {note ? <p className="min-w-0 text-sm [overflow-wrap:anywhere]">{note}</p> : null}
+        </form>
+      ) : null}
+      {settable ? (
+        <KeySource
+          supabase={supabase}
+          connectorCode={connectorCode}
+          secretName={secretName}
+          secretCount={secretCount}
+          sourceUrl={sourceUrl}
+          sourceSteps={sourceSteps}
+          sharedWith={sharedWith}
+          canSet={canSet}
+          onSaved={onKeySourceSaved}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function KeySource({
+  supabase,
+  connectorCode,
+  secretName,
+  secretCount,
+  sourceUrl,
+  sourceSteps,
+  sharedWith,
+  canSet,
+  onSaved,
+}: {
+  supabase: SupabaseClient;
+  connectorCode: string;
+  secretName: string;
+  secretCount: number;
+  sourceUrl: string | null;
+  sourceSteps: string[];
+  sharedWith: string[];
+  canSet: boolean;
+  onSaved: (save: KeySourceSave) => void;
+}) {
+  const href = keySourceHttps(sourceUrl ?? "");
+  const host = href ? keySourceHost(href) : null;
+  const steps = sourceSteps.length > 0 ? sourceSteps : [];
+  const usedBy = alsoUsedBy(sharedWith);
+  const [open, setOpen] = useState(false);
+  const [url, setUrl] = useState(sourceUrl ?? "");
+  const [stepsText, setStepsText] = useState(steps.join("\n"));
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const urlId = `key-source-url-${connectorCode}-${secretName}`;
+  const stepsId = `key-source-steps-${connectorCode}-${secretName}`;
+
+  function showForm() {
+    setUrl(sourceUrl ?? "");
+    setStepsText(steps.join("\n"));
+    setNote(null);
+    setOpen(true);
+  }
+
+  async function save(clear: boolean) {
+    if (!canSet || busy) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const saved = await saveConnectorKeySource(supabase, {
+        canSet,
+        connectorCode,
+        secretName,
+        secretCount,
+        url,
+        steps: stepsText,
+        clear,
+      });
+      onSaved(saved);
+      setOpen(false);
+      setNote(clear || saved.cleared ? "Source cleared." : "Source saved.");
+    } catch (err) {
+      setNote(actionMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="grid min-w-0 gap-2">
+      {href && host ? (
+        <div className="grid min-w-0 gap-1">
+          <p className="text-sm font-semibold">Where to get this key:</p>
+          <a className="inline-flex min-h-11 min-w-0 items-center text-copper underline [overflow-wrap:anywhere]" href={href} target="_blank" rel="noopener noreferrer">{host}</a>
+          {steps.length > 0 ? (
+            <ol className="grid min-w-0 list-decimal gap-1 pl-5 text-sm">
+              {steps.map((step, index) => (
+                <li key={`${index}-${step}`} className="min-w-0 [overflow-wrap:anywhere]">{step}</li>
+              ))}
+            </ol>
+          ) : null}
+          {usedBy ? <p className="min-w-0 text-sm text-muted [overflow-wrap:anywhere]">{usedBy}</p> : null}
+        </div>
+      ) : (
+        <p className="text-sm text-muted">No source added yet</p>
+      )}
+      {canSet && !open ? (
+        <button type="button" className="min-h-11 w-full text-left text-sm text-copper underline sm:w-auto" onClick={showForm}>
+          {href ? "Edit where to get this key" : "Add where to get this key"}
+        </button>
+      ) : null}
+      {canSet && open ? (
+        <div className="grid min-w-0 gap-2">
+          <label htmlFor={urlId} className="text-sm font-semibold">Web address</label>
+          <input
+            id={urlId}
+            className="input min-h-11 w-full min-w-0"
+            type="url"
+            value={url}
+            onChange={(event) => setUrl(event.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            disabled={busy}
+            maxLength={500}
+          />
+          <label htmlFor={stepsId} className="text-sm font-semibold">Steps, one on each line</label>
+          <textarea
+            id={stepsId}
+            className="textarea min-h-11 w-full min-w-0"
+            value={stepsText}
+            onChange={(event) => setStepsText(event.target.value)}
+            rows={3}
+            disabled={busy}
+            maxLength={400}
+          />
+          <div className="flex min-w-0 flex-wrap gap-2">
+            <Button type="button" className="min-h-11 w-full sm:w-auto" disabled={busy} onClick={() => void save(false)}>
+              {busy ? "Saving…" : "Save"}
+            </Button>
+            <Button type="button" variant="secondary" className="min-h-11 w-full sm:w-auto" disabled={busy} onClick={() => void save(true)}>
+              Clear
+            </Button>
+          </div>
+        </div>
+      ) : null}
       {note ? <p className="min-w-0 text-sm [overflow-wrap:anywhere]">{note}</p> : null}
-    </form>
+    </div>
   );
 }
 
