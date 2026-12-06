@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { draftMatchSaveError, matchStrictnessArgs, matchStrictnessError, type MatchStrictness } from "@/lib/admin/match-strictness";
 import { dailyIntakeLimitArgs, intakeLimitError } from "@/lib/sequences/intake";
 import { salesStaffCall, SequenceError } from "@/lib/sequences/api";
 
@@ -12,6 +13,7 @@ const ADMIN_RPC = {
   connectorQueue: "admin_connector_queue",
   updateConnector: "admin_update_connector_queue",
   setDailyIntake: "admin_set_daily_intake_limit",
+  setMatchStrictness: "admin_set_match_strictness",
 } as const;
 
 export function adminSequenceCounts(supabase: SupabaseClient) {
@@ -88,6 +90,18 @@ export function adminUpdateConnector(supabase: SupabaseClient, input: { id: stri
   });
 }
 
+export async function setMatchStrictness(
+  supabase: SupabaseClient,
+  input: { sequenceId: string; value: MatchStrictness | null; reason: string },
+) {
+  const { data, error } = await supabase.schema("sales").rpc(
+    ADMIN_RPC.setMatchStrictness,
+    matchStrictnessArgs(input),
+  );
+  if (error) throw new SequenceError(matchStrictnessError(error.code, error.message), error.code);
+  return data;
+}
+
 export async function setDailyIntakeLimit(
   supabase: SupabaseClient,
   input: { sequenceId: string; limit: number; reason: string },
@@ -104,13 +118,15 @@ export function staffResumeSequence(supabase: SupabaseClient, sequenceId: string
   return salesStaffCall(supabase, "resume_sequence", { p_sequence_id: sequenceId, p_note: note || null });
 }
 
-export function staffSaveDraft(
+export async function staffSaveDraft(
   supabase: SupabaseClient,
   input: { sequenceId: string; expectedVersion: number; definition: Record<string, unknown> },
 ) {
-  return salesStaffCall(supabase, "save_sequence_draft", {
+  const { data, error } = await supabase.schema("sales").rpc("save_sequence_draft", {
     p_sequence_id: input.sequenceId,
     p_definition: input.definition,
     p_expected_version: input.expectedVersion,
   });
+  if (error) throw new SequenceError(draftMatchSaveError(error), error.code);
+  return data;
 }

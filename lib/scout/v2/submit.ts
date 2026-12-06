@@ -402,7 +402,7 @@ function looksUpContacts(step: Record<string, unknown>): boolean {
 
 /** The 0106 check. The client never sees this wording. */
 export function contactOrderRejected(message: string): boolean {
-  return /paid contact details/i.test(message);
+  return /paid contact details|before the qualify step|move find_contacts after qualify|contact_before_fit/i.test(message);
 }
 
 /**

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { ScoutChat } from "@/components/sequences/scout-chat";
+import { ScoutMarkdown } from "@/components/sequences/scout-markdown";
 import { Button, Notice } from "@/components/ui";
 import { SequenceError, scoutPipelineThread, startSequenceEdit } from "@/lib/sequences/api";
 import {
@@ -144,9 +145,15 @@ export function PipelineThread({
           {section.note ? <p className="text-sm">{section.note}</p> : null}
           {section.hidden ? <p className="text-sm text-muted">{TEAM_CHAT_LINE}</p> : null}
           {section.messages.map((message) => (
-            <p key={message.id} className={message.role === "user" ? "ml-8 whitespace-pre-wrap rounded-xl bg-moss px-3 py-2 text-sm text-pine" : "whitespace-pre-wrap text-sm"}>
-              {message.text}
-            </p>
+            message.role === "assistant" ? (
+              <div key={message.id} className="text-sm">
+                <ScoutMarkdown text={message.text} />
+              </div>
+            ) : (
+              <p key={message.id} className="ml-8 whitespace-pre-wrap rounded-xl bg-moss px-3 py-2 text-sm text-pine">
+                {message.text}
+              </p>
+            )
           ))}
         </article>
       ))}

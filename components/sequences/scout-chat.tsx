@@ -498,6 +498,7 @@ export function ScoutChat({
             ...(editDraft?.version != null ? { editVersion: editDraft.version } : {}),
             ...(editDraft?.versionId ? { editVersionId: editDraft.versionId } : {}),
             ...(editDraft?.decisionNote ? { decisionNote: editDraft.decisionNote } : {}),
+            ...(continuation?.line ? { continuationLine: continuation.line } : {}),
           }),
         });
       } catch (error) {

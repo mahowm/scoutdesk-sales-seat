@@ -559,7 +559,8 @@ test("a finished job is never left on the homework line", () => {
   assert.equal(shouldSetHomework(false, { status: "done", phase: "homework", reply: "The draft is updated." }), false);
   assert.equal(jobPollDecision({ status: "done", phase: "homework", reply: "The draft is updated." }), "reply");
   assert.equal(jobPollDecision({ status: "done", phase: "done", reply: "" }), "failed");
-  assert.equal(jobPollDecision({ status: "done", phase: "done", reply: "", draft: { name: "Solar" } }), "reply");
+  assert.equal(jobPollDecision({ status: "done", phase: "done", reply: "", draft: { name: "Solar" } }), "failed");
+  assert.equal(jobPollDecision({ status: "done", phase: "done", reply: "The draft is updated.", draft: { name: "Solar" } }), "reply");
   assert.equal(jobPollDecision({ status: "error", phase: "done", reply: "Scout could not reply just now." }), "failed");
   assert.equal(jobPollDecision({ status: "error", phase: "homework", reply: "Scout could not reply just now." }), "failed");
   assert.equal(jobPollDecision({ status: "error", phase: "done", reply: "Here is the draft." }), "reply");

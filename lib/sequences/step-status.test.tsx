@@ -207,6 +207,28 @@ test("the panel renders the QUAL-0002 header and the two amber stage steps", () 
   assert.equal(built.includes("waiting"), false);
 });
 
+test("a finish step says lead pipeline, not sequence", () => {
+  const view = parsePipelineStepStatus({
+    pipeline: {
+      colour: "green",
+      headline: "Working.",
+      summary: { green: 1, amber: 0, red: 0, grey: 0 },
+      intake_today: 1,
+      daily_intake_limit: 50,
+    },
+    steps: [{
+      order: 1,
+      label: "Finish",
+      description: "Ends the sequence for the lead.",
+      status_text: "The sequence has finished.",
+      colour: "green",
+    }],
+  });
+  assert.equal(view?.steps[0].description, "Ends the lead pipeline for the lead.");
+  assert.equal(view?.steps[0].statusText, "The lead pipeline has finished.");
+  assert.equal(JSON.stringify(view).includes("sequence"), false);
+});
+
 test("match_strictness is stripped even when it is the only text", () => {
   const planted = parsePipelineStepStatus({
     pipeline: {

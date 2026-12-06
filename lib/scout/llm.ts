@@ -2,8 +2,8 @@ import type { ScoutMessage } from "@/lib/scout/limiter";
 import { EMPTY_REPLY, TIME_CAP_LINE } from "@/lib/scout/recover";
 import { SUBMIT_SEQUENCES_TOOL, type ToolUse } from "@/lib/scout/tool";
 
-/** Claude API id for Sonnet 5.5. SCOUT_LLM_MODEL overrides it. */
-export const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5";
+/** Claude API id for Opus 5.5. A fixed id with no date suffix. SCOUT_LLM_MODEL overrides it. */
+export const DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5";
 export const DEFAULT_OPENAI_MODEL = "gpt-4.1";
 export const ANTHROPIC_VERSION = "2026-10-21";
 export const ANTHROPIC_MAX_TOKENS = 16000;
@@ -54,19 +54,34 @@ function textFromOpenAI(body: unknown): string {
   return typeof message?.content === "string" ? message.content : "";
 }
 
-export type ScoutSystem = string | { static: string; data: string };
+export type ScoutSystem = string | {
+  static: string;
+  /** Whole data block, for callers that still read one string. */
+  data?: string;
+  /** Stable for this chat. Cached ahead of the messages. */
+  stable?: string;
+  /** Changes between turns. Sent after the latest message, outside the cached prefix. */
+  turn?: string;
+};
 
 const CACHE = { type: "ephemeral" } as const;
 
-/** Four is the provider limit: playbook, data, last tool, latest message. */
+/** Four is the provider limit: tools, playbook, pipeline snapshot, latest message. */
 export function systemBlocks(system: ScoutSystem): Array<{ type: "text"; text: string; cache_control: { type: "ephemeral" } }> {
   if (typeof system === "string") {
     return [{ type: "text", text: system, cache_control: CACHE }];
   }
-  return [
-    { type: "text", text: system.static, cache_control: CACHE },
-    { type: "text", text: system.data, cache_control: CACHE },
-  ];
+  const blocks = [{ type: "text" as const, text: system.static, cache_control: CACHE }];
+  const stable = system.stable?.trim();
+  if (stable) blocks.push({ type: "text", text: stable, cache_control: CACHE });
+  return blocks;
+}
+
+function turnNoteOf(system: ScoutSystem): string {
+  if (typeof system === "string") return "";
+  if (system.turn?.trim()) return system.turn.trim();
+  if (!system.stable?.trim() && system.data?.trim()) return system.data.trim();
+  return "";
 }
 
 function withoutCache(value: Record<string, unknown>): Record<string, unknown> {
@@ -84,29 +99,68 @@ function withLastToolCache(tools: readonly unknown[]): unknown[] {
   });
 }
 
-function withLatestMessageCache(messages: unknown[]): unknown[] {
+function contentBlocks(content: unknown): Array<Record<string, unknown>> {
+  if (typeof content === "string") return [{ type: "text", text: content }];
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((block) => {
+    if (typeof block === "string") return [{ type: "text", text: block }];
+    if (block && typeof block === "object") return [withoutCache(block as Record<string, unknown>)];
+    return [];
+  });
+}
+
+function withLatestMessageCache(messages: unknown[], turnNote: string): unknown[] {
   return messages.map((message, index) => {
     if (!message || typeof message !== "object") return message;
     const row = { ...(message as Record<string, unknown>) };
+    const blocks = contentBlocks(row.content);
     const last = index === messages.length - 1;
-    row.content = last ? cacheContent(row.content) : stripContentCache(row.content);
+    if (!last) {
+      row.content = blocks;
+      return row;
+    }
+    const marked = blocks.map((block, blockIndex) => (
+      blockIndex === blocks.length - 1 ? { ...block, cache_control: CACHE } : block
+    ));
+    if (turnNote) marked.push({ type: "text", text: turnNote });
+    row.content = marked;
     return row;
   });
 }
 
-function stripContentCache(content: unknown): unknown {
-  if (!Array.isArray(content)) return content;
-  return content.map((block) => (block && typeof block === "object" ? withoutCache(block as Record<string, unknown>) : block));
+function openAiSystem(system: ScoutSystem): string {
+  if (typeof system === "string") return system;
+  const rest = system.data?.trim() || [system.stable, system.turn].filter((item) => item?.trim()).join("\n\n");
+  return rest ? `${system.static}\n\n${rest}` : system.static;
 }
 
-function cacheContent(content: unknown): unknown {
-  if (typeof content === "string") return [{ type: "text", text: content, cache_control: CACHE }];
-  if (!Array.isArray(content) || content.length === 0) return content;
-  return content.map((block, index) => {
-    if (!block || typeof block !== "object") return block;
-    const copy = withoutCache(block as Record<string, unknown>);
-    if (index === content.length - 1) copy.cache_control = CACHE;
-    return copy;
+function stripCacheKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => stripCacheKeys(item));
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (key === "cache_control") continue;
+    out[key] = stripCacheKeys(item);
+  }
+  return out;
+}
+
+/** Tools, stable system blocks, and messages through `messageCount`, stopping at each cache breakpoint. */
+export function anthropicCachePrefix(body: Record<string, unknown>, messageCount: number): string {
+  const messages = Array.isArray(body.messages) ? body.messages.slice(0, messageCount) : [];
+  const trimmed = messages.map((message) => {
+    if (!message || typeof message !== "object") return message;
+    const row = { ...(message as Record<string, unknown>) };
+    if (Array.isArray(row.content)) {
+      const at = row.content.findIndex((block) => block && typeof block === "object" && "cache_control" in (block as object));
+      row.content = at >= 0 ? row.content.slice(0, at + 1) : row.content;
+    }
+    return stripCacheKeys(row);
+  });
+  return JSON.stringify({
+    tools: stripCacheKeys(body.tools),
+    system: stripCacheKeys(body.system),
+    messages: trimmed,
   });
 }
 
@@ -132,7 +186,7 @@ export function anthropicBody(input: {
     system: systemBlocks(input.system),
     ...(tools ? { tools } : {}),
     ...(input.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
-    messages: withLatestMessageCache(input.messages),
+    messages: withLatestMessageCache(input.messages, turnNoteOf(input.system)),
     stream: input.stream !== false,
   };
   if (input.effort) body.output_config = { effort: input.effort };
@@ -458,7 +512,7 @@ const SPEAK_AFTER_ISSUES = "Reply to the client in plain words in this message, 
 const SPEAK_NOW = "Reply to the client in plain words in this message. If there is no draft yet, continue the conversation. Do not quote issue codes.";
 const WORDS_RETRY = "Reply to the client in two or three sentences.";
 const DRAFT_NUDGE = "The client asked for the draft and there is no draft yet. Call update_draft in this turn before you reply. Do not say the draft is coming.";
-const FIX_THEN_SPEAK = "Fix the draft before saving, then reply to the client in plain words. Put the contact lookup after the fit step. Do not quote issue codes.";
+const FIX_THEN_SPEAK = "Fix the draft before saving, then reply to the client in plain words. Put the contact lookup after the fit step and call submit_sequences again. Do not mention a form. Do not quote issue codes.";
 /** Shown when a turn runs out of time. It is not stored as Scout's reply. */
 export const TIME_CAP_REPLY = TIME_CAP_LINE;
 
@@ -852,7 +906,7 @@ export async function completeScout(input: {
     },
     body: JSON.stringify({
       model: input.model,
-      messages: [{ role: "system", content: typeof input.system === "string" ? input.system : `${input.system.static}\n\n${input.system.data}` }, ...messages],
+      messages: [{ role: "system", content: openAiSystem(input.system) }, ...messages],
     }),
   });
   if (!response.ok) {
