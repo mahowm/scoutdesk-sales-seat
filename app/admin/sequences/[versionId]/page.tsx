@@ -1,9 +1,20 @@
 "use client";
 
-import { useParams } from "next/navigation";
+import { Suspense } from "react";
+import { useParams, useSearchParams } from "next/navigation";
 import { SequenceReview } from "@/components/admin/sequence-review";
+import { pipelineListFilters, pipelineListHref } from "@/lib/admin/pipeline-list";
+
+function ReviewScreen() {
+  const params = useParams<{ versionId: string }>();
+  const search = useSearchParams();
+  return <SequenceReview versionId={params.versionId} listHref={pipelineListHref(pipelineListFilters(search))} />;
+}
 
 export default function AdminSequenceReviewPage() {
-  const params = useParams<{ versionId: string }>();
-  return <SequenceReview versionId={params.versionId} />;
+  return (
+    <Suspense fallback={<p className="text-sm text-muted">Loading this lead pipeline…</p>}>
+      <ReviewScreen />
+    </Suspense>
+  );
 }

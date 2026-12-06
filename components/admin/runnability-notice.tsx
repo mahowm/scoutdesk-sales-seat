@@ -12,14 +12,17 @@ export function RunnabilityStatusChip({ status, team = false }: { status: Runnab
 export function BuildPlanList({
   steps,
   heldByStep = {},
+  framed = true,
 }: {
   steps: StepRunnabilityInfo[];
   heldByStep?: Record<string, number>;
+  /** False when the list already sits inside the pipeline card. */
+  framed?: boolean;
 }) {
   const shown = stepsStillToConnect(steps);
   if (shown.length === 0) return null;
   return (
-    <section className="card grid gap-2 p-4" aria-label="Steps still to connect or build">
+    <section className={framed ? "card grid gap-2 p-4" : "grid gap-2"} aria-label="Steps still to connect or build">
       <h3 className="font-semibold">Steps still to connect or build</h3>
       <ul className="grid gap-2">
         {shown.map((step) => {

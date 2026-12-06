@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { adminListClients } from "@/lib/admin/api";
+import { pipelineListHref, pipelineListFilters, pipelineReviewHref } from "@/lib/admin/pipeline-list";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
 import { EmptyState, Notice } from "@/components/ui";
@@ -64,8 +66,10 @@ function parseItems(value: unknown): { items: QueueItem[]; counts: unknown } {
 
 export function SequenceQueue() {
   const { supabase } = useAdmin();
-  const [status, setStatus] = useState("awaiting_approval");
-  const [clientId, setClientId] = useState("");
+  const router = useRouter();
+  const params = useSearchParams();
+  const filters = pipelineListFilters(params);
+  const { status, clientId } = filters;
   const [clients, setClients] = useState<Array<{ id: string; name: string }>>([]);
   const [items, setItems] = useState<QueueItem[]>([]);
   const [tabs, setTabs] = useState(queueTabs(null));
@@ -121,7 +125,12 @@ export function SequenceQueue() {
     <AdminPage title="Lead pipelines" description="Versions waiting for a decision. Approving puts that version live.">
       <div className="flex flex-wrap items-center gap-2">
         <label className="text-sm text-muted" htmlFor="sequence-client">Client</label>
-        <select id="sequence-client" className="select max-w-xs" value={clientId} onChange={(event) => setClientId(event.target.value)}>
+        <select
+          id="sequence-client"
+          className="select max-w-xs"
+          value={clientId}
+          onChange={(event) => router.replace(pipelineListHref({ status, clientId: event.target.value }))}
+        >
           <option value="">All clients</option>
           {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
         </select>
@@ -134,7 +143,7 @@ export function SequenceQueue() {
             role="tab"
             aria-selected={status === tab.id}
             className={status === tab.id ? "btn btn-primary" : "btn btn-secondary"}
-            onClick={() => setStatus(tab.id)}
+            onClick={() => router.replace(pipelineListHref({ status: tab.id, clientId }))}
           >
             {tab.label} {tab.count}
           </button>
@@ -145,40 +154,59 @@ export function SequenceQueue() {
       {!loading && !error && items.length === 0 ? <EmptyState title="Nothing in this tab" body="No lead pipeline versions have this status." /> : null}
       <ul className="grid gap-3">
         {items.map((item) => (
-          <li key={item.id}>
-            <Link href={`/admin/lead-pipelines/${item.versionId}`} className="card block p-4 hover:outline hover:outline-1 hover:outline-copper">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <h2 className="font-serif text-2xl">{displayTitle(item.card)}</h2>
-                <span className="text-xs text-muted">{item.card.client_name}</span>
-              </div>
-              <p className="mt-1 text-xs text-muted">{refVersion({ ...item.card, latest_version: item.version })}</p>
-              {item.coverage ? <p className="mt-2 text-xs text-warn">{item.coverage}</p> : null}
-              {item.summary ? <p className="mt-2 text-sm">{item.summary}</p> : null}
-              {item.own ? <p className="mt-2 text-sm">You submitted this. You can still approve it.</p> : null}
-            </Link>
-            {item.card.intake || item.buildPlan.length > 0 ? (
-              <div className="card mt-2 p-4">
-                <IntakeLine intake={item.card.intake} staff />
-                {item.card.intake && item.card.sequence_id ? (
-                  <IntakeEditor
-                    intake={item.card.intake}
-                    disabled={loading}
-                    onSave={async (limit, reason) => {
-                      const returned = await setDailyIntakeLimit(supabase, { sequenceId: item.card.sequence_id, limit, reason });
-                      savedLimits.current[item.card.sequence_id] = { limit, reason };
-                      setItems((current) => current.map((row) => row.card.sequence_id === item.card.sequence_id && row.card.intake
-                        ? { ...row, card: { ...row.card, intake: intakeFromStaffSave(row.card.intake, limit, reason, returned) } }
-                        : row));
-                      setReloadToken((token) => token + 1);
-                    }}
-                  />
-                ) : null}
-                <BuildPlanList steps={item.buildPlan} />
-              </div>
-            ) : null}
-          </li>
+          <PipelineQueueCard
+            key={item.id}
+            item={item}
+            href={pipelineReviewHref(item.versionId, filters)}
+            disabled={loading}
+            onSaveLimit={async (limit, reason) => {
+              const returned = await setDailyIntakeLimit(supabase, { sequenceId: item.card.sequence_id, limit, reason });
+              savedLimits.current[item.card.sequence_id] = { limit, reason };
+              setItems((current) => current.map((row) => row.card.sequence_id === item.card.sequence_id && row.card.intake
+                ? { ...row, card: { ...row.card, intake: intakeFromStaffSave(row.card.intake, limit, reason, returned) } }
+                : row));
+              setReloadToken((token) => token + 1);
+            }}
+          />
         ))}
       </ul>
     </AdminPage>
+  );
+}
+
+export function PipelineQueueCard({
+  item,
+  href,
+  disabled,
+  onSaveLimit,
+}: {
+  item: QueueItem;
+  href: string;
+  disabled?: boolean;
+  onSaveLimit: (limit: number, reason: string) => Promise<void>;
+}) {
+  const settings = Boolean(item.card.intake || item.buildPlan.length > 0);
+  return (
+    <li className="card grid gap-4 p-4">
+      <Link href={href} className="block hover:text-ink">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <h2 className="font-serif text-2xl">{displayTitle(item.card)}</h2>
+          <span className="text-xs text-muted">{item.card.client_name}</span>
+        </div>
+        <p className="mt-1 text-xs text-muted">{refVersion({ ...item.card, latest_version: item.version })}</p>
+        {item.coverage ? <p className="mt-2 text-xs text-warn">{item.coverage}</p> : null}
+        {item.summary ? <p className="mt-2 text-sm">{item.summary}</p> : null}
+        {item.own ? <p className="mt-2 text-sm">You submitted this. You can still approve it.</p> : null}
+      </Link>
+      {settings ? (
+        <div className="grid gap-3 border-t border-line pt-4">
+          <IntakeLine intake={item.card.intake} staff />
+          {item.card.intake && item.card.sequence_id ? (
+            <IntakeEditor intake={item.card.intake} disabled={disabled} onSave={onSaveLimit} />
+          ) : null}
+          <BuildPlanList steps={item.buildPlan} framed={false} />
+        </div>
+      ) : null}
+    </li>
   );
 }

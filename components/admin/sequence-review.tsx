@@ -10,6 +10,7 @@ import { StaffActionsPanel } from "@/components/admin/staff-actions";
 import { AdminPage } from "@/components/admin/ui";
 import { Button, Field, Notice } from "@/components/ui";
 import { loadHeldSteps, loadVersionBuildPlan } from "@/lib/admin/build-plan";
+import { pipelineClientView, type PipelineClientView } from "@/lib/admin/pipeline-list";
 import {
   adminApproveSequence,
   adminRejectSequence,
@@ -67,10 +68,11 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
-export function SequenceReview({ versionId }: { versionId: string }) {
+export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }: { versionId: string; listHref?: string }) {
   const { supabase, whoami } = useAdmin();
   const gates = staffMay(whoami.can, whoami.role);
   const [title, setTitle] = useState("Lead pipeline");
+  const [clientView, setClientView] = useState<PipelineClientView | null>(null);
   const [refLine, setRefLine] = useState("");
   const [sequenceId, setSequenceId] = useState("");
   const [status, setStatus] = useState("");
@@ -117,6 +119,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         const review = parseVersion(row.review_version);
         const base = parseVersion(row.base_version);
         const sequence = asRecord(row.sequence);
+        setClientView(pipelineClientView(sequence));
         const nextSequenceId = typeof sequence.sequence_id === "string" ? sequence.sequence_id : card?.sequence_id || "";
         setSequenceId(nextSequenceId);
         setIntake(card?.intake ?? null);
@@ -181,7 +184,13 @@ export function SequenceReview({ versionId }: { versionId: string }) {
 
   return (
     <AdminPage title={title} description={refLine || "Review this version against the one that is live."}>
-      <Link href="/admin/lead-pipelines" className="text-sm text-muted">All versions</Link>
+      <Link href={listHref} className="text-sm text-muted">Back to lead pipelines</Link>
+      {clientView ? (
+        <p className="text-sm">
+          <Link href={clientView.href} className="font-semibold underline">{clientView.name}</Link>
+          {clientView.creator ? <span className="text-muted"> · {clientView.creator}</span> : null}
+        </p>
+      ) : null}
       {sequenceId ? <StaffActionsPanel entityType="pipeline" entityId={sequenceId} /> : null}
       <div className="flex gap-2" role="tablist" aria-label="Lead pipeline">
         <button type="button" role="tab" aria-selected={tab === "review"} className={tab === "review" ? "btn btn-primary" : "btn btn-secondary"} onClick={() => setTab("review")}>Review</button>
