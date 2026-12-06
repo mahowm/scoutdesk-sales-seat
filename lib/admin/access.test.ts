@@ -49,7 +49,7 @@ test("can{} gates sign-off, publish, lead actions, users and settings", () => {
   assert.equal(canEditSettings(admin), true);
 });
 
-test("the menu follows the contract and hides act-as from non-admins", () => {
+test("the menu follows the contract and has no Act as item", () => {
   const labels = (can: AdminCan, role: string) => menuFor(can, role).map((item) => item.label);
   assert.deepEqual(labels(admin, "admin"), [
     "Overview",
@@ -60,7 +60,6 @@ test("the menu follows the contract and hides act-as from non-admins", () => {
     "Pipeline",
     "Clients",
     "Users",
-    "Act as",
     "Spend",
     "Connections",
     "Lead pipelines",
@@ -69,6 +68,7 @@ test("the menu follows the contract and hides act-as from non-admins", () => {
     "Activity",
     "Tasks",
   ]);
+  assert.equal(labels(admin, "admin").includes("Act as"), false);
   assert.equal(labels(operator, "operator").includes("Act as"), false);
   assert.equal(labels(admin, "admin").includes("Bots"), false);
   assert.equal(menuFor(admin, "admin", { bots: true }).some((item) => item.href === "/admin/bots"), true);

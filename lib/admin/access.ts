@@ -27,7 +27,6 @@ export const ADMIN_MENU: AdminMenuItem[] = [
   { href: "/admin/pipeline", label: "Pipeline" },
   { href: "/admin/clients", label: "Clients" },
   { href: "/admin/users", label: "Users" },
-  { href: "/admin/act-as", label: "Act as" },
   { href: "/admin/spend", label: "Spend" },
   { href: "/admin/connections", label: "Connections" },
   { href: "/admin/lead-pipelines", label: "Lead pipelines" },
@@ -52,13 +51,10 @@ export function normalizeCan(value: unknown): AdminCan {
   };
 }
 
-/**
- * Readers see the console. Act-as stays on the admin role only, because
- * start_act_as requires an active staff admin.
- */
+/** Readers see the console. Bots are added for a staff admin when the flag is on. */
 export function menuFor(can: AdminCan, role: string, options?: { bots?: boolean }): AdminMenuItem[] {
   if (!can.read) return [];
-  const items = ADMIN_MENU.filter((item) => item.href !== "/admin/act-as" || role === "admin");
+  const items = [...ADMIN_MENU];
   if (!options?.bots || role !== "admin") return items;
   const next = [...items];
   const clients = next.findIndex((item) => item.href === "/admin/clients");
