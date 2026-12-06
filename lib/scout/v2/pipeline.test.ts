@@ -75,6 +75,34 @@ test("alignHandoff fills defaults, rejects bad enums, and keeps staff strict", (
   assert.equal(((kept.sequence.internal_settings as { defaults_applied?: string[] }).defaults_applied || []).includes("match_strictness"), false);
 });
 
+test("a later Scout draft keeps every explicit key, including a staff-set strict", () => {
+  const later = alignHandoff({
+    client_label: "Roofing",
+    settings: {
+      pipeline_settings: { refuse_insolvent: true, match_strictness: "open", daily_intake_limit: 12 },
+    },
+    steps: [signal("s1", "main", "Hiring")],
+  }, {
+    explicitSettings: { match_strictness: "strict", daily_intake_limit: 40, staff_note: "kept" },
+  });
+  assert.equal(later.error, null);
+  const pipeline = (later.sequence.settings as { pipeline_settings: Record<string, unknown> }).pipeline_settings;
+  assert.equal(pipeline.match_strictness, "strict");
+  assert.equal(pipeline.daily_intake_limit, 40);
+  assert.equal(pipeline.staff_note, "kept");
+  assert.equal(pipeline.refuse_insolvent, true);
+  assert.equal((later.sequence.internal_settings as { staff_strict_preserved?: boolean }).staff_strict_preserved, true);
+  assert.equal(((later.sequence.internal_settings as { defaults_applied?: string[] }).defaults_applied || []).includes("match_strictness"), false);
+
+  const omitted = alignHandoff({
+    settings: { pipeline_settings: { refuse_insolvent: true } },
+    steps: [signal("s1", "main", "Hiring")],
+  }, { explicitSettings: { match_strictness: "strict" } });
+  assert.equal(omitted.error, null);
+  assert.equal((omitted.sequence.settings as { pipeline_settings: { match_strictness: string } }).pipeline_settings.match_strictness, "strict");
+  assert.equal((omitted.sequence.internal_settings as { staff_strict_preserved?: boolean }).staff_strict_preserved, true);
+});
+
 test("unknown step type, lane and role are rejected with the allowed values", () => {
   const type = alignHandoff({ steps: [{ type: " enrich ", client_label: "Enrich" }] });
   assert.match(type.error || "", /Step type enrich is not used/);

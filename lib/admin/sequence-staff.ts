@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { matchStrictnessArgs, matchStrictnessError, type MatchStrictness } from "@/lib/admin/match-strictness";
 import { dailyIntakeLimitArgs, intakeLimitError } from "@/lib/sequences/intake";
 import { salesStaffCall, SequenceError } from "@/lib/sequences/api";
 
@@ -12,6 +13,7 @@ const ADMIN_RPC = {
   connectorQueue: "admin_connector_queue",
   updateConnector: "admin_update_connector_queue",
   setDailyIntake: "admin_set_daily_intake_limit",
+  setMatchStrictness: "admin_set_match_strictness",
 } as const;
 
 export function adminSequenceCounts(supabase: SupabaseClient) {
@@ -86,6 +88,18 @@ export function adminUpdateConnector(supabase: SupabaseClient, input: { id: stri
     p_status: input.status,
     p_note: input.note || null,
   });
+}
+
+export async function setMatchStrictness(
+  supabase: SupabaseClient,
+  input: { sequenceId: string; value: MatchStrictness | null; reason: string },
+) {
+  const { data, error } = await supabase.schema("sales").rpc(
+    ADMIN_RPC.setMatchStrictness,
+    matchStrictnessArgs(input),
+  );
+  if (error) throw new SequenceError(matchStrictnessError(error.code, error.message), error.code);
+  return data;
 }
 
 export async function setDailyIntakeLimit(

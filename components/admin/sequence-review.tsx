@@ -15,11 +15,20 @@ import {
   adminRequestChanges,
   adminSequenceReview,
   setDailyIntakeLimit,
+  setMatchStrictness,
   staffPauseSequence,
   staffResumeSequence,
   staffSaveDraft,
 } from "@/lib/admin/sequence-staff";
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
+import { MatchStrictnessControl } from "@/components/admin/match-strictness";
+import {
+  LIVE_PIPELINE_DRAFT_LINE,
+  matchStrictnessDefinition,
+  parseStaffMatchStrictness,
+  staffMatchFromSetter,
+  type StaffMatchStatus,
+} from "@/lib/admin/match-strictness";
 import { INSOLVENCY_INACTIVE_LINE, INSOLVENCY_STEP_KEY } from "@/lib/scout/v2/pipeline-settings";
 import { plainQueueRequest, plainSecretLine } from "@/lib/admin/staff-wording";
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
@@ -77,6 +86,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   const [buildPlan, setBuildPlan] = useState<StepRunnabilityInfo[] | null>(null);
   const [heldByStep, setHeldByStep] = useState<Record<string, number>>({});
   const [intake, setIntake] = useState<PipelineIntake | null>(null);
+  const [liveMatch, setLiveMatch] = useState<StaffMatchStatus | null>(null);
   const [reviewRaw, setReviewRaw] = useState<unknown[]>([]);
   const [diff, setDiff] = useState<DiffLine[]>([]);
   const [showSources, setShowSources] = useState(false);
@@ -107,6 +117,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         const nextSequenceId = typeof sequence.sequence_id === "string" ? sequence.sequence_id : card?.sequence_id || "";
         setSequenceId(nextSequenceId);
         setIntake(card?.intake ?? null);
+        setLiveMatch(parseStaffMatchStrictness(sequence));
         setStatus(typeof sequence.status === "string" ? sequence.status : card?.status || "");
         setTitle(card ? displayTitle(card) : "Lead pipeline");
         setRefLine(card ? refVersion(card) : "");
@@ -230,6 +241,47 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         snapshot={snapshot}
         insolvencySourcesActive={insolvencySourcesActive || !steps.some((step) => step.key === INSOLVENCY_STEP_KEY)}
       />
+      {versionStatus ? (
+        <MatchStrictnessControl
+          settings={settings}
+          internal={internal}
+          versionStatus={versionStatus}
+          canEdit={gates.edit}
+          disabled={busy}
+          live={liveMatch}
+          onAdjust={async (value, reason) => {
+            if (!sequenceId) throw new Error("That lead pipeline could not be found.");
+            const returned = await setMatchStrictness(supabase, { sequenceId, value, reason });
+            const next = staffMatchFromSetter(returned);
+            if (next) setLiveMatch(next);
+            await load();
+            setMessage(value === null ? "Adjustment cleared." : "Saved on the live lead pipeline.");
+          }}
+          onSave={async (value) => {
+            const definition = matchStrictnessDefinition({
+              versionStatus,
+              canEdit: gates.edit,
+              steps: savedSteps,
+              settings,
+              value,
+            });
+            if (!definition || !sequenceId) {
+              throw new Error(versionStatus === "live" || versionStatus === "approved" ? LIVE_PIPELINE_DRAFT_LINE : "You cannot change this lead pipeline.");
+            }
+            await staffSaveDraft(supabase, {
+              sequenceId,
+              expectedVersion,
+              definition,
+            });
+            setSettings((current) => {
+              const next = definition.settings;
+              return next && typeof next === "object" ? next as Record<string, unknown> : current;
+            });
+            await load();
+            setMessage("Saved on this draft.");
+          }}
+        />
+      ) : null}
       <div className="grid gap-3 lg:grid-cols-2">
         <StepColumn title="Live" steps={baseSteps} raw={[]} showSources={false} insolvencySourcesActive={insolvencySourcesActive} statuses={[]} />
         <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} insolvencySourcesActive={insolvencySourcesActive} statuses={buildPlan && buildPlan.length > 0 ? buildPlan : mapRunnability(runnability)} />
