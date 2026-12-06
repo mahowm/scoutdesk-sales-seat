@@ -323,26 +323,67 @@ export function dedupeStepSources(sequence: HandoffSequence): HandoffSequence {
   return { ...sequence, steps };
 }
 
-/** The database rejects a bare string. A note becomes { note }. An array or object is left as it is. */
+const NOTE_FIELDS = ["source_notes", "readiness", "scout_rationale"] as const;
+
+function isNoteScalar(value: unknown): value is string | number | boolean {
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+}
+
+/** The database rejects a bare scalar. A note becomes { note }. An array or object is left as it is. */
 export function coerceInternalSettings(value: unknown): unknown {
   const row = asRecord(value);
   if (!row) return value;
-  const next = { ...row };
-  if (typeof next.source_notes === "string") {
-    next.source_notes = { note: next.source_notes };
+  const next: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(row)) {
+    if (item === undefined) continue;
+    next[key] = item;
   }
-  if (typeof next.readiness === "string") next.readiness = { note: next.readiness };
-  if (typeof next.scout_rationale === "string") next.scout_rationale = { note: next.scout_rationale };
+  for (const field of NOTE_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(next, field)) continue;
+    const item = next[field];
+    if (isNoteScalar(item)) next[field] = { note: String(item) };
+  }
   if (typeof next.open_questions === "string") next.open_questions = [next.open_questions];
   return next;
 }
 
-/** What would make scout_create_sequence reject the payload before it is sent. */
+/** JSON type only. The value itself is never written to the log. */
+export function jsonValueType(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "array";
+  return typeof value;
+}
+
+export function logRejectedInternalField(sequence: HandoffSequence, message: string): void {
+  const internal = asRecord(sequence.internal_settings);
+  const named = message.match(/internal_settings\.([a-z0-9_]+)/i);
+  const field = named?.[1];
+  if (!internal || !field || !Object.prototype.hasOwnProperty.call(internal, field)) return;
+  console.error(`internal_settings.${field} type=${jsonValueType(internal[field])}`);
+}
+
+/** What would make the engine reject the payload before it is sent. */
 export function handoffSaveIssue(sequence: HandoffSequence): string | null {
   const internal = asRecord(sequence.internal_settings);
-  const notes = internal?.source_notes;
-  if (notes != null && typeof notes !== "object") return "internal_settings.source_notes must be a JSON object or array.";
+  if (!internal) return null;
+  for (const field of NOTE_FIELDS) {
+    const value = internal[field];
+    if (value != null && typeof value !== "object") return `internal_settings.${field} must be a JSON object or array.`;
+  }
   return null;
+}
+
+/** A 22023 from seq_check_settings about the shape of internal_settings. The model can repair it. */
+export function internalSettingsShapeRejected(message: string): boolean {
+  return /internal_settings\.[a-z0-9_]+ must be a JSON object or array/i.test(message);
+}
+
+/** Contact order and internal_settings shape are fixed in the same turn. Other failures stay failures. */
+export function saveIssueForModel(message: string): string | null {
+  const detail = message.trim();
+  if (!detail || (!contactOrderRejected(detail) && !internalSettingsShapeRejected(detail))) return null;
+  if (/^fix before saving/i.test(detail)) return detail;
+  return `Fix before saving: ${detail}`;
 }
 
 /** Copy directory codes onto the save payload only. The model result never includes them. */

@@ -631,6 +631,91 @@ test("a saved sequence does not call the model again", async () => {
   const afterWatch = await watchedStore.get("job/u/watch") as { status?: string; reply?: string };
   assert.equal(afterWatch.status, "error");
   assert.match(afterWatch.reply || "", /took too long/);
+
+  const doneStore = memoryStore();
+  await doneStore.set("job/u/done", { userId: "u", status: "done", phase: "done", reply: "Hello back.", updatedAt: 1 });
+  const late = createJobWriter(doneStore, "job/u/done", "u");
+  await late.progress({ reply: "still streaming", phase: "thinking" });
+  const kept = await doneStore.get("job/u/done") as { status?: string; reply?: string };
+  assert.equal(kept.status, "done");
+  assert.equal(kept.reply, "Hello back.");
+});
+
+test("the job is done before the history row is written", async () => {
+  const store = memoryStore();
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  let statusWhenHistory: string | undefined;
+  await executeScoutJob({
+    jobId: "job-hist",
+    accessToken: "token",
+    body: { messages: [], clientId: "c1", sessionId },
+    store,
+    env: {
+      SCOUT_HISTORY_ENABLED: "true",
+      SCOUT_LLM_API_KEY: "test-key",
+      NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co",
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon",
+    },
+    fetchImpl: async () => new Response(JSON.stringify({ content: [{ type: "text", text: "Hello back." }] }), { headers: { "content-type": "application/json" } }),
+    supabase: {
+      auth: { getUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) },
+      schema() {
+        return {
+          rpc: async (name: string) => {
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") {
+              return {
+                data: {
+                  client: { website: null },
+                  history: { messages: [{ message_id: 1, role: "user", content: "Hello", suggestions: null, client_msg_id: "22222222-2222-4222-8222-222222222222" }], has_more: false },
+                },
+                error: null,
+              };
+            }
+            if (name === "scout_get_messages") {
+              return {
+                data: { messages: [{ message_id: 1, role: "user", content: "Hello", suggestions: null, client_msg_id: "22222222-2222-4222-8222-222222222222" }], has_more: false },
+                error: null,
+              };
+            }
+            if (name === "scout_append_message") {
+              const job = await store.get(jobKey("user-1", "job-hist")) as { status?: string } | null;
+              statusWhenHistory = job?.status;
+              return { data: { applied: true }, error: null };
+            }
+            return { data: null, error: null };
+          },
+        };
+      },
+    } as never,
+  });
+  assert.equal(statusWhenHistory, "done");
+});
+
+test("a job write failure is logged without the reply", async () => {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = ((line?: unknown) => {
+    if (typeof line === "string") lines.push(line);
+  }) as typeof console.error;
+  const secret = "SECRET REPLY THAT MUST NOT BE LOGGED";
+  const store = {
+    async get() {
+      return { userId: "u", status: "running", phase: "thinking", reply: "", updatedAt: 1 };
+    },
+    async set() {
+      throw new Error("disk full");
+    },
+  };
+  try {
+    const writer = createJobWriter(store as never, "job/u/1", "u");
+    await writer.progress({ reply: secret, phase: "thinking" });
+    await writer.terminal({ status: "done", phase: "done", reply: secret });
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(lines, ["scout job progress: Error disk full", "scout job terminal: Error disk full"]);
+  assert.equal(lines.join(" ").includes(secret), false);
 });
 
 test("build it again returns the saved sequence without calling the model", async () => {

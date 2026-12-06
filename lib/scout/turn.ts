@@ -44,6 +44,7 @@ import { scoutPromptParts, withClientProfile } from "@/lib/scout/v2/prompt";
 import { serverContinuation, withShownWelcome } from "@/lib/sequences/thread";
 import { contextWithoutPipeline, editTargetFromContext, type PipelineContextMemory, resolvePipelineSnapshot, sessionPurpose, sessionPurposeFromList } from "@/lib/scout/v2/pipeline-context";
 import { EDIT_CONFLICT_LINE, draftVersionFromStart, prepareEditDefinition, rpcErrorText, saveEditDraft, saveRoute } from "@/lib/scout/edit-save";
+import { handoffSaveIssue, internalSettingsShapeRejected, logRejectedInternalField, saveIssueForModel } from "@/lib/scout/v2/submit";
 import { buildV2Tools } from "@/lib/scout/v2/tools";
 import { getServerSeqVocabulary } from "@/lib/scout/v2/provider-fallback";
 import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
@@ -241,15 +242,22 @@ async function saveHandoff(
       if (sessionId) args.p_scout_session_id = sessionId;
       return args;
     };
-    let created: { data: unknown; error: { message?: string } | null };
+    let created: { data: unknown; error: { message?: string; code?: string | null } | null };
     let versionId = "";
+    if (!edit) {
+      const shape = handoffSaveIssue(payload.sequences[0]);
+      if (shape) {
+        logRejectedInternalField(payload.sequences[0], shape);
+        throw new Error(saveIssueForModel(shape) || shape);
+      }
+    }
     if (edit) {
       const drafted = await saveEditDraft(
         (name, args) => Promise.resolve(supabase.schema("sales").rpc(name, args)),
         { entry: payload.sequences[0], sequenceId: edit.sequenceId, expectedVersion: edit.expectedVersion, versionId: edit.versionId, actAs, reload: edit.reload },
       );
       if (drafted.conflict) throw new Error(EDIT_CONFLICT_LINE);
-      if (drafted.error) throw new Error(contactOrderRejected(drafted.error) ? fixBeforeSaving(drafted.error) : drafted.error);
+      if (drafted.error) throw new Error(saveIssueForModel(drafted.error) || drafted.error);
       created = { data: drafted.data, error: null };
       versionId = drafted.versionId;
     } else {
@@ -260,7 +268,8 @@ async function saveHandoff(
       }
       if (created.error) {
         const message = rpcErrorText(created.error, "");
-        throw new Error(contactOrderRejected(message) ? fixBeforeSaving(message) : (message || "The lead pipeline was not saved."));
+        if (created.error.code === "22023" && internalSettingsShapeRejected(message)) logRejectedInternalField(payload.sequences[0], message);
+        throw new Error(saveIssueForModel(message) || message || "The lead pipeline was not saved.");
       }
       versionId = typeof asRecord(created.data)?.version_id === "string" ? asRecord(created.data)?.version_id as string : "";
     }
@@ -1058,9 +1067,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             };
           } catch (err) {
             savedBox.current = null;
-            const detail = modelSaveError(err instanceof Error ? err.message : "The lead pipeline was not saved.");
+            const raw = modelSaveError(err instanceof Error ? err.message : "The lead pipeline was not saved.");
+            const detail = saveIssueForModel(raw) || raw;
             console.error(`Scout save was rejected: ${detail.slice(0, 1000)}`);
-            const fixable = /^fix before saving/i.test(detail);
+            const fixable = detail !== raw || /^fix before saving/i.test(detail);
             toolFailed = !fixable;
             if (!fixable) blocking = detail;
             return { ok: false, error: detail, ...(fixable ? { issues: [detail] } : {}) };

@@ -287,6 +287,12 @@ export function scoutJobResponse(job: ScoutJob, now = Date.now()): Omit<ScoutJob
 const liveTurns = new Map<string, AbortController>();
 
 /** Progress writes share one chain. A finished or sealed job drops anything that arrives later. */
+function jobWriteError(tag: string, err: unknown) {
+  const name = err instanceof Error ? err.name : "Error";
+  const message = err instanceof Error ? err.message : "";
+  console.error(`${tag}: ${name} ${message.replace(/\s+/g, " ").slice(0, 160)}`);
+}
+
 export function createJobWriter(store: ScoutStore, key: string, userId: string, onCancel?: () => void, isCancelled?: () => Promise<boolean>) {
   let chain = Promise.resolve();
   let finished = false;
@@ -320,17 +326,25 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string, 
           onCancel?.();
           return;
         }
-        if (closed(current)) {
+        if (closed(current) || sealed || finished) {
           finished = true;
           noteCancel(current);
           return;
         }
-        if (sealed) return;
-        await store.set(key, { ...blank(), ...current, ...patch, userId, status: "running", updatedAt: Date.now() });
-        if (sealed) {
+        const latest = (await store.get(key) as ScoutJob | null) ?? current;
+        if (closed(latest) || sealed || finished) {
+          finished = true;
+          noteCancel(latest);
+          return;
+        }
+        await store.set(key, { ...blank(), ...latest, ...patch, userId, status: "running", updatedAt: Date.now() });
+        if (sealed || finished) {
+          const after = (await store.get(key) as ScoutJob | null) ?? latest;
+          if (after.status !== "running") return;
+          if (!sealed) return;
           await store.set(key, {
             ...blank(),
-            ...current,
+            ...after,
             userId,
             status: "error",
             phase: "done",
@@ -340,7 +354,7 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string, 
             updatedAt: Date.now(),
           });
         }
-      }).catch(() => undefined);
+      }).catch((err) => jobWriteError("scout job progress", err));
     },
     async terminal(patch: Partial<ScoutJob>) {
       if (sealed) return;
@@ -353,7 +367,7 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string, 
           return;
         }
         await store.set(key, { ...blank(), ...current, ...patch, userId, updatedAt: Date.now() });
-      }).catch(() => undefined);
+      }).catch((err) => jobWriteError("scout job terminal", err));
     },
     /** The watchdog. Writes immediately so a stuck progress call cannot hold it. */
     async seal(patch: Partial<ScoutJob> = {}) {
@@ -528,6 +542,19 @@ export async function executeScoutJob(input: {
   const saved = sequences.length > 0 && !result.body.blocking;
   const split = splitSuggestions(stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || "")));
   const storedReply = split.reply;
+  await writer.terminal({
+    status: saved || result.status === 200 ? "done" : "error",
+    phase: "done",
+    reply: split.reply,
+    suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
+    error: saved ? undefined : result.body.error,
+    manual: saved ? false : result.body.manual,
+    handoff: saved ? true : result.body.handoff,
+    playbook: opened.playbook,
+    sequences: result.body.sequences,
+    draft: result.body.draft ?? null,
+    ...(result.body.blocking ? { blocking: result.body.blocking } : {}),
+  });
   if (scoutHistoryEnabled(env) && opened.sessionId && storedReply && !isFailedReply(storedReply)) {
     const loaded = await supabase.schema("sales").rpc(
       SCOUT_HISTORY_RPC.get,
@@ -549,19 +576,6 @@ export async function executeScoutJob(input: {
       if (!recorded.ok) console.error(`scout history append failed: ${String(recorded.code || "unknown").slice(0, 40)}`);
     }
   }
-  await writer.terminal({
-    status: saved || result.status === 200 ? "done" : "error",
-    phase: "done",
-    reply: split.reply,
-    suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
-    error: saved ? undefined : result.body.error,
-    manual: saved ? false : result.body.manual,
-    handoff: saved ? true : result.body.handoff,
-    playbook: opened.playbook,
-    sequences: result.body.sequences,
-    draft: result.body.draft ?? null,
-    ...(result.body.blocking ? { blocking: result.body.blocking } : {}),
-  });
   } finally {
     clearTimeout(watchdog);
     if (cancelTimer) clearInterval(cancelTimer);

@@ -13,7 +13,8 @@ import { reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
 import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge, staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { capRefusalNote, industryShortlist, resolveSignalIds, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
-import { alignHandoff, applySignalResolution, clientVisibleStep, contactOrderRejected, dedupeStepSources, handoffSaveIssue, placeContactsAfterQualify, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
+import { alignHandoff, applySignalResolution, clientVisibleStep, coerceInternalSettings, contactOrderRejected, dedupeStepSources, handoffSaveIssue, jsonValueType, logRejectedInternalField, placeContactsAfterQualify, saveIssueForModel, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
+import { saveEditDraft } from "@/lib/scout/edit-save";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
 import { laneLabel, stepTypeLabel } from "@/lib/sequences/model";
 
@@ -294,6 +295,139 @@ test("a typical v2 handoff coerces source notes and copies source refs before sa
   assert.deepEqual(step.internal.directory_codes, ["src_cqc"]);
   assert.equal(handoffSaveIssue(saved), null);
   assert.equal(handoffSaveIssue({ internal_settings: { source_notes: "still a string" } }), "internal_settings.source_notes must be a JSON object or array.");
+  const secret = 424242;
+  const coerced = coerceInternalSettings({
+    source_notes: secret,
+    readiness: false,
+    scout_rationale: "Hiring.",
+    open_questions: "Which towns?",
+    gone: undefined,
+    kept: { already: true },
+  }) as Record<string, unknown>;
+  assert.deepEqual(coerced.source_notes, { note: "424242" });
+  assert.deepEqual(coerced.readiness, { note: "false" });
+  assert.deepEqual(coerced.scout_rationale, { note: "Hiring." });
+  assert.deepEqual(coerced.open_questions, ["Which towns?"]);
+  assert.equal("gone" in coerced, false);
+  assert.deepEqual(coerced.kept, { already: true });
+  assert.equal(handoffSaveIssue({ internal_settings: coerced }), null);
+  assert.equal(handoffSaveIssue({ internal_settings: { readiness: secret } }), "internal_settings.readiness must be a JSON object or array.");
+  assert.equal(jsonValueType(secret), "number");
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = ((line?: unknown) => {
+    if (typeof line === "string") lines.push(line);
+  }) as typeof console.error;
+  try {
+    logRejectedInternalField({ internal_settings: { source_notes: secret } }, "internal_settings.source_notes must be a JSON object or array");
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(lines, ["internal_settings.source_notes type=number"]);
+  assert.equal(lines.join(" ").includes(String(secret)), false);
+  const calls: string[] = [];
+  const logged: string[] = [];
+  console.error = ((line?: unknown) => {
+    if (typeof line === "string") logged.push(line);
+  }) as typeof console.error;
+  let blocked: { error: string | null };
+  let shaped: { error: string | null };
+  try {
+    blocked = await saveEditDraft(async (name) => {
+      calls.push(name);
+      return { data: null, error: null };
+    }, {
+      entry: { internal_settings: { source_notes: secret } },
+      sequenceId: "seq-1",
+      expectedVersion: 2,
+      versionId: "ver-2",
+      actAs: null,
+      reload: async () => null,
+    });
+    shaped = await saveEditDraft(async (name) => {
+      calls.push(name);
+      return { data: null, error: { code: "22023", message: "internal_settings.source_notes must be a JSON object or array" } };
+    }, {
+      entry: { internal_settings: { source_notes: { note: "already an object" } } },
+      sequenceId: "seq-1",
+      expectedVersion: 2,
+      versionId: "ver-2",
+      actAs: null,
+      reload: async () => null,
+    });
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(calls, ["save_sequence_draft"]);
+  assert.equal(blocked.error, "internal_settings.source_notes must be a JSON object or array.");
+  assert.equal(saveIssueForModel(blocked.error || ""), "Fix before saving: internal_settings.source_notes must be a JSON object or array.");
+  assert.equal(saveIssueForModel(shaped.error || ""), "Fix before saving: internal_settings.source_notes must be a JSON object or array");
+  assert.deepEqual(logged, ["internal_settings.source_notes type=number", "internal_settings.source_notes type=object"]);
+  assert.equal(logged.join(" ").includes(String(secret)), false);
+  assert.equal(logged.join(" ").includes("already an object"), false);
+});
+
+test("an edit submit sends the coerced note and a 22023 shape error stays fixable", async () => {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  let tools = 0;
+  const result = await runScoutTurn({
+    supabase: {
+      schema: () => ({
+        rpc: async (name: string, args: Record<string, unknown> = {}) => {
+          calls.push({ name, args });
+          if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+          if (name === "scout_get_context") {
+            return {
+              data: {
+                client: { website: null },
+                purpose: "edit_sequence",
+                pipeline_context: { sequence: { sequence_id: "seq-1" }, structure: { latest: { version: 2, version_id: "ver-2" } } },
+              },
+              error: null,
+            };
+          }
+          if (name === "save_sequence_draft") {
+            return { data: null, error: { code: "22023", message: "internal_settings.source_notes must be a JSON object or array" } };
+          }
+          return { data: null, error: null };
+        },
+      }),
+    } as never,
+    userId: "shape-user",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    fetchImpl: async () => {
+      tools += 1;
+      if (tools === 1) {
+        return new Response(JSON.stringify({
+          content: [{
+            type: "tool_use",
+            id: "toolu_submit",
+            name: "submit_sequences",
+            input: {
+              sequences: [{
+                name: "Care",
+                client_label: "Care homes",
+                audience_summary: "Yorkshire",
+                settings: { start_mode: "event_led" },
+                internal_settings: { source_notes: 424242, readiness: true },
+                steps: [{ key: "s1", lane: "buying_moments", type: "signal", client_label: "New home" }],
+              }],
+            },
+          }],
+        }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "I'll correct that and send it again." }] }), { headers: { "content-type": "application/json" } });
+    },
+    body: { messages: [{ role: "user", content: "Please submit this change." }], clientId: "c1" },
+  });
+  const draft = calls.find((item) => item.name === "save_sequence_draft");
+  const notes = (draft?.args.p_definition as { internal_settings?: { source_notes?: { note?: string }; readiness?: { note?: string } } } | undefined)?.internal_settings;
+  assert.deepEqual(notes?.source_notes, { note: "424242" });
+  assert.deepEqual(notes?.readiness, { note: "true" });
+  assert.equal(result.body.blocking, undefined);
+  assert.equal((result.body.reply || "").includes("could not save"), false);
+  assert.match(result.body.reply || "", /correct that and send it again/);
 });
 
 test("a step lists each directory source once, in the original order", () => {

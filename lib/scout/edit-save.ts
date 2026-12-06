@@ -1,4 +1,5 @@
 import type { HandoffSequence } from "@/lib/scout/handoff";
+import { handoffSaveIssue, internalSettingsShapeRejected, logRejectedInternalField } from "@/lib/scout/v2/submit";
 
 /**
  * The client line when a colleague saved the draft between our read and our write.
@@ -112,6 +113,11 @@ export async function saveEditDraft(
     reload: () => Promise<{ expectedVersion: number; versionId: string | null } | null>;
   },
 ): Promise<{ data: unknown; versionId: string; conflict: boolean; error: string | null }> {
+  const shape = handoffSaveIssue(input.entry);
+  if (shape) {
+    logRejectedInternalField(input.entry, shape);
+    return { data: null, versionId: "", conflict: false, error: shape };
+  }
   let expected = input.expectedVersion;
   let fallback = input.versionId;
   let saved = await rpc("save_sequence_draft", editDraftArgs({
@@ -134,7 +140,9 @@ export async function saveEditDraft(
   }
   if (isVersionConflict(saved.error)) return { data: saved.data, versionId: "", conflict: true, error: EDIT_CONFLICT_LINE };
   if (saved.error) {
-    return { data: saved.data, versionId: "", conflict: false, error: rpcErrorText(saved.error, "The lead pipeline was not saved.") };
+    const text = rpcErrorText(saved.error, "The lead pipeline was not saved.");
+    if (saved.error.code === "22023" && internalSettingsShapeRejected(text)) logRejectedInternalField(input.entry, text);
+    return { data: saved.data, versionId: "", conflict: false, error: text };
   }
   const versionId = versionIdFromSave(saved.data, fallback);
   if (!versionId) return { data: saved.data, versionId: "", conflict: false, error: "The lead pipeline was not saved." };
