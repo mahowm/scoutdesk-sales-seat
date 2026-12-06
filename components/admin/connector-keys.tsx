@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { useAdmin } from "@/components/admin/context";
-import { Button, Notice } from "@/components/ui";
+import { Button, Notice, cx } from "@/components/ui";
+import { cardsInView, connectorCardId } from "@/lib/admin/staff-actions";
 import {
   loadConnectorAutoStatus,
   loadConnectorSecrets,
@@ -64,7 +65,7 @@ async function readConnectorKeys(supabase: SupabaseClient): Promise<{
   };
 }
 
-export function ConnectorKeys() {
+export function ConnectorKeys({ focusConnector = null }: { focusConnector?: string | null }) {
   const { supabase } = useAdmin();
   const [secrets, setSecrets] = useState<ConnectorSecretsPayload | null>(null);
   const [status, setStatus] = useState<ConnectorAutoPayload | null>(null);
@@ -114,6 +115,7 @@ export function ConnectorKeys() {
       statusNote={statusNote}
       onChanged={reload}
       onKeySourceSaved={onKeySourceSaved}
+      focusConnector={focusConnector}
     />
   );
 }
@@ -128,6 +130,7 @@ export function ConnectorKeysPanel({
   onChanged,
   onKeySourceSaved,
   initialOnlyWithKeys = true,
+  focusConnector = null,
 }: {
   supabase: SupabaseClient;
   loading: boolean;
@@ -138,11 +141,17 @@ export function ConnectorKeysPanel({
   onChanged: () => Promise<void>;
   onKeySourceSaved: (save: KeySourceSave) => void;
   initialOnlyWithKeys?: boolean;
+  focusConnector?: string | null;
 }) {
   const cards = mergeConnectorCards(secrets, status);
   const [query, setQuery] = useState("");
   const [onlyWithKeys, setOnlyWithKeys] = useState(initialOnlyWithKeys);
-  const visible = filterConnectorCards(cards, { query, onlyWithKeys });
+  const visible = cardsInView(filterConnectorCards(cards, { query, onlyWithKeys }), cards, focusConnector);
+  const focusVisible = Boolean(focusConnector && visible.some((card) => card.connector_code === focusConnector));
+  useEffect(() => {
+    if (!focusConnector || !focusVisible) return;
+    document.getElementById(connectorCardId(focusConnector))?.scrollIntoView({ block: "center" });
+  }, [focusConnector, focusVisible]);
   const canSet = secrets?.can_set === true;
   const canEdit = status?.can_edit === true;
 
@@ -197,7 +206,7 @@ export function ConnectorKeysPanel({
       <ul className="grid min-w-0 gap-3">
         {visible.map((card) => (
           <li key={card.connector_code} className="min-w-0">
-            <ConnectorCardView card={card} canSet={canSet} canEdit={canEdit} supabase={supabase} onChanged={onChanged} onKeySourceSaved={onKeySourceSaved} />
+            <ConnectorCardView card={card} focused={card.connector_code === focusConnector} canSet={canSet} canEdit={canEdit} supabase={supabase} onChanged={onChanged} onKeySourceSaved={onKeySourceSaved} />
           </li>
         ))}
       </ul>
@@ -207,6 +216,7 @@ export function ConnectorKeysPanel({
 
 function ConnectorCardView({
   card,
+  focused,
   canSet,
   canEdit,
   supabase,
@@ -214,6 +224,7 @@ function ConnectorCardView({
   onKeySourceSaved,
 }: {
   card: ConnectorCard;
+  focused: boolean;
   canSet: boolean;
   canEdit: boolean;
   supabase: SupabaseClient;
@@ -232,7 +243,7 @@ function ConnectorCardView({
     })
     : [];
   return (
-    <article className="card grid max-w-full min-w-0 gap-4 p-4">
+    <article id={connectorCardId(card.connector_code)} data-connector={card.connector_code} className={cx("card grid max-w-full min-w-0 scroll-mt-24 gap-4 p-4", focused && "ring-2 ring-copper")}>
       <header className="grid min-w-0 gap-1">
         <h2 className="font-serif text-2xl [overflow-wrap:anywhere]">{card.connector_name}</h2>
         <p className="text-sm text-muted [overflow-wrap:anywhere]">{card.connector_code}</p>

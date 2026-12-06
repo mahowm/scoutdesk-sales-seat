@@ -6,6 +6,7 @@ import { PipelineThread } from "@/components/sequences/pipeline-thread";
 import { readActAsCookie } from "@/lib/act-as";
 import { useAdmin } from "@/components/admin/context";
 import { StepEditor } from "@/components/sequences/step-editor";
+import { StaffActionsPanel } from "@/components/admin/staff-actions";
 import { AdminPage } from "@/components/admin/ui";
 import { Button, Field, Notice } from "@/components/ui";
 import { loadHeldSteps, loadVersionBuildPlan } from "@/lib/admin/build-plan";
@@ -181,6 +182,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   return (
     <AdminPage title={title} description={refLine || "Review this version against the one that is live."}>
       <Link href="/admin/lead-pipelines" className="text-sm text-muted">All versions</Link>
+      {sequenceId ? <StaffActionsPanel entityType="pipeline" entityId={sequenceId} /> : null}
       <div className="flex gap-2" role="tablist" aria-label="Lead pipeline">
         <button type="button" role="tab" aria-selected={tab === "review"} className={tab === "review" ? "btn btn-primary" : "btn btn-secondary"} onClick={() => setTab("review")}>Review</button>
         <button type="button" role="tab" aria-selected={tab === "chats"} className={tab === "chats" ? "btn btn-primary" : "btn btn-secondary"} onClick={() => setTab("chats")}>Scout chats</button>

@@ -53,6 +53,7 @@ test("the menu follows the contract and hides act-as from non-admins", () => {
   const labels = (can: AdminCan, role: string) => menuFor(can, role).map((item) => item.label);
   assert.deepEqual(labels(admin, "admin"), [
     "Overview",
+    "Actions",
     "Review queue",
     "Leads",
     "Company checks",

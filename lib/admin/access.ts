@@ -20,6 +20,7 @@ export type AdminMenuItem = {
 /** The console menu, in contract order. */
 export const ADMIN_MENU: AdminMenuItem[] = [
   { href: "/admin", label: "Overview" },
+  { href: "/admin/actions", label: "Actions" },
   { href: "/admin/review", label: "Review queue" },
   { href: "/admin/leads", label: "Leads" },
   { href: "/admin/company-checks", label: "Company checks" },

@@ -11,6 +11,7 @@ import { loadClientReadiness, type ClientReadiness } from "@/lib/admin/new-clien
 import { ActAsNow } from "@/components/admin/act-as-now";
 import { PreRegisterForm } from "@/components/admin/preregister-form";
 import { useAdmin } from "@/components/admin/context";
+import { StaffActionsPanel } from "@/components/admin/staff-actions";
 import { AdminPage } from "@/components/admin/ui";
 import { Button, Field, Notice } from "@/components/ui";
 import { formatGbp } from "@/lib/format";
@@ -88,6 +89,7 @@ export default function AdminClientPage() {
   return (
     <AdminPage title={name} description="Branches, users and the settings an admin can change.">
       <Link href="/admin/clients" className="text-sm text-muted hover:text-ink">All clients</Link>
+      <StaffActionsPanel entityType="client" entityId={params.id} />
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {message ? <Notice tone="good">{message}</Notice> : null}
       <ClientReadinessPanel readiness={readiness} />

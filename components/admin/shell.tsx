@@ -9,6 +9,8 @@ import { showBotsNav } from "@/lib/admin/bots";
 import { clientHomeDuringActAs } from "@/lib/sales/routing";
 import { isAalStepUpMessage, STAFF_AUTHENTICATOR_PATH } from "@/lib/auth/guard";
 import { adminWhoami, type AdminWhoami } from "@/lib/admin/api";
+import { adminStaffActionCount } from "@/lib/admin/staff-actions-api";
+import { STAFF_ACTION_BADGE_MS, STAFF_ACTIONS_CHANGED } from "@/lib/admin/staff-actions";
 import { adminSequenceCounts } from "@/lib/admin/sequence-staff";
 import { notificationCounts } from "@/lib/sequences/api";
 import { approvalBadge, unreadCount } from "@/lib/sequences/model";
@@ -35,6 +37,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const [checked, setChecked] = useState(false);
   const [acting, setActing] = useState(false);
   const [sequenceBadge, setSequenceBadge] = useState(0);
+  const [actionBadge, setActionBadge] = useState(0);
   const [unread, setUnread] = useState(0);
   const unreadEpoch = useRef(0);
   const refreshUnread = useCallback(() => {
@@ -94,6 +97,28 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
     setChecked(true);
     if (home) router.replace(home);
   }, [pathname, router]);
+
+  useEffect(() => {
+    if (!supabase || !whoami) return;
+    let cancelled = false;
+    const loadBadge = () => {
+      void adminStaffActionCount(supabase)
+        .then((count) => {
+          if (!cancelled) setActionBadge(count.badge);
+        })
+        .catch(() => {
+          if (!cancelled) setActionBadge(0);
+        });
+    };
+    loadBadge();
+    const timer = window.setInterval(loadBadge, STAFF_ACTION_BADGE_MS);
+    window.addEventListener(STAFF_ACTIONS_CHANGED, loadBadge);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener(STAFF_ACTIONS_CHANGED, loadBadge);
+    };
+  }, [supabase, whoami]);
 
   useEffect(() => {
     if (!supabase || !whoami) return;
@@ -168,6 +193,9 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 {item.label}
+                {item.href === "/admin/actions" && actionBadge > 0 ? (
+                  <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white" aria-label={`${actionBadge} open actions`}>{actionBadge}</span>
+                ) : null}
                 {item.href === "/admin/lead-pipelines" && sequenceBadge > 0 ? (
                   <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white">{sequenceBadge}</span>
                 ) : null}
