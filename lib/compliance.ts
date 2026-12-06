@@ -129,11 +129,34 @@ export function companiesHouseUrl(number: string | null | undefined): string | n
   return `https://find-and-update.company-information.service.gov.uk/company/${trimmed}`;
 }
 
+/** A LinkedIn page address: https://www.linkedin.com/in/… or /company/…. Tracking query is removed. */
+export function normaliseLinkedInPage(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed.replace(/^\/\//, "")}`;
+  let url: URL;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  const host = url.hostname.replace(/^www\./i, "").toLowerCase();
+  if (host !== "linkedin.com") return null;
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts.length < 2) return null;
+  const kind = parts[0].toLowerCase();
+  if (kind !== "in" && kind !== "company") return null;
+  const slug = decodeURIComponent(parts[1]);
+  if (!slug || !/^[\w%-]+$/u.test(slug)) return null;
+  return `https://www.linkedin.com/${kind}/${slug}`;
+}
+
 export function linkedInInputIssue(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
-  if (!/linkedin\.com\/in\/[^/?#\s]+/i.test(trimmed)) {
-    return "Use a LinkedIn profile link, like https://www.linkedin.com/in/your-name";
+  if (normaliseLinkedInPage(trimmed) == null) {
+    return "Use a LinkedIn profile link, like https://www.linkedin.com/in/your-name or https://www.linkedin.com/company/your-company";
   }
   return null;
 }
@@ -142,7 +165,6 @@ export function profileRequiredIssues(input: { display_name: string; job_title: 
   const issues: Record<string, string> = {};
   if (input.display_name.trim().length < 2) issues.display_name = "Add your name.";
   if (input.job_title.trim().length < 2) issues.job_title = "Add your job title.";
-  if (input.area_covered.trim().length < 2) issues.area_covered = "Add your area.";
   return issues;
 }
 

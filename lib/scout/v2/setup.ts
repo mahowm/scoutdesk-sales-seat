@@ -1,6 +1,8 @@
+import { CLIENT_NOT_RUNNING_LINE } from "@/lib/scout/v2/pipeline-settings";
+
 const WAITING = new Set(["not_connected", "building", "broken"]);
 
-export const SETTING_UP_LINE = "Setting up, usually about a week";
+export const SETTING_UP_LINE = CLIENT_NOT_RUNNING_LINE;
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -16,23 +18,15 @@ function statusOf(step: unknown): string {
   return text(row?.connection_status) || text(internal?.connection_status);
 }
 
-function estimateOf(step: unknown): string {
-  const row = asRecord(step);
-  const internal = asRecord(row?.internal);
-  return text(row?.setup_estimate) || text(internal?.setup_estimate);
-}
-
 function settingUp(step: unknown): boolean {
   const row = asRecord(step);
   return row?.setting_up === true;
 }
 
-/** Client line when the database says this step is still being set up. */
+/** Client line when this step is still being set up. One sentence, no source name and no other date. */
 export function clientSetupLine(step: unknown): string | null {
   if (!settingUp(step)) return null;
-  const estimate = estimateOf(step);
-  if (!estimate || /source|vendor|connect|queue|key|directory|status/i.test(estimate)) return SETTING_UP_LINE;
-  return /^setting up\b/i.test(estimate) ? estimate : `Setting up, ${estimate}`;
+  return SETTING_UP_LINE;
 }
 
 export type StaffQueueEntry = {

@@ -1,5 +1,3 @@
-import { stripForClient } from "@/lib/scout/redact";
-
 export const BUILD_STATUS = "Building your draft lead pipeline";
 
 /** Generic names only. Real tool labels are used when they are already client-safe. */
@@ -29,14 +27,6 @@ function revealFrames(): { lane: number; cards: number }[] {
 
 const FRAMES = revealFrames();
 
-export function clientSafeStepName(value: string): string | null {
-  const trimmed = value.replace(/\s+/g, " ").trim();
-  const stripped = stripForClient(trimmed);
-  if (!stripped || stripped !== trimmed) return null;
-  if (stripped.length < 2 || stripped.length > 80) return null;
-  return stripped;
-}
-
 export function buildProgress(input: { tick: number; reducedMotion: boolean }): {
   status: string;
   lanes: ShownLane[];
@@ -62,33 +52,3 @@ export function buildProgress(input: { tick: number; reducedMotion: boolean }): 
   return { status: BUILD_STATUS, lanes, progress: total === 0 ? 0 : shown / total };
 }
 
-export type ScoutSaveView =
-  | { mode: "building"; status: string; lanes: ShownLane[]; progress: number }
-  | { mode: "confirmation"; text: string }
-  | { mode: "error"; text: string; manual: true }
-  | { mode: "idle" };
-
-/** The animation stays only while the job is running. A finished job shows the tool reply. */
-export function scoutSaveView(input: {
-  status?: string;
-  phase?: string;
-  reply?: string;
-  error?: string;
-  reducedMotion: boolean;
-  tick: number;
-}): ScoutSaveView {
-  if (input.status === "error") {
-    return {
-      mode: "error",
-      text: stripForClient(input.error || input.reply || "Scout could not save that lead pipeline. You can fill in the form instead."),
-      manual: true,
-    };
-  }
-  if (input.status === "done") {
-    return { mode: "confirmation", text: stripForClient(input.reply || "") };
-  }
-  if (input.status === "running" && input.phase === "building") {
-    return { mode: "building", ...buildProgress(input) };
-  }
-  return { mode: "idle" };
-}

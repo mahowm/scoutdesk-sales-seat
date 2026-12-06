@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { adminDashboard } from "@/lib/admin/api";
-import { adminSequenceCounts } from "@/lib/sequences/api";
+import { adminSequenceCounts } from "@/lib/admin/sequence-staff";
 import { approvalBadge } from "@/lib/sequences/model";
 import { useAdmin } from "@/components/admin/context";
 import { ProvisioningAlerts } from "@/components/admin/provisioning-alerts";

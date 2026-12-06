@@ -1,22 +1,42 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { PipelineThread } from "@/components/sequences/pipeline-thread";
+import { readActAsCookie } from "@/lib/act-as";
 import { useAdmin } from "@/components/admin/context";
 import { StepEditor } from "@/components/sequences/step-editor";
 import { AdminPage } from "@/components/admin/ui";
 import { Button, Field, Notice } from "@/components/ui";
+import { loadHeldSteps, loadVersionBuildPlan } from "@/lib/admin/build-plan";
 import {
   adminApproveSequence,
   adminRejectSequence,
   adminRequestChanges,
   adminSequenceReview,
+  setDailyIntakeLimit,
   staffPauseSequence,
   staffResumeSequence,
   staffSaveDraft,
-} from "@/lib/sequences/api";
+} from "@/lib/admin/sequence-staff";
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
+import { INSOLVENCY_INACTIVE_LINE, INSOLVENCY_STEP_KEY } from "@/lib/scout/v2/pipeline-settings";
+import { plainQueueRequest, plainSecretLine } from "@/lib/admin/staff-wording";
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
+import { BuildPlanList, RunnabilityStatusChip } from "@/components/admin/runnability-notice";
+import { IntakeEditor, IntakeLine } from "@/components/sequences/intake-line";
+import { intakeFromStaffSave, type PipelineIntake } from "@/lib/sequences/intake";
+import { mapRunnability, withPlainStepReasons, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
+import { loadVersionRunnability, spendRuleLines } from "@/lib/scout/v2/runnability";
+import { getSeqVocabulary } from "@/lib/scout/v2/vocabulary";
+import {
+  loadVersionSourceCoverage,
+  readStoredCoverage,
+  staffChoiceRows,
+  staffCoverageBanner,
+  targetListReadback,
+  type ThinCoverage,
+} from "@/lib/scout/v2/coverage";
 import {
   APPROVAL_GOES_LIVE,
   definitionForSave,
@@ -49,9 +69,18 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   const [steps, setSteps] = useState<SequenceStep[]>([]);
   const [savedSteps, setSavedSteps] = useState<SequenceStep[]>([]);
   const [settings, setSettings] = useState<Record<string, unknown>>({});
+  const [internal, setInternal] = useState<Record<string, unknown>>({});
+  const [liveCoverage, setLiveCoverage] = useState<ThinCoverage | "unknown" | null>(null);
+  const [snapshot, setSnapshot] = useState<ThinCoverage | null>(null);
+  const [insolvencySourcesActive, setInsolvencySourcesActive] = useState(false);
+  const [runnability, setRunnability] = useState<Record<string, unknown> | null>(null);
+  const [buildPlan, setBuildPlan] = useState<StepRunnabilityInfo[] | null>(null);
+  const [heldByStep, setHeldByStep] = useState<Record<string, number>>({});
+  const [intake, setIntake] = useState<PipelineIntake | null>(null);
   const [reviewRaw, setReviewRaw] = useState<unknown[]>([]);
   const [diff, setDiff] = useState<DiffLine[]>([]);
   const [showSources, setShowSources] = useState(false);
+  const [tab, setTab] = useState<"review" | "chats">("review");
   const [canDecide, setCanDecide] = useState(false);
   const [own, setOwn] = useState(false);
   const [note, setNote] = useState("");
@@ -63,20 +92,41 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const loadGen = useRef(0);
 
   const load = useCallback(() => {
-    void adminSequenceReview(supabase, versionId)
+    const ticket = ++loadGen.current;
+    return adminSequenceReview(supabase, versionId)
       .then((result) => {
+        if (ticket !== loadGen.current) return;
         const row = asRecord(result);
         const card = parseCard(row.sequence);
         const review = parseVersion(row.review_version);
         const base = parseVersion(row.base_version);
         const sequence = asRecord(row.sequence);
-        setSequenceId(typeof sequence.sequence_id === "string" ? sequence.sequence_id : card?.sequence_id || "");
+        const nextSequenceId = typeof sequence.sequence_id === "string" ? sequence.sequence_id : card?.sequence_id || "";
+        setSequenceId(nextSequenceId);
+        setIntake(card?.intake ?? null);
         setStatus(typeof sequence.status === "string" ? sequence.status : card?.status || "");
         setTitle(card ? displayTitle(card) : "Lead pipeline");
         setRefLine(card ? refVersion(card) : "");
         setReviewRaw(Array.isArray(asRecord(row.review_version).steps) ? asRecord(row.review_version).steps as unknown[] : []);
+        const reviewVersion = asRecord(row.review_version);
+        setInternal(asRecord(reviewVersion.internal_settings) ?? {});
+        setSnapshot(readStoredCoverage(reviewVersion));
+        setLiveCoverage(null);
+        void loadVersionSourceCoverage(supabase, versionId).then((next) => setLiveCoverage(next));
+        void loadVersionRunnability(supabase, versionId).then((next) => setRunnability(next));
+        void loadVersionBuildPlan(supabase, versionId).then((next) => setBuildPlan(next));
+        void loadHeldSteps(supabase, nextSequenceId || null).then((rows) => {
+          const counts: Record<string, number> = {};
+          for (const row of rows) {
+            if (nextSequenceId && row.sequenceId && row.sequenceId !== nextSequenceId) continue;
+            counts[row.stepKey] = (counts[row.stepKey] ?? 0) + row.heldLeads;
+          }
+          setHeldByStep(counts);
+        });
+        void getSeqVocabulary(supabase).then((vocabulary) => setInsolvencySourcesActive(vocabulary.insolvency_sources_active));
         if (review) {
           setSteps(review.steps);
           setSavedSteps(review.steps);
@@ -117,6 +167,14 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   return (
     <AdminPage title={title} description={refLine || "Review this version against the one that is live."}>
       <Link href="/admin/lead-pipelines" className="text-sm text-muted">All versions</Link>
+      <div className="flex gap-2" role="tablist" aria-label="Lead pipeline">
+        <button type="button" role="tab" aria-selected={tab === "review"} className={tab === "review" ? "btn btn-primary" : "btn btn-secondary"} onClick={() => setTab("review")}>Review</button>
+        <button type="button" role="tab" aria-selected={tab === "chats"} className={tab === "chats" ? "btn btn-primary" : "btn btn-secondary"} onClick={() => setTab("chats")}>Scout chats</button>
+      </div>
+      {tab === "chats" && sequenceId ? (
+        <PipelineThread supabase={supabase} sequenceId={sequenceId} actAsSession={readActAsCookie()} staff />
+      ) : null}
+      {tab === "chats" ? null : <>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {message ? <Notice tone="good">{message}</Notice> : null}
       {own ? <Notice>You submitted this. You can still approve it.</Notice> : null}
@@ -146,9 +204,35 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           {diff.map((line) => <li key={`${line.kind}-${line.text}`}>{line.kind === "link" ? line.text : `${line.kind}: ${line.text}`}</li>)}
         </ul>
       ) : <p className="text-sm text-muted">No labelled changes.</p>}
+      {spendRuleLines(runnability).map((line) => <Notice key={line} tone="warn">{line}</Notice>)}
+      {buildPlan ? <BuildPlanList steps={withPlainStepReasons(buildPlan, runnability)} heldByStep={heldByStep} /> : null}
+      {intake && sequenceId ? (
+        <section className="card grid gap-2 p-4">
+          <h2 className="font-semibold">New leads a day</h2>
+          <IntakeLine intake={intake} staff />
+          <IntakeEditor
+            intake={intake}
+            disabled={busy}
+            onSave={async (limit, reason) => {
+              const returned = await setDailyIntakeLimit(supabase, { sequenceId, limit, reason });
+              setIntake((current) => current ? intakeFromStaffSave(current, limit, reason, returned) : current);
+              setMessage("Daily limit saved.");
+              await load();
+              setIntake((current) => current && current.dailyLimit !== limit ? intakeFromStaffSave(current, limit, reason, null) : current);
+            }}
+          />
+        </section>
+      ) : null}
+      <PipelineStaffSummary
+        settings={settings}
+        internal={internal}
+        live={liveCoverage}
+        snapshot={snapshot}
+        insolvencySourcesActive={insolvencySourcesActive || !steps.some((step) => step.key === INSOLVENCY_STEP_KEY)}
+      />
       <div className="grid gap-3 lg:grid-cols-2">
-        <StepColumn title="Live" steps={baseSteps} raw={[]} showSources={false} />
-        <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} />
+        <StepColumn title="Live" steps={baseSteps} raw={[]} showSources={false} insolvencySourcesActive={insolvencySourcesActive} statuses={[]} />
+        <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} insolvencySourcesActive={insolvencySourcesActive} statuses={buildPlan && buildPlan.length > 0 ? buildPlan : mapRunnability(runnability)} />
       </div>
 
       {mayEdit ? (
@@ -216,7 +300,65 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           {!gates.approve ? "You cannot approve lead pipelines." : !canDecide ? "You cannot decide this version." : "This version is not waiting for a decision."}
         </p>
       )}
+      </>}
     </AdminPage>
+  );
+}
+
+function PipelineStaffSummary({
+  settings,
+  internal,
+  live,
+  snapshot,
+  insolvencySourcesActive,
+}: {
+  settings: Record<string, unknown>;
+  internal: Record<string, unknown>;
+  live: ThinCoverage | "unknown" | null;
+  snapshot: ThinCoverage | null;
+  insolvencySourcesActive: boolean;
+}) {
+  const rules = settings.qualification_rules && typeof settings.qualification_rules === "object"
+    ? settings.qualification_rules as Record<string, unknown>
+    : null;
+  const hasChoices = !!settings.pipeline_settings && typeof settings.pipeline_settings === "object";
+  const rows = hasChoices ? staffChoiceRows(settings, internal) : [];
+  const list = targetListReadback(rules?.list_spec);
+  const note = internal.coverage && typeof internal.coverage === "object" ? (internal.coverage as Record<string, unknown>).note : null;
+  const banner = staffCoverageBanner({
+    live,
+    snapshot,
+    scoutNote: typeof note === "string" ? note : null,
+    insolvencySourcesActive,
+  });
+  if (!banner && rows.length === 0 && list.length === 0 && insolvencySourcesActive) return null;
+  return (
+    <section className="grid gap-3" aria-label="Lead pipeline choices">
+      {banner ? (
+        <Notice tone={banner.tone}>
+          <p>{banner.text}</p>
+          {banner.note ? <p className="mt-1">{banner.note}</p> : null}
+          {banner.snapshotNote ? <p className="mt-1">{banner.snapshotNote}</p> : null}
+        </Notice>
+      ) : null}
+      {!banner && !insolvencySourcesActive ? <Notice tone="warn"><p>{INSOLVENCY_INACTIVE_LINE}</p></Notice> : null}
+      <dl className="grid gap-2 text-sm">
+        {rows.map((row) => (
+          <div key={row.label}>
+            <dt className="font-semibold">{row.label}</dt>
+            <dd>{row.value}{row.flag ? ` · ${row.flag}` : ""}</dd>
+          </div>
+        ))}
+      </dl>
+      {list.length ? (
+        <div className="text-sm">
+          <p className="font-semibold">Target list</p>
+          <ul className="mt-1 grid gap-1 text-muted">
+            {list.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        </div>
+      ) : null}
+    </section>
   );
 }
 
@@ -225,11 +367,15 @@ function StepColumn({
   steps,
   raw,
   showSources,
+  insolvencySourcesActive,
+  statuses,
 }: {
   title: string;
   steps: SequenceStep[];
   raw: unknown[];
   showSources: boolean;
+  insolvencySourcesActive: boolean;
+  statuses: StepRunnabilityInfo[];
 }) {
   return (
     <section className="card p-4">
@@ -246,19 +392,27 @@ function StepColumn({
             return row?.key === step.key;
           });
           const queues = staffQueueRequests(rawStep);
+          const dormant = !insolvencySourcesActive && step.key === INSOLVENCY_STEP_KEY;
+          const status = statuses.find((item) => item.step_key === step.key);
           return (
             <li key={step.key}>
-              <p className="text-sm font-semibold">{step.client_label}</p>
-              {queues.map((badge, index) => (
+              <p className="text-sm font-semibold">{step.client_label}{status ? <> <RunnabilityStatusChip status={status.status} team={status.team} /></> : null}</p>
+              {dormant ? <p className="text-xs text-warn">Not yet active. Not connected.</p> : null}
+              {dormant ? null : queues.map((badge, index) => {
+                const queue = badge.queueRequest ? plainQueueRequest(badge.queueRequest) : null;
+                const queueText = queue || (badge.queueRequest && !/custom:|\|/.test(badge.queueRequest) ? `queue ${badge.queueRequest}` : badge.queueId && !/custom:|\|/.test(badge.queueId) ? `queue ${badge.queueId}` : "");
+                const key = plainSecretLine(staffKeyLine(badge) || "");
+                return (
                 <p key={`${badge.queueId || badge.queueRequest || "queue"}-${index}`} className="text-xs text-warn">
                   Needs a build
                   {badge.connectionStatus ? ` · ${badge.connectionStatus.replaceAll("_", " ")}` : ""}
-                  {badge.queueRequest ? ` · queue ${badge.queueRequest}` : badge.queueId ? ` · queue ${badge.queueId}` : ""}
+                  {queueText ? ` · ${queueText}` : ""}
                   {badge.queueStatus ? ` · ${badge.queueStatus.replaceAll("_", " ")}` : ""}
-                  {staffKeyLine(badge) ? ` · ${staffKeyLine(badge)}` : ""}
+                  {key ? ` · ${key}` : ""}
                 </p>
-              ))}
-              {sources.length > 0 ? <p className="text-xs text-muted">{sources.join(" · ")}</p> : null}
+                );
+              })}
+              {!dormant && sources.length > 0 ? <p className="text-xs text-muted">{sources.join(" · ")}</p> : null}
             </li>
           );
         })}

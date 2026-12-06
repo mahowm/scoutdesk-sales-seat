@@ -1,3 +1,5 @@
+import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
+import { draftChoiceLines } from "@/lib/scout/v2/pipeline-settings";
 import { clientVisibleStep } from "@/lib/scout/v2/submit";
 import { readsAsExclusion, withSuppressorRole } from "@/lib/scout/v2/suppressor";
 
@@ -10,6 +12,7 @@ export type ScoutDraft = {
   name: string;
   audience: string;
   steps: ScoutDraftStep[];
+  choices?: string[];
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -93,11 +96,13 @@ export function visibleDraft(input: unknown): { draft: ScoutDraft | null; error:
       const stored = storedStep(step, sequence);
       return stored ? [stored] : [];
     })
+    .filter((step) => step.label && !clientSurfaceLeak(step.label))
     .slice(0, 40);
+  const choices = draftChoiceLines(sequence.settings).filter((line) => !clientSurfaceLeak(line)).slice(0, 4);
   if (!name && !audience && steps.length === 0) {
     return { draft: null, error: "The draft needs a name, an audience, or a step." };
   }
-  return { draft: { name, audience, steps }, error: null };
+  return { draft: { name, audience, steps, ...(choices.length ? { choices } : {}) }, error: null };
 }
 
 export function parseStoredDraft(value: unknown): ScoutDraft | null {
@@ -111,8 +116,11 @@ export function parseStoredDraft(value: unknown): ScoutDraft | null {
       return stored ? [stored] : [];
     }).slice(0, 40)
     : [];
+  const choices = Array.isArray(row.choices)
+    ? row.choices.flatMap((step) => (typeof step === "string" && step.trim() && !clientSurfaceLeak(step) ? [step.trim().slice(0, 300)] : [])).slice(0, 4)
+    : [];
   if (!name && !audience && steps.length === 0) return null;
-  return { name, audience, steps };
+  return { name, audience, steps, ...(choices.length ? { choices } : {}) };
 }
 
 const DRAFT_FENCE = /```scoutdraft\s*([\s\S]*?)```/gi;

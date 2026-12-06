@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { adminDisableSignup } from "@/lib/admin/api";
 import { listNotifications, markNotificationsRead } from "@/lib/sequences/api";
 import { parseNotifications, type SeatNotification } from "@/lib/sequences/model";
 import { canMarkNotifications, notificationHref, NOTIFICATIONS_CHANGED, notifyNotificationsChanged } from "@/lib/sequences/notifications";
@@ -158,7 +157,18 @@ export function NotificationMenu({
     if (problem) return;
     setBusy(true);
     try {
-      const result = await adminDisableSignup(supabase, { clientId, note });
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      const response = await fetch("/api/admin/disable-signup", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ clientId, note }),
+      });
+      const result = await response.json() as { bans?: unknown; error?: string };
+      if (!response.ok) throw new Error(result.error || "Sign-up was not disabled.");
       setBans(banChecklist(result.bans));
       setDone("Sign-up disabled. Ban the listed people in Supabase Auth if they should be unable to sign in.");
       setDisabling(null);

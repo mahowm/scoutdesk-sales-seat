@@ -49,16 +49,49 @@ export function websiteMemoryFrom(store: ScoutStore): WebsiteMemory {
 export type ScoutStore = {
   get(key: string): Promise<unknown | null>;
   set(key: string, value: unknown): Promise<void>;
+  /** Creates the key only when it is absent. "exists" means another value is already there. */
+  setIfNew?(key: string, value: unknown): Promise<"created" | "exists">;
+  getWithEtag?(key: string): Promise<{ value: unknown | null; etag: string | null }>;
+  /** Writes only when the current etag still matches. False means another write won. */
+  setIfMatch?(key: string, value: unknown, etag: string): Promise<boolean>;
+  delete?(key: string): Promise<void>;
 };
 
 export function memoryStore(): ScoutStore {
   const map = new Map<string, unknown>();
+  const etags = new Map<string, string>();
+  let stamp = 0;
+  const bump = (key: string) => {
+    stamp += 1;
+    etags.set(key, String(stamp));
+  };
   return {
     async get(key) {
       return map.has(key) ? map.get(key) ?? null : null;
     },
     async set(key, value) {
       map.set(key, structuredClone(value));
+      bump(key);
+    },
+    async setIfNew(key, value) {
+      if (map.has(key)) return "exists";
+      map.set(key, structuredClone(value));
+      bump(key);
+      return "created";
+    },
+    async getWithEtag(key) {
+      if (!map.has(key)) return { value: null, etag: null };
+      return { value: map.get(key) ?? null, etag: etags.get(key) ?? null };
+    },
+    async setIfMatch(key, value, etag) {
+      if (etags.get(key) !== etag) return false;
+      map.set(key, structuredClone(value));
+      bump(key);
+      return true;
+    },
+    async delete(key) {
+      map.delete(key);
+      etags.delete(key);
     },
   };
 }

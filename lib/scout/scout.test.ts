@@ -4,16 +4,19 @@ import test from "node:test";
 import sample from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
 import { clientStepLabels, extractHandoff, handoffPayloads } from "@/lib/scout/handoff";
 import { scoutHttpError } from "@/lib/scout/http";
-import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic } from "@/lib/scout/llm";
+import { ANTHROPIC_VERSION, AnthropicMessageReader, anthropicBody, completeScout, readScoutLlm, textFromAnthropic, toolRoundCap, WORDS_ROUND_MS } from "@/lib/scout/llm";
 import { takeSseEvents } from "@/lib/scout/sse";
 import { memoryStore, saveMemoryFrom } from "@/lib/scout/idempotency";
-import { backgroundFunctionUrl, backgroundHostAllowed, createJobWriter, executeScoutJob, newScoutJob, readBackgroundPayload, readScoutJob, scoutJobResponse, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
+import { signalWithTimeout } from "@/lib/scout/abort";
+import { turnClock, TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
+import { backgroundFunctionUrl, backgroundHostAllowed, beginScoutJob, cancelKey, cancelScoutJob, claimSessionJob, clientJobId, createJobWriter, executeScoutJob, jobKey, jobWasCancelled, messageJobKey, newScoutJob, readBackgroundPayload, readScoutJob, releaseSessionJob, scoutJobResponse, sessionJobKey, STALE_JOB_MS, startBackgroundJob } from "@/lib/scout/jobs";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { appendDraftFence, exclusionLabel, latestStoredDraft, parseStoredDraft, splitDraftSteps, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { runScoutTurn } from "@/lib/scout/turn";
 import { messageTooLong, ScoutLimiter, scoutLimits, trimHistory } from "@/lib/scout/limiter";
 import { buildSystemPrompt, triggerReference } from "@/lib/scout/prompt";
-import { modelSaveError, stripForClient, stripHidden } from "@/lib/scout/redact";
+import { modelSaveError, stripHidden } from "@/lib/scout/redact";
+import { stripForClient } from "@/lib/scout/vendor-redact";
 import { assertPublicUrl, isBlockedIp, SsrfError } from "@/lib/scout/ssrf";
 
 test("a fenced handoff is removed from the text the client sees", () => {
@@ -56,6 +59,9 @@ test("vendor names and internal keys are stripped", () => {
   assert.equal(modelSaveError(saveError), saveError);
   assert.equal(stripForClient(saveError).includes("internal_settings"), false);
   assert.equal(/bright data|companies house|adzuna|gdelt|internal_settings/i.test(shown), false);
+  assert.equal(stripForClient("your Apollo or Lusha preference"), "your contact-data provider preference");
+  assert.equal(stripForClient("**Apollo** or **Lusha**:"), "a contact-data provider:");
+  assert.equal(/apollo|lusha/i.test(stripForClient("Apollo or Lusha")), false);
   const hidden = stripHidden({
     client_label: "Hiring",
     internal: { providers: ["fullenrich"] },
@@ -94,7 +100,7 @@ test("a missing model key is a 503 that offers the form", () => {
   assert.equal(ready.missing, false);
   if (!ready.missing && !ready.stub) {
     assert.equal(ready.provider, "anthropic");
-    assert.equal(ready.model, "claude-fable-5-2");
+    assert.equal(ready.model, "claude-sonnet-5-5");
     assert.equal(ready.effort, null);
   }
   const chosen = readScoutLlm({ SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_MODEL: "claude-opus-5-5", SCOUT_LLM_EFFORT: "high" });
@@ -157,13 +163,13 @@ test("the model call uses the server key and the trigger list hides sources", as
   assert.equal(text, "Who is your ideal client?");
   assert.equal(seenKey, "test-key");
   assert.equal(seenBody.model, "claude-fable-5-2");
-  assert.equal(seenBody.max_tokens, 16000);
+  assert.equal(seenBody.max_tokens, 8000);
   assert.equal(seenBody.stream, true);
   assert.equal((seenBody.tools as Array<{ name: string }>)[0].name, "submit_sequences");
   assert.equal("thinking" in seenBody, false);
   assert.equal("temperature" in seenBody, false);
   assert.equal("top_p" in seenBody, false);
-  assert.equal("output_config" in seenBody, false);
+  assert.deepEqual(seenBody.output_config, { effort: "low" });
   const system = seenBody.system as Array<{ cache_control?: { type?: string } }>;
   assert.equal(system[0].cache_control?.type, "ephemeral");
   const withEffort = anthropicBody({
@@ -344,6 +350,7 @@ test("a streamed tool call is saved once and unsaved claims stay off the page", 
     exclusions: ["Leaves out companies in insolvency", "Leaves out dissolved companies"],
   });
   assert.equal(exclusionLabel("Company in insolvency"), "Leaves out companies in insolvency");
+  assert.equal(exclusionLabel("Leave out companies in insolvency"), "Leaves out companies in insolvency");
   assert.equal(exclusionLabel("Dissolved"), "Leaves out dissolved companies");
   assert.equal(visibleDraft({}).draft, null);
   const fenced = appendDraftFence("Here is the shape.", shown.draft);
@@ -546,6 +553,7 @@ test("a saved sequence does not call the model again", async () => {
     URL: "https://app.scoutdesk.co.uk",
   }, { origin: "https://evil.netlify.app", host: "evil.netlify.app" }), "https://app.scoutdesk.co.uk/.netlify/functions/scout-turn-background");
   assert.equal(newScoutJob("user-1", 1_700_000_000_000).updatedAt, 1_700_000_000_000);
+  assert.equal(newScoutJob("user-1", 1_700_000_000_000).createdAt, 1_700_000_000_000);
   const now = 1_700_000_000_000;
   assert.equal(scoutJobResponse({
     userId: "user-1",
@@ -611,6 +619,15 @@ test("a saved sequence does not call the model again", async () => {
   const saved = await store.get("job/u/1") as { status?: string; reply?: string };
   assert.equal(saved.status, "done");
   assert.match(saved.reply || "", /saved and with our team for review/);
+
+  const watchedStore = memoryStore();
+  const sealed = createJobWriter(watchedStore, "job/u/watch", "u");
+  await sealed.seal();
+  await sealed.progress({ reply: "late", phase: "thinking" });
+  await sealed.terminal({ status: "done", phase: "done", reply: "also late" });
+  const afterWatch = await watchedStore.get("job/u/watch") as { status?: string; reply?: string };
+  assert.equal(afterWatch.status, "error");
+  assert.match(afterWatch.reply || "", /took too long/);
 });
 
 test("build it again returns the saved sequence without calling the model", async () => {
@@ -659,4 +676,280 @@ test("suggestion chips stay outside the draft panel", () => {
   assert.equal(messages.includes("Lead pipeline draft"), false);
   assert.equal(messages.includes("sticky"), false);
   assert.equal(source.includes('aria-label="Lead pipeline draft"'), true);
+});
+
+test("a cancel key is visible to the other process and survives a progress write", async () => {
+  const store = memoryStore();
+  const key = jobKey("user-1", "job-1");
+  await store.set(key, { ...newScoutJob("user-1"), status: "running" });
+  assert.equal(await cancelScoutJob(store, "user-1", "job-1"), true);
+  assert.equal(await jobWasCancelled(store, "user-1", "job-1"), true);
+  let stopped = false;
+  const writer = createJobWriter(store, key, "user-1", () => { stopped = true; }, () => jobWasCancelled(store, "user-1", "job-1"));
+  await writer.progress({ reply: "still going", status: "running" });
+  assert.equal(stopped, true);
+  assert.equal((await store.get(cancelKey("user-1", "job-1")) as { cancelled?: boolean }).cancelled, true);
+});
+
+test("a cancelled write stops the turn", async () => {
+  const store = memoryStore();
+  let stopped = false;
+  const writer = createJobWriter(store, "job/user-1/job-1", "user-1", () => { stopped = true; });
+  await store.set("job/user-1/job-1", { userId: "user-1", status: "running", phase: "thinking", reply: "", cancelled: true, updatedAt: Date.now() });
+  await writer.progress({ reply: "still going" });
+  assert.equal(stopped, true);
+});
+
+test("a second turn is refused while the first is still running", async () => {
+  const store = memoryStore();
+  const running = { ...newScoutJob("user-1"), status: "running" as const, updatedAt: Date.now() };
+  await store.set("job/user-1/job-1", running);
+  assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-1"), "claimed");
+  assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-2"), "busy");
+  await releaseSessionJob(store, "user-1", "session-1", "job-1");
+  assert.equal(await store.get(sessionJobKey("user-1", "session-1")), null);
+  assert.equal(await claimSessionJob(store, "user-1", "session-1", "job-3"), "claimed");
+  assert.equal(await claimSessionJob(store, "user-1", "session-2", "job-4"), "claimed");
+  assert.equal(await claimSessionJob(store, "user-1", "session-2", "job-5"), "claimed");
+  await store.set(sessionJobKey("user-1", "blank"), "");
+  assert.equal(await claimSessionJob(store, "user-1", "blank", "job-blank"), "claimed");
+  await store.set(sessionJobKey("user-1", "odd"), { nope: true });
+  assert.equal(await claimSessionJob(store, "user-1", "odd", "job-odd"), "claimed");
+  await store.set(jobKey("user-1", "job-old"), { ...newScoutJob("user-1", Date.now() - 131_000), status: "running", updatedAt: Date.now() - 131_000 });
+  await store.set(sessionJobKey("user-1", "stale"), "job-old");
+  assert.equal(await claimSessionJob(store, "user-1", "stale", "job-fresh"), "claimed");
+  let starts = 0;
+  const first = await beginScoutJob({
+    store,
+    userId: "user-1",
+    sessionId: "session-3",
+    jobId: "job-a",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-1",
+    start: async () => {
+      starts += 1;
+      return true;
+    },
+  });
+  const second = await beginScoutJob({
+    store,
+    userId: "user-1",
+    sessionId: "session-3",
+    jobId: "job-b",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-1",
+    start: async () => {
+      starts += 1;
+      return true;
+    },
+  });
+  assert.equal(first.status, 202);
+  assert.equal(second.status, 202);
+  assert.equal(second.jobId, "job-a");
+  assert.equal(starts, 1);
+  let retried = 0;
+  const refused = await beginScoutJob({
+    store,
+    userId: "user-1",
+    sessionId: "session-4",
+    jobId: "job-fail",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-fail",
+    start: async () => false,
+  });
+  assert.equal(refused.status, 503);
+  const resumed = await beginScoutJob({
+    store,
+    userId: "user-1",
+    sessionId: "session-4",
+    jobId: "job-retry",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-fail",
+    start: async () => {
+      retried += 1;
+      return true;
+    },
+  });
+  assert.equal(resumed.status, 202);
+  assert.equal(resumed.jobId, "job-retry");
+  assert.equal(retried, 1);
+  const quiet = memoryStore();
+  const write = quiet.set.bind(quiet);
+  quiet.set = async (key, value) => {
+    if (String(key).startsWith("msg/")) throw new Error("timed out");
+    await write(key, value);
+  };
+  const noted = await beginScoutJob({
+    store: quiet,
+    userId: "user-1",
+    sessionId: "session-5",
+    jobId: "job-note",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-note",
+    start: async () => true,
+  });
+  assert.equal(noted.status, 202);
+  assert.equal(noted.jobId, "job-note");
+  const aged = memoryStore();
+  await aged.set(messageJobKey("user-1", "msg-old"), { jobId: "job-aged", createdAt: Date.now() - 16 * 60 * 1000 });
+  await aged.set(jobKey("user-1", "job-aged"), { ...newScoutJob("user-1"), status: "running" });
+  let agedStarts = 0;
+  const renewed = await beginScoutJob({
+    store: aged,
+    userId: "user-1",
+    sessionId: "session-aged",
+    jobId: "job-new-age",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-old",
+    start: async () => {
+      agedStarts += 1;
+      return true;
+    },
+  });
+  assert.equal(renewed.status, 202);
+  assert.equal(renewed.jobId, "job-new-age");
+  assert.equal(agedStarts, 1);
+  assert.equal(clientJobId({ jobId: "job-a" }, "job-b"), "job-a");
+  assert.equal(clientJobId({}, "job-b"), "job-b");
+  const slow = memoryStore();
+  const slowWrite = slow.set.bind(slow);
+  slow.set = (key, value) => String(key).startsWith("msg/") ? new Promise(() => undefined) : slowWrite(key, value);
+  const slowStarted = Date.now();
+  const slowResult = await beginScoutJob({
+    store: slow,
+    userId: "user-1",
+    sessionId: "session-slow",
+    jobId: "job-slow",
+    job: newScoutJob("user-1"),
+    clientMsgId: "msg-slow",
+    start: async () => true,
+  });
+  assert.equal(slowResult.status, 202);
+  assert.equal(slowResult.jobId, "job-slow");
+  assert.ok(Date.now() - slowStarted < 4_000);
+});
+
+test("a hanging or failing session claim still starts the turn", async () => {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = ((line?: unknown) => {
+    if (typeof line === "string") lines.push(line);
+  }) as typeof console.error;
+  try {
+    const hanging = {
+      async get() {
+        return new Promise(() => undefined);
+      },
+      async set() {
+        return undefined;
+      },
+      async setIfNew() {
+        return new Promise<"created">(() => undefined);
+      },
+    };
+    const started = await beginScoutJob({
+      store: hanging,
+      userId: "user-1",
+      sessionId: "session-1",
+      jobId: "job-9",
+      job: newScoutJob("user-1"),
+      start: async () => true,
+      claimTimeoutMs: 30,
+    });
+    assert.equal(started.status, 202);
+    const retryable = {
+      async get() {
+        throw Object.assign(new Error("please retry"), { name: "RetryableError" });
+      },
+      async set() {
+        throw Object.assign(new Error("please retry the write"), { name: "RetryableError" });
+      },
+      async setIfNew() {
+        throw Object.assign(new Error("please retry the claim"), { name: "RetryableError" });
+      },
+    };
+    const failed = await beginScoutJob({
+      store: retryable,
+      userId: "user-1",
+      sessionId: "session-1",
+      jobId: "job-8",
+      job: newScoutJob("user-1"),
+      start: async () => true,
+      claimTimeoutMs: 30,
+    });
+    assert.equal(failed.status, 503);
+    assert.match(lines.join("\n"), /scout start failed job_set RetryableError please retry the write/);
+    assert.equal(lines.some((line) => line.length > 120), false);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("a page timeout does not abort the turn signal", async () => {
+  const parent = new AbortController();
+  const child = signalWithTimeout(parent.signal, 20);
+  await new Promise((resolve) => child.addEventListener("abort", () => resolve(undefined), { once: true }));
+  assert.equal(child.aborted, true);
+  assert.equal(parent.signal.aborted, false);
+  const follow = new AbortController();
+  const linked = signalWithTimeout(follow.signal, 10_000);
+  follow.abort();
+  assert.equal(linked.aborted, true);
+});
+
+test("cancelling a job aborts the turn", async () => {
+  const store = memoryStore();
+  let aborted = false;
+  let started: () => void = () => undefined;
+  const pending = new Promise<void>((resolve) => { started = resolve; });
+  const running = executeScoutJob({
+    jobId: "job-cancel",
+    accessToken: "token",
+    body: { messages: [{ role: "user", content: "Hello" }], clientId: "c1", sessionId: "session-1" },
+    store,
+    env: { SCOUT_LLM_API_KEY: "test-key", NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co", NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon" },
+    fetchImpl: (_url, init) => new Promise((_resolve, reject) => {
+      started();
+      const fail = () => {
+        aborted = true;
+        const err = new Error("aborted");
+        err.name = "AbortError";
+        reject(err);
+      };
+      if (init?.signal?.aborted) fail();
+      else init?.signal?.addEventListener("abort", fail, { once: true });
+    }),
+    supabase: {
+      auth: { getUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) },
+      schema() {
+        return {
+          rpc: async (name: string) => {
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") return { data: { client: {} }, error: null };
+            return { data: null, error: { message: "no" } };
+          },
+        };
+      },
+    } as never,
+  });
+  await pending;
+  assert.equal(await cancelScoutJob(store, "user-1", "job-cancel"), true);
+  await running;
+  assert.equal(aborted, true);
+});
+
+test("a late function start still ends inside the stale window", () => {
+  const created = 1_000_000;
+  const late = created + 40_000;
+  const clock = turnClock(created, late);
+  assert.equal(clock.deadlineAt, created + TURN_BUDGET_MS);
+  assert.equal(clock.watchdogMs, TURN_WATCHDOG_MS - 40_000);
+  assert.ok(late + clock.watchdogMs - created <= STALE_JOB_MS);
+  assert.ok(clock.deadlineAt - created <= STALE_JOB_MS);
+});
+
+test("a tool round keeps the 25 second words reserve", () => {
+  assert.equal(toolRoundCap(40_000, 45_000), 40_000 - WORDS_ROUND_MS);
+  assert.equal(toolRoundCap(40_000, 10_000), 10_000);
+  assert.equal(toolRoundCap(20_000, 45_000), 0);
 });

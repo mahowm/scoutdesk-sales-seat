@@ -22,17 +22,10 @@ export const SEQUENCE_RPC = {
   setLink: "set_sequence_link",
   archive: "archive_sequence",
   comment: "comment_sequence",
+  scoutThread: "scout_pipeline_thread",
   listNotifications: "list_notifications",
   markNotificationsRead: "mark_notifications_read",
   notificationCounts: "notification_counts",
-  adminCounts: "admin_sequence_counts",
-  adminQueue: "admin_sequence_queue",
-  adminReview: "admin_get_sequence_review",
-  adminApprove: "admin_approve_sequence_version",
-  adminChanges: "admin_request_sequence_changes",
-  adminReject: "admin_reject_sequence_version",
-  connectorQueue: "admin_connector_queue",
-  updateConnector: "admin_update_connector_queue",
 } as const;
 
 export class SequenceError extends Error {
@@ -70,7 +63,7 @@ function clientCall(supabase: SupabaseClient, name: string, args: Record<string,
   return rpc(supabase, name, { ...compact(args), p_act_as_session: session });
 }
 
-function staffCall(supabase: SupabaseClient, name: string, args: Record<string, unknown>) {
+export function salesStaffCall(supabase: SupabaseClient, name: string, args: Record<string, unknown>) {
   return rpc(supabase, name, compact(args));
 }
 
@@ -124,6 +117,23 @@ export function scoutCreateSequence(supabase: SupabaseClient, session: string | 
 
 export function startSequenceEdit(supabase: SupabaseClient, session: string | null, sequenceId: string) {
   return clientCall(supabase, SEQUENCE_RPC.startEdit, { p_sequence_id: sequenceId }, session);
+}
+
+/** Staff omit act-as. A client call, or staff acting as a client, sends it. */
+export function scoutPipelineThread(
+  supabase: SupabaseClient,
+  session: string | null,
+  input: { sequenceId: string; limit?: number; before?: number | null; scoutSessionId?: string | null },
+  staff = false,
+) {
+  const args = {
+    p_sequence_id: input.sequenceId,
+    p_limit: input.limit ?? 50,
+    p_before: input.before ?? null,
+    p_scout_session_id: input.scoutSessionId ?? null,
+  };
+  if (staff && !session) return salesStaffCall(supabase, SEQUENCE_RPC.scoutThread, args);
+  return clientCall(supabase, SEQUENCE_RPC.scoutThread, args, session);
 }
 
 export function saveSequenceDraft(
@@ -212,96 +222,7 @@ export function listNotifications(supabase: SupabaseClient, session: string | nu
  * Act-as is refused by the function, so this never sends p_act_as_session.
  */
 export function markNotificationsRead(supabase: SupabaseClient, ids: string[] | null) {
-  return staffCall(supabase, SEQUENCE_RPC.markNotificationsRead, { p_ids: ids });
-}
-
-export function adminSequenceCounts(supabase: SupabaseClient) {
-  return staffCall(supabase, SEQUENCE_RPC.adminCounts, {});
-}
-
-export function adminSequenceQueue(supabase: SupabaseClient, status: string, clientId?: string | null) {
-  return staffCall(supabase, SEQUENCE_RPC.adminQueue, {
-    p_status: status || "awaiting_approval",
-    p_client_id: clientId || null,
-  });
-}
-
-export function adminSequenceReview(supabase: SupabaseClient, versionId: string) {
-  return staffCall(supabase, SEQUENCE_RPC.adminReview, { p_version_id: versionId });
-}
-
-export function adminApproveSequence(
-  supabase: SupabaseClient,
-  input: { versionId: string; note?: string; liveBy?: string | null; setupTasks?: string[] | null },
-) {
-  return staffCall(supabase, SEQUENCE_RPC.adminApprove, {
-    p_version_id: input.versionId,
-    p_note: input.note || null,
-    p_live_by: input.liveBy || null,
-    p_setup_tasks: input.setupTasks ?? null,
-  });
-}
-
-export async function adminRequestChanges(supabase: SupabaseClient, input: { versionId: string; note: string; stepKey?: string | null; reason?: string | null }) {
-  const base = {
-    p_version_id: input.versionId,
-    p_note: input.note,
-    p_step_key: input.stepKey || null,
-  };
-  if (!input.reason) return staffCall(supabase, SEQUENCE_RPC.adminChanges, base);
-  try {
-    return await staffCall(supabase, SEQUENCE_RPC.adminChanges, { ...base, p_review_reason_code: input.reason });
-  } catch (err) {
-    if (err instanceof SequenceError && err.missing) {
-      return staffCall(supabase, SEQUENCE_RPC.adminChanges, { ...base, p_note: `Review reason: ${input.reason}. ${input.note}` });
-    }
-    throw err;
-  }
-}
-
-export async function adminRejectSequence(supabase: SupabaseClient, input: { versionId: string; reason: string; note: string }) {
-  const base = {
-    p_version_id: input.versionId,
-    p_reason: input.reason,
-    p_note: input.note,
-  };
-  try {
-    return await staffCall(supabase, SEQUENCE_RPC.adminReject, { ...base, p_review_reason_code: input.reason });
-  } catch (err) {
-    if (err instanceof SequenceError && err.missing) return staffCall(supabase, SEQUENCE_RPC.adminReject, base);
-    throw err;
-  }
-}
-
-export function staffPauseSequence(supabase: SupabaseClient, sequenceId: string, reason: string) {
-  return staffCall(supabase, SEQUENCE_RPC.pause, { p_sequence_id: sequenceId, p_reason: reason || null });
-}
-
-export function adminConnectorQueue(supabase: SupabaseClient, status?: string | null) {
-  return staffCall(supabase, SEQUENCE_RPC.connectorQueue, { p_status: status || null });
-}
-
-export function adminUpdateConnector(supabase: SupabaseClient, input: { id: string; status: string; note?: string }) {
-  return staffCall(supabase, SEQUENCE_RPC.updateConnector, {
-    p_id: input.id,
-    p_status: input.status,
-    p_note: input.note || null,
-  });
-}
-
-export function staffResumeSequence(supabase: SupabaseClient, sequenceId: string, note: string) {
-  return staffCall(supabase, SEQUENCE_RPC.resume, { p_sequence_id: sequenceId, p_note: note || null });
-}
-
-export function staffSaveDraft(
-  supabase: SupabaseClient,
-  input: { sequenceId: string; expectedVersion: number; definition: Record<string, unknown> },
-) {
-  return staffCall(supabase, SEQUENCE_RPC.saveDraft, {
-    p_sequence_id: input.sequenceId,
-    p_definition: input.definition,
-    p_expected_version: input.expectedVersion,
-  });
+  return salesStaffCall(supabase, SEQUENCE_RPC.markNotificationsRead, { p_ids: ids });
 }
 
 export type { SequenceCard };

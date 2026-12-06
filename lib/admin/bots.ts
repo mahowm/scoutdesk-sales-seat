@@ -12,8 +12,7 @@ export function showBotsNav(role: string | null | undefined): boolean {
 export type BotsGate = "allow" | "missing" | "deny";
 
 /**
- * Signed-in aal2 staff admin, not acting as. `admin_whoami().role === "admin"`
- * is the portal's read of the staff role core.admin_assert(array['admin']) enforces.
+ * Signed-in aal2 staff admin, not acting as. The staff role check is the same one the database enforces for an admin.
  * can_set_secrets false, or any other failure, is a denial. A missing RPC is "missing".
  */
 export function botsGateDecision(input: {

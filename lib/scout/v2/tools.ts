@@ -1,161 +1,241 @@
 import { SUBMIT_SEQUENCES_TOOL } from "@/lib/scout/tool";
+import { CLIENT_NOT_RUNNING_LINE, SCOUT_MATCH_STRICTNESS } from "@/lib/scout/v2/pipeline-settings";
 import { CLASSIFIED_INDUSTRY_KEYS } from "@/lib/scout/v2/research-record";
-import { V2_STEP_TYPES } from "@/lib/scout/v2/submit";
+import { fallbackVocabulary, type SeqVocabulary } from "@/lib/scout/v2/vocabulary";
 
-const internalSettingsSchema = {
+export const listSpecSchema = {
   type: "object",
-  additionalProperties: true,
+  additionalProperties: false,
   properties: {
-    readiness: {
-      type: "object",
-      additionalProperties: true,
-      description: "Object, never a bare string. Use { note } for a sentence.",
-      properties: {
-        note: { type: "string" },
-        ready_now: { type: "array", items: { type: "string" } },
-        needs_adapter: { type: "array", items: { type: "string" } },
-      },
+    sic_prefixes: { type: "array", maxItems: 25, items: { type: "string", pattern: "^\\d{2,5}$" } },
+    postcode_areas: { type: "array", items: { type: "string", pattern: "^[A-Za-z]{1,2}$" } },
+    regions: { type: "array", items: { type: "string" } },
+    entity_types: { type: "array", items: { type: "string", enum: ["ltd", "llp", "plc"] } },
+    min_company_age_years: { type: ["number", "null"], minimum: 0 },
+    min_staff: { type: ["integer", "null"], minimum: 0 },
+    max_staff: { type: ["integer", "null"], minimum: 0 },
+    exclusions: {
+      type: "array",
+      items: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
     },
-    source_notes: {
-      description: "Object { note } or an array of strings. Never a bare string.",
-      anyOf: [
-        { type: "object", additionalProperties: true, properties: { note: { type: "string" } } },
-        { type: "array", items: { type: "string" } },
-      ],
-    },
-    scout_rationale: {
-      type: "object",
-      additionalProperties: true,
-      description: "Object, never a bare string. Use { note } for a sentence.",
-      properties: { note: { type: "string" } },
-    },
-    open_questions: { type: "array", items: { type: "string" } },
   },
-};
+} as const;
 
-const submit = {
-  ...SUBMIT_SEQUENCES_TOOL,
-  description: `Save the one lead pipeline the client has just confirmed. Step type is one of: ${V2_STEP_TYPES.join(", ")}. watchlist is the audience-led start and belongs in buying_moments, with internal.audience. settings.start_mode is event_led or audience_led. settings.watchlist_action is wait_for_signal or enrich_now, and only for audience_led. internal_settings.source_notes is an object { note } or an array of strings, never a bare string. List each source ref or directory code once per step. Call this once. Do not say anything is saved until this tool returns ok.`,
-  input_schema: {
-    ...SUBMIT_SEQUENCES_TOOL.input_schema,
+export const pipelineSettingsSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    refuse_insolvent: { type: "boolean" },
+    match_strictness: { type: "string", enum: [...SCOUT_MATCH_STRICTNESS] },
+    daily_intake_limit: { type: "integer", minimum: 0, maximum: 1000 },
+  },
+} as const;
+
+export function settingsSchema() {
+  return {
+    type: "object",
+    additionalProperties: true,
     properties: {
-      sequences: {
-        ...SUBMIT_SEQUENCES_TOOL.input_schema.properties.sequences,
-        minItems: 1,
-        maxItems: 1,
-        items: {
-          ...SUBMIT_SEQUENCES_TOOL.input_schema.properties.sequences.items,
-          properties: {
-            ...SUBMIT_SEQUENCES_TOOL.input_schema.properties.sequences.items.properties,
-            internal_settings: internalSettingsSchema,
-            steps: {
-              type: "array",
-              description: "Each source ref or directory code is listed once per step.",
-              items: { type: "object" },
-            },
-          },
-        },
+      start_mode: { type: "string", enum: ["event_led", "audience_led"] },
+      watchlist_action: { type: "string", enum: ["wait_for_signal", "enrich_now"] },
+      pipeline_settings: pipelineSettingsSchema,
+      qualification_rules: {
+        type: "object",
+        additionalProperties: true,
+        properties: { list_spec: listSpecSchema },
       },
     },
-  },
-};
+  };
+}
 
-export const V2_TOOLS = [
-  {
-    name: "search_signals",
-    description: "Look up the signal library. The client never sees this result.",
-    input_schema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["query"],
-      properties: {
-        query: { type: "string" },
-        role: { type: "string" },
-        lane: { type: "string" },
-        region: { type: "string" },
-        limit: { type: "integer" },
+function internalSettingsSchema() {
+  return {
+    type: "object",
+    additionalProperties: true,
+    properties: {
+      readiness: {
+        type: "object",
+        additionalProperties: true,
+        description: "Object, never a bare string. Use { note } for a sentence.",
+        properties: {
+          note: { type: "string" },
+          ready_now: { type: "array", items: { type: "string" } },
+          needs_adapter: { type: "array", items: { type: "string" } },
+        },
+      },
+      source_notes: {
+        description: "Object { note } or an array of strings. Never a bare string.",
+        anyOf: [
+          { type: "object", additionalProperties: true, properties: { note: { type: "string" } } },
+          { type: "array", items: { type: "string" } },
+        ],
+      },
+      scout_rationale: {
+        type: "object",
+        additionalProperties: true,
+        description: "Object, never a bare string. Use { note } for a sentence.",
+        properties: { note: { type: "string" } },
+      },
+      open_questions: { type: "array", items: { type: "string" } },
+      coverage: {
+        type: "object",
+        additionalProperties: true,
+        description: "Scout's own coverage note for staff. The portal figure is the one that counts.",
+        properties: {
+          level: { type: "string", enum: ["good", "thin", "none"] },
+          weak_steps: { type: "array", items: { type: "string" } },
+          fallback: { type: "string", enum: ["target_list", "none"] },
+          note: { type: "string" },
+        },
       },
     },
-  },
-  {
-    name: "update_draft",
-    description: "Show the draft in the chat. Send client_label or name, audience_summary, and steps with client_label. Exclusion steps must carry role 'suppressor'. Put industry_key on this call, or on the sequence, when it is one of the active keys. A later call that omits it leaves the recorded key as it is. This does not save the lead pipeline. shown is true only when that draft will appear on screen. If shown is false, do not say a draft is on screen. You may say it is coming.",
+  };
+}
+
+/** Empty when the vocabulary has no step_type_runnability, which is live before 0136. */
+export function stepTypeRunnabilityClause(vocabulary: SeqVocabulary): string {
+  const map = vocabulary.step_type_runnability;
+  if (!map) return "";
+  const parts = Object.entries(map).map(([type, row]) => {
+    const reason = row.reason ? ` ${row.reason}` : "";
+    return `${type} has_engine_hook ${row.has_engine_hook} handled_by ${row.handled_by} needs_source ${row.needs_source} runs_now ${row.runs_now}.${reason}`;
+  });
+  return parts.length ? ` step_type_runnability: ${parts.join(" ")}` : "";
+}
+
+function stepSchema(vocabulary: SeqVocabulary) {
+  return {
+    type: "object",
+    additionalProperties: true,
+    properties: {
+      key: { type: "string" },
+      lane: { type: "string", enum: vocabulary.lanes },
+      type: { type: "string", enum: vocabulary.step_types },
+      role: { type: "string", description: "Exclusion steps must carry role suppressor." },
+      client_label: { type: "string" },
+      client_settings: { type: "object" },
+    },
+  };
+}
+
+export function buildV2Tools(vocabulary: SeqVocabulary = fallbackVocabulary()) {
+  const sharedSettings = settingsSchema();
+  const steps = {
+    type: "array",
+    description: "Each source ref or directory code is listed once per step. Exclusion steps must carry role suppressor.",
+    items: stepSchema(vocabulary),
+  };
+  const submit = {
+    ...SUBMIT_SEQUENCES_TOOL,
+    description: `Save the one lead pipeline the client has just confirmed. Step type is one of: ${vocabulary.step_types.join(", ")}. watchlist is the audience-led start and belongs in buying_moments, with internal.audience. Exclusion steps must carry role suppressor. settings.start_mode is event_led or audience_led. settings.watchlist_action is wait_for_signal or enrich_now, and only for audience_led. settings.pipeline_settings.refuse_insolvent is true or false. settings.pipeline_settings.match_strictness is events_only, signals_only or open. Never send strict. settings.pipeline_settings.daily_intake_limit is a whole number from 0 to 1000. The usual number is 50. 0 pauses intake. Only send it when the client asks for a different number. When refuse_insolvent is true, include a signal step with key x_insolvency, role suppressor and the client label for leaving out companies in insolvency. The portal attaches that step's sources only when they are active. settings.qualification_rules.list_spec is the target list: sector codes, areas, company types, age, size and exclusions. Do not send tier keys. internal_settings.source_notes is an object { note } or an array of strings, never a bare string. internal_settings.coverage is the staff note { level, weak_steps, fallback, note }. List each source ref or directory code once per step. Call this once. Do not say anything is saved until this tool returns ok. A step that is not connected yet is still a valid choice. Never mention connection status.`,
     input_schema: {
-      type: "object",
-      additionalProperties: true,
+      ...SUBMIT_SEQUENCES_TOOL.input_schema,
       properties: {
-        name: { type: "string" },
-        client_label: { type: "string" },
-        audience_summary: { type: "string" },
-        steps: {
-          type: "array",
+        sequences: {
+          ...SUBMIT_SEQUENCES_TOOL.input_schema.properties.sequences,
+          minItems: 1,
+          maxItems: 1,
           items: {
-            type: "object",
-            additionalProperties: true,
+            ...SUBMIT_SEQUENCES_TOOL.input_schema.properties.sequences.items,
             properties: {
-              client_label: { type: "string" },
-              type: { type: "string" },
-              role: { type: "string", description: "Exclusion steps must carry role 'suppressor'." },
-              client_settings: { type: "object" },
+              ...SUBMIT_SEQUENCES_TOOL.input_schema.properties.sequences.items.properties,
+              settings: sharedSettings,
+              internal_settings: internalSettingsSchema(),
+              steps,
             },
           },
         },
-        sequences: { type: "array", items: { type: "object", additionalProperties: true } },
-        industry_key: { type: "string", enum: [...CLASSIFIED_INDUSTRY_KEYS] },
       },
     },
-  },
-  {
-    name: "set_industry",
-    description: "Record the industry when you are confident it is one of the active keys. Omit the call if you are not sure. Never send generic.",
-    input_schema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["industry_key"],
-      properties: {
-        industry_key: { type: "string", enum: [...CLASSIFIED_INDUSTRY_KEYS] },
+  };
+  return [
+    {
+      name: "search_signals",
+      description: "Look up the signal library. The client never sees this result.",
+      input_schema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["query"],
+        properties: {
+          query: { type: "string" },
+          role: { type: "string" },
+          lane: { type: "string" },
+          region: { type: "string" },
+          limit: { type: "integer" },
+        },
       },
     },
-  },
-  submit,
-  {
-    name: "propose_memory_update",
-    description: "Note one confirmed business fact for the recap. If this fails, carry on and do not tell the client.",
-    input_schema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["fact_key", "value", "section", "client_label"],
-      properties: {
-        fact_key: { type: "string" },
-        value: {},
-        section: { type: "string" },
-        client_label: { type: "string" },
-        sequence_id: { type: "string" },
-        shown_as: { type: "string" },
-        source: { type: "string" },
-        client_summary: { type: "string" },
-        sequence_patch: { type: "object" },
+    {
+      name: "update_draft",
+      description: `Show the draft in the chat. Send only the fields that changed. The first call needs client_label or name, audience_summary, steps with client_label, settings.pipeline_settings and settings.qualification_rules.list_spec. A later call can send just the changed fields. Exclusion steps must carry role suppressor. Put industry_key on this call, or on the sequence, when it is one of the active keys. A later call that omits it leaves the recorded key as it is. This does not save the lead pipeline. shown is true only when that draft will appear on screen. If shown is false, do not say a draft is on screen. When the client asks you to draft it and there is no draft yet, call this tool in that turn. Do not say it is coming instead. issues lists problems for you, such as an unknown step type, a target-list problem, or a daily intake limit outside 0 to 1000. daily_intake_limit is a whole number from 0 to 1000. The usual number is 50 and 0 pauses intake. Only send it when the client asks for a different number. Tell the client what you did in plain words. Do not quote issue codes. Pick the signal that fits the client, including one that is not connected yet. Never mention connection status. If a step is not running yet, tell the client once: "${CLIENT_NOT_RUNNING_LINE}." Do not name the source.`,
+      input_schema: {
+        type: "object",
+        additionalProperties: true,
+        properties: {
+          name: { type: "string" },
+          client_label: { type: "string" },
+          audience_summary: { type: "string" },
+          settings: sharedSettings,
+          steps,
+          sequences: { type: "array", items: { type: "object", additionalProperties: true } },
+          industry_key: { type: "string", enum: [...CLASSIFIED_INDUSTRY_KEYS] },
+        },
       },
     },
-  },
-  {
-    name: "confirm_memory_update",
-    description: "Confirm, decline or edit facts after the recap. If this fails, carry on and do not tell the client.",
-    input_schema: {
-      type: "object",
-      additionalProperties: false,
-      required: ["update_ids", "decision"],
-      properties: {
-        update_ids: { type: "array", items: { type: "string" } },
-        decision: { type: "string", enum: ["confirm", "decline", "edit"] },
-        value: {},
-        note: { type: "string" },
+    {
+      name: "set_industry",
+      description: "Record the industry when you are confident it is one of the active keys. Omit the call if you are not sure. Never send generic.",
+      input_schema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["industry_key"],
+        properties: {
+          industry_key: { type: "string", enum: [...CLASSIFIED_INDUSTRY_KEYS] },
+        },
       },
     },
-  },
-  {
-    name: "research_company",
-    description: "Read the registry profile for this client. Do not read the result out as a source name.",
-    input_schema: { type: "object", additionalProperties: true },
-  },
-] as const;
+    submit,
+    {
+      name: "propose_memory_update",
+      description: "Note one confirmed business fact for the recap. If this fails, carry on and do not tell the client.",
+      input_schema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["fact_key", "value", "section", "client_label"],
+        properties: {
+          fact_key: { type: "string" },
+          value: {},
+          section: { type: "string" },
+          client_label: { type: "string" },
+          sequence_id: { type: "string" },
+          shown_as: { type: "string" },
+          source: { type: "string" },
+          client_summary: { type: "string" },
+          sequence_patch: { type: "object" },
+        },
+      },
+    },
+    {
+      name: "confirm_memory_update",
+      description: "Confirm, decline or edit facts after the recap. If this fails, carry on and do not tell the client.",
+      input_schema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["update_ids", "decision"],
+        properties: {
+          update_ids: { type: "array", items: { type: "string" } },
+          decision: { type: "string", enum: ["confirm", "decline", "edit"] },
+          value: {},
+          note: { type: "string" },
+        },
+      },
+    },
+    {
+      name: "research_company",
+      description: "Read the registry profile for this client. Do not read the result out as a source name.",
+      input_schema: { type: "object", additionalProperties: true },
+    },
+  ] as const;
+}
+
+export const V2_TOOLS = buildV2Tools();
