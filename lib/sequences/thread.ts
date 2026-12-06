@@ -295,6 +295,17 @@ function openChangeNote(sessions: ThreadSession[]): string | null {
   return latest?.decision_note ?? null;
 }
 
+/**
+ * The welcome already on screen, rebuilt from start_sequence_edit and scout_pipeline_thread.
+ * Client text is not an input. The open change request wins over an older version note.
+ */
+export function serverContinuation(start: unknown, thread: unknown): { line: string; note: string } {
+  const openChange = openChangeRequestFrom(asRecord(start)?.open_change_request);
+  const sessions = parsePipelineThread(thread).sessions;
+  const note = clientChangeNote(openChange?.decision_note) || clientChangeNote(openChangeNote(sessions)) || "";
+  return { line: continuationWelcome(sessions, openChange).line, note };
+}
+
 /** A fresh continuation chat. The note comes from open_change_request when the start call sent one. */
 export function continuationWelcome(sessions: ThreadSession[], openChange?: OpenChangeRequest | null): { line: string; chips: string[] } {
   const note = clientChangeNote(openChange?.decision_note) || clientChangeNote(openChangeNote(sessions));

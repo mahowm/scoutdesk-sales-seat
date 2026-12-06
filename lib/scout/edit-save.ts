@@ -1,10 +1,36 @@
 import type { HandoffSequence } from "@/lib/scout/handoff";
+import { handoffSaveIssue, internalSettingsShapeRejected, logRejectedInternalField } from "@/lib/scout/v2/submit";
 
 /**
  * The client line when a colleague saved the draft between our read and our write.
  * The engine code stays in the staff log.
  */
 export const EDIT_CONFLICT_LINE = "Someone else just changed this lead pipeline. Refresh the page, then send it again.";
+
+/**
+ * An edit keeps the stored name unless the client said the new one.
+ * A step label or a tidier phrase from Scout is not a rename.
+ */
+export function retainPipelineName(
+  entry: HandoffSequence,
+  existing: { name: string; clientLabel: string },
+  clientSaid: string,
+): HandoffSequence {
+  const next: HandoffSequence = { ...entry };
+  const said = clientSaid.toLowerCase();
+  const choose = (proposed: unknown, stored: string): string | undefined => {
+    const kept = stored.trim();
+    const incoming = typeof proposed === "string" ? proposed.trim() : "";
+    if (!kept) return incoming || undefined;
+    if (incoming && incoming.toLowerCase() !== kept.toLowerCase() && incoming.length >= 3 && said.includes(incoming.toLowerCase())) return incoming;
+    return kept;
+  };
+  const name = choose(next.name, existing.name);
+  const label = choose(next.client_label, existing.clientLabel);
+  if (name) next.name = name;
+  if (label) next.client_label = label;
+  return next;
+}
 
 /** A new chat still creates a lead pipeline. Only an edit chat saves the existing draft. */
 export function saveRoute(purpose: string | null): "draft" | "create" {
@@ -112,6 +138,11 @@ export async function saveEditDraft(
     reload: () => Promise<{ expectedVersion: number; versionId: string | null } | null>;
   },
 ): Promise<{ data: unknown; versionId: string; conflict: boolean; error: string | null }> {
+  const shape = handoffSaveIssue(input.entry);
+  if (shape) {
+    logRejectedInternalField(input.entry, shape);
+    return { data: null, versionId: "", conflict: false, error: shape };
+  }
   let expected = input.expectedVersion;
   let fallback = input.versionId;
   let saved = await rpc("save_sequence_draft", editDraftArgs({
@@ -134,7 +165,9 @@ export async function saveEditDraft(
   }
   if (isVersionConflict(saved.error)) return { data: saved.data, versionId: "", conflict: true, error: EDIT_CONFLICT_LINE };
   if (saved.error) {
-    return { data: saved.data, versionId: "", conflict: false, error: rpcErrorText(saved.error, "The lead pipeline was not saved.") };
+    const text = rpcErrorText(saved.error, "The lead pipeline was not saved.");
+    if (saved.error.code === "22023" && internalSettingsShapeRejected(text)) logRejectedInternalField(input.entry, text);
+    return { data: saved.data, versionId: "", conflict: false, error: text };
   }
   const versionId = versionIdFromSave(saved.data, fallback);
   if (!versionId) return { data: saved.data, versionId: "", conflict: false, error: "The lead pipeline was not saved." };

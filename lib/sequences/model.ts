@@ -20,6 +20,7 @@ export const SEQUENCE_STATUSES = [
   { id: "paused", label: "Paused" },
   { id: "rejected", label: "Rejected" },
   { id: "archived", label: "Archived" },
+  { id: "withdrawn", label: "Withdrawn" },
 ] as const;
 
 const HIDDEN_FIELD = /internal|directory|custom_source|adapter|vendor|source_id|source_code/i;

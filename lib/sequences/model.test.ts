@@ -27,6 +27,8 @@ import {
   parseNotifications,
   parseSteps,
   pendingLabel,
+  queueTabs,
+  statusLabel,
   pendingLinkLine,
   placeStep,
   refVersion,
@@ -340,6 +342,8 @@ test("a client card and step keep the setup estimate, and a save does not send s
   assert.equal(settingValueLabel("start_mode", "audience_led"), "Audience-led");
   assert.equal(settingValueLabel("watchlist_action", "wait_for_signal"), "Wait for a buying moment");
   assert.equal(settingValueLabel("watchlist_action", "enrich_now"), "Introduce them now");
+  assert.equal(statusLabel("withdrawn"), "Withdrawn");
+  assert.equal(queueTabs({ withdrawn: 2 }).find((tab) => tab.id === "withdrawn")?.label, "Withdrawn");
   const shown = clientSequenceSettings({
     signal_chain: [{ client_label: "Hiring", signal_id: "sig_hire" }],
     tone: "plain",

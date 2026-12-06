@@ -12,19 +12,22 @@ import {
   matchStrictnessArgs,
   matchStrictnessCanSave,
   draftMatchSaveError,
+  draftStrictnessError,
+  draftVersionSettings,
   matchStrictnessDefinition,
   matchStrictnessEditorMode,
   matchStrictnessError,
   matchStrictnessIsLiveLocked,
   matchStrictnessReasonIssue,
   matchStrictnessView,
+  parseDraftMatchWrite,
   parseStaffMatchStrictness,
   showLiveDraftLine,
   staffMatchFromSetter,
   withMatchStrictness,
   type StaffMatchStatus,
 } from "@/lib/admin/match-strictness";
-import { setMatchStrictness } from "@/lib/admin/sequence-staff";
+import { setDraftMatchStrictness, setMatchStrictness } from "@/lib/admin/sequence-staff";
 import { visibleDraft } from "@/lib/scout/v2/draft";
 import { parseCard, type SequenceStep } from "@/lib/sequences/model";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -181,18 +184,20 @@ test("staff see the choice, and a client render never shows the control or the w
       internal={{ staff_strict_preserved: true }}
       versionStatus="draft"
       canEdit
-      onSave={async () => undefined}
+      onSaveDraft={async () => undefined}
     />,
   );
   assert.match(staff, /Events only/);
   assert.match(staff, /Strict \(all required steps connected\)/);
   assert.match(staff, /Signals only \(default\)/);
   assert.match(staff, />Open</);
-  assert.match(staff, /Effective: Strict \(all required steps connected\)\. Source: set on this version\./);
+  assert.match(staff, /Effective: Strict \(all required steps connected\)\. Source: From this draft\./);
   assert.match(staff, /every required step is connected/);
   assert.match(staff, /Staff set this\. A Scout draft cannot replace it\./);
-  assert.match(staff, /Reason for how closely a lead must match/);
-  assert.match(staff, /Save choice/);
+  assert.match(staff, /Reason for This draft/);
+  assert.match(staff, /Save on this draft/);
+  assert.match(staff, /Clear draft choice/);
+  assert.equal(staff.includes("Save on the live lead pipeline"), false);
   assert.equal(/<select[^>]*disabled/.test(staff), false);
 
   let wrote = false;
@@ -202,14 +207,15 @@ test("staff see the choice, and a client render never shows the control or the w
       internal={{}}
       versionStatus="live"
       canEdit
-      onSave={async () => {
+      onSaveDraft={async () => {
         wrote = true;
       }}
     />,
   );
   assert.match(live, /<select[^>]*disabled/);
   assert.match(live, /Changes to a live lead pipeline go into a new draft for approval\./);
-  assert.equal(live.includes("Save choice"), false);
+  assert.equal(live.includes("Save on this draft"), false);
+  assert.equal(live.includes("Save on the live lead pipeline"), false);
   assert.equal(live.includes("Reason for how closely"), false);
   assert.equal(/start new draft/i.test(live), false);
   assert.equal(wrote, false);
@@ -220,12 +226,12 @@ test("staff see the choice, and a client render never shows the control or the w
       internal={{}}
       versionStatus="approved"
       canEdit
-      onSave={async () => undefined}
+      onSaveDraft={async () => undefined}
     />,
   );
   assert.match(approved, /<select[^>]*disabled/);
   assert.match(approved, /Changes to a live lead pipeline go into a new draft for approval\./);
-  assert.equal(approved.includes("Save choice"), false);
+  assert.equal(approved.includes("Save on this draft"), false);
 
   const shown = visibleDraft({
     client_label: "Roofing leads",
@@ -361,7 +367,7 @@ test("staff can adjust a live lead pipeline, and the locked line stays only when
       versionStatus="live"
       canEdit={false}
       live={status}
-      onSave={async () => {
+      onSaveDraft={async () => {
         throw new Error("draft save");
       }}
       onAdjust={async () => undefined}
@@ -372,7 +378,8 @@ test("staff can adjust a live lead pipeline, and the locked line stays only when
   assert.match(live, /Every step is connected/);
   assert.match(live, /At least 5 characters/);
   assert.match(live, /Clear adjustment/);
-  assert.match(live, /Save choice/);
+  assert.match(live, /Save on the live lead pipeline/);
+  assert.equal(live.includes("Save on this draft"), false);
   assert.equal(/<select[^>]*disabled/.test(live), false);
   assert.equal(live.includes(LIVE_LINE), false);
 
@@ -383,14 +390,14 @@ test("staff can adjust a live lead pipeline, and the locked line stays only when
       versionStatus="live"
       canEdit
       live={{ ...status, canAdjustLive: false, source: "pipeline", sourceLabel: "From the lead pipeline", value: "open", adjustment: null }}
-      onSave={async () => undefined}
+      onSaveDraft={async () => undefined}
     />,
   );
   assert.match(blocked, /<select[^>]*disabled/);
   assert.match(blocked, /Source: From the lead pipeline/);
   assert.match(blocked, new RegExp(LIVE_LINE.replace(/[.]/g, "\\.")));
   assert.equal(blocked.includes("Clear adjustment"), false);
-  assert.equal(blocked.includes("Save choice"), false);
+  assert.equal(blocked.includes("Save on the live lead pipeline"), false);
 
   const draft = renderToStaticMarkup(
     <MatchStrictnessControl
@@ -399,17 +406,52 @@ test("staff can adjust a live lead pipeline, and the locked line stays only when
       versionStatus="draft"
       canEdit
       live={status}
-      onSave={async () => undefined}
+      onSaveDraft={async () => undefined}
       onAdjust={async () => {
         throw new Error("setter");
       }}
     />,
   );
-  assert.match(draft, /Effective: Open\. Source: set on this version\./);
-  assert.equal(draft.includes("Set by staff"), false);
-  assert.equal(draft.includes("Clear adjustment"), false);
-  assert.equal(draft.includes("At least 5 characters"), false);
+  assert.match(draft, /This draft/);
+  assert.match(draft, /Effective: Open\. Source: From this draft\./);
+  assert.match(draft, /Live lead pipeline/);
+  assert.match(draft, /Source: Set by staff/);
+  assert.match(draft, /Clear adjustment/);
+  assert.match(draft, /Clear draft choice/);
+  assert.match(draft, /Save on this draft/);
+  assert.match(draft, /Save on the live lead pipeline/);
   assert.equal(/<select[^>]*disabled/.test(draft), false);
+
+  const fromDraft = renderToStaticMarkup(
+    <MatchStrictnessControl
+      settings={{ pipeline_settings: { match_strictness: "strict" } }}
+      internal={{}}
+      versionStatus="live"
+      canEdit
+      live={status}
+      draftSettings={{ pipeline_settings: { match_strictness: "open" } }}
+      onSaveDraft={async () => undefined}
+      onAdjust={async () => undefined}
+    />,
+  );
+  assert.match(fromDraft, /Effective: Open\. Source: From this draft\./);
+  assert.match(fromDraft, /Effective: Strict \(all required steps connected\)\. Source: Set by staff\./);
+  assert.equal(fromDraft.includes("Source: set on this version"), false);
+
+  const requested = renderToStaticMarkup(
+    <MatchStrictnessControl
+      settings={{ pipeline_settings: { match_strictness: "strict" } }}
+      internal={{}}
+      versionStatus="changes_requested"
+      canEdit
+      onSaveDraft={async () => {
+        throw new Error("no save");
+      }}
+    />,
+  );
+  assert.match(requested, /Strictness can be changed once there(?:'|&#x27;)s a draft or a live version\./);
+  assert.equal(requested.includes("Save on this draft"), false);
+  assert.equal(requested.includes("<select"), false);
 });
 
 test("the live setter sends the reason and null to clear", async () => {
@@ -440,6 +482,72 @@ test("the live setter sends the reason and null to clear", async () => {
     () => setMatchStrictness(archived, { sequenceId: "s1", value: "open", reason: "Try anyway please" }),
     /This lead pipeline is archived/,
   );
+});
+
+test("a draft strictness change uses the draft setter and then the returned version", async () => {
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const supabase = {
+    schema(name: string) {
+      assert.equal(name, "sales");
+      return {
+        rpc: async (name: string, args: Record<string, unknown>) => {
+          calls.push({ name, args });
+          return {
+            data: {
+              sequence_id: "s1",
+              ref: "SEQ-1",
+              before: null,
+              after: null,
+              draft: {
+                version_id: "ver-2",
+                version: 2,
+                status: "draft",
+                before: "signals_only",
+                after: null,
+                effective: "open",
+              },
+            },
+            error: null,
+          };
+        },
+      };
+    },
+  } as unknown as SupabaseClient;
+  const saved = await setDraftMatchStrictness(supabase, { sequenceId: "s1", value: "open", reason: "  Open this draft " });
+  assert.equal(calls[0].name, "admin_set_draft_match_strictness");
+  assert.equal(calls.some((call) => call.name === "save_sequence_draft"), false);
+  assert.deepEqual(calls[0].args, { p_sequence_id: "s1", p_value: "open", p_reason: "Open this draft" });
+  const written = parseDraftMatchWrite(saved);
+  assert.equal(written?.version, 2);
+  assert.equal(written?.versionId, "ver-2");
+  assert.equal(written?.status, "draft");
+  assert.equal(written?.before, "signals_only");
+  assert.equal(written?.after, null);
+  assert.equal(written?.effective, "open");
+  await setDraftMatchStrictness(supabase, { sequenceId: "s1", value: null, reason: "Clear the draft choice" });
+  assert.equal(calls[1].args.p_value, null);
+
+  assert.equal(draftStrictnessError({ code: "42501", message: "no staff session" }), "Sign in to continue.");
+  assert.equal(draftStrictnessError({ code: "42501", message: "aal2 required" }), "Confirm your authenticator, then try again.");
+  assert.equal(draftStrictnessError({ code: "22023", message: "reason too short" }), "A reason needs at least 5 characters.");
+  assert.equal(draftStrictnessError({ code: "22023", message: "bad value" }), "That choice was not accepted.");
+  assert.equal(draftStrictnessError({ code: "P0002", message: "missing" }), "That lead pipeline could not be found.");
+  assert.equal(draftStrictnessError({ code: "55000", message: "no", hint: "no_draft_version" }), "Strictness can be changed once there's a draft or a live version.");
+  assert.equal(draftStrictnessError({ code: "55000", message: "archived in the message", hint: "no_draft_version" }), "Strictness can be changed once there's a draft or a live version.");
+  assert.equal(draftStrictnessError({ code: "55000", message: "no", hint: "pipeline_archived" }), "This lead pipeline is archived.");
+  const pending = draftVersionSettings({
+    draft_version: {
+      status: "draft",
+      settings: { pipeline_settings: { match_strictness: "open" } },
+      internal_settings: { staff_strict_preserved: true },
+    },
+  }, "live");
+  assert.equal((pending?.settings.pipeline_settings as { match_strictness: string }).match_strictness, "open");
+  assert.equal(pending?.internal.staff_strict_preserved, true);
+  assert.equal(draftVersionSettings({
+    review_version: { status: "draft", settings: { pipeline_settings: { match_strictness: "open" } } },
+  }, "draft"), null);
+  assert.equal(draftVersionSettings({ sequence: { latest_version: { status: "draft" } } }, "live"), null);
 });
 
 const LIVE_LINE = "Changes to a live lead pipeline go into a new draft for approval.";

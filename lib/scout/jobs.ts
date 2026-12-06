@@ -8,7 +8,8 @@ import { TIME_CAP_REPLY } from "@/lib/scout/llm";
 import { stripForClient } from "@/lib/scout/vendor-redact";
 import { splitSuggestions } from "@/lib/scout/suggestions";
 import { assistantClientMsgId, getMessagesArgs, parseMessagePage, recordAssistantTurn, SCOUT_HISTORY_RPC, scoutHistoryEnabled } from "@/lib/scout/history";
-import { isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover";
+import { settleAssistantReply } from "@/lib/scout/settle-reply";
+import { EMPTY_REPLY, isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover";
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
 import { appendDraftFence } from "@/lib/scout/v2/draft";
 import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
@@ -87,7 +88,7 @@ function storeWithTimeout(store: ScoutStore, signal?: AbortSignal): ScoutStore {
     },
   };
 }
-export const STALE_JOB_ERROR = "Scout could not reply just now. You can fill in the form instead.";
+export const STALE_JOB_ERROR = EMPTY_REPLY;
 
 export type ScoutJob = {
   userId: string;
@@ -239,7 +240,7 @@ export async function beginScoutJob(input: {
         ...input.job,
         status: "error",
         phase: "done",
-        error: "Scout could not reply just now. You can fill in the form instead.",
+        error: STALE_JOB_ERROR,
         manual: true,
       }).catch((err) => logStartFailure("job_set", err));
       return { status: 503 };
@@ -287,6 +288,12 @@ export function scoutJobResponse(job: ScoutJob, now = Date.now()): Omit<ScoutJob
 const liveTurns = new Map<string, AbortController>();
 
 /** Progress writes share one chain. A finished or sealed job drops anything that arrives later. */
+function jobWriteError(tag: string, err: unknown) {
+  const name = err instanceof Error ? err.name : "Error";
+  const message = err instanceof Error ? err.message : "";
+  console.error(`${tag}: ${name} ${message.replace(/\s+/g, " ").slice(0, 160)}`);
+}
+
 export function createJobWriter(store: ScoutStore, key: string, userId: string, onCancel?: () => void, isCancelled?: () => Promise<boolean>) {
   let chain = Promise.resolve();
   let finished = false;
@@ -320,17 +327,25 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string, 
           onCancel?.();
           return;
         }
-        if (closed(current)) {
+        if (closed(current) || sealed || finished) {
           finished = true;
           noteCancel(current);
           return;
         }
-        if (sealed) return;
-        await store.set(key, { ...blank(), ...current, ...patch, userId, status: "running", updatedAt: Date.now() });
-        if (sealed) {
+        const latest = (await store.get(key) as ScoutJob | null) ?? current;
+        if (closed(latest) || sealed || finished) {
+          finished = true;
+          noteCancel(latest);
+          return;
+        }
+        await store.set(key, { ...blank(), ...latest, ...patch, userId, status: "running", updatedAt: Date.now() });
+        if (sealed || finished) {
+          const after = (await store.get(key) as ScoutJob | null) ?? latest;
+          if (after.status !== "running") return;
+          if (!sealed) return;
           await store.set(key, {
             ...blank(),
-            ...current,
+            ...after,
             userId,
             status: "error",
             phase: "done",
@@ -340,7 +355,7 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string, 
             updatedAt: Date.now(),
           });
         }
-      }).catch(() => undefined);
+      }).catch((err) => jobWriteError("scout job progress", err));
     },
     async terminal(patch: Partial<ScoutJob>) {
       if (sealed) return;
@@ -353,7 +368,7 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string, 
           return;
         }
         await store.set(key, { ...blank(), ...current, ...patch, userId, updatedAt: Date.now() });
-      }).catch(() => undefined);
+      }).catch((err) => jobWriteError("scout job terminal", err));
     },
     /** The watchdog. Writes immediately so a stuck progress call cannot hold it. */
     async seal(patch: Partial<ScoutJob> = {}) {
@@ -451,6 +466,19 @@ export async function executeScoutJob(input: {
   }, 1_000);
   writer = createJobWriter(store, key, userId, noteCancel, seeCancel);
   const jobWriter = writer;
+  const stillOpen = async () => {
+    try {
+      const latest = await input.store.get(key) as ScoutJob | null;
+      return !latest?.cancelled && !jobWriter.sealed;
+    } catch {
+      return false;
+    }
+  };
+  const settleReply = (job: Partial<ScoutJob>, record?: () => Promise<{ ok: boolean; code?: string | null }>) => settleAssistantReply({
+    finish: () => jobWriter.terminal(job),
+    stillOpen,
+    record,
+  });
 
   const opened = await openScoutTurn({
     supabase,
@@ -475,6 +503,17 @@ export async function executeScoutJob(input: {
     return;
   }
   opened.jobId = input.jobId;
+  opened.settleReply = async ({ content, suggestions, job }) => {
+    if (!scoutHistoryEnabled(env) || !opened.sessionId) return;
+    await settleReply(job, () => recordAssistantTurn({
+      supabase,
+      sessionId: opened.sessionId,
+      actAs: opened.actAs,
+      clientMsgId: assistantClientMsgId(input.jobId),
+      content,
+      suggestions,
+    }));
+  };
   opened.deadlineAt = clock.deadlineAt;
   opened.signal = controller.signal;
   opened.cancelled = async () => {
@@ -528,6 +567,8 @@ export async function executeScoutJob(input: {
   const saved = sequences.length > 0 && !result.body.blocking;
   const split = splitSuggestions(stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || "")));
   const storedReply = split.reply;
+  const suggestions = result.body.suggestions?.length ? result.body.suggestions : split.suggestions;
+  let record: (() => Promise<{ ok: boolean; code?: string | null }>) | undefined;
   if (scoutHistoryEnabled(env) && opened.sessionId && storedReply && !isFailedReply(storedReply)) {
     const loaded = await supabase.schema("sales").rpc(
       SCOUT_HISTORY_RPC.get,
@@ -536,24 +577,21 @@ export async function executeScoutJob(input: {
     const stored = loaded.error ? null : parseMessagePage(loaded.data).messages;
     const mayStore = stored ? shouldPersistAssistantReply(stored, storedReply) : true;
     if (mayStore) {
-      const latest = await store.get(key) as ScoutJob | null;
-      if (latest?.cancelled || writer.sealed) return;
-      const recorded = await recordAssistantTurn({
+      record = () => recordAssistantTurn({
         supabase,
         sessionId: opened.sessionId,
         actAs: opened.actAs,
         clientMsgId: assistantClientMsgId(input.jobId),
         content: storedAssistantContent(storedReply, result.body.draft ?? null),
-        suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
+        suggestions,
       });
-      if (!recorded.ok) console.error(`scout history append failed: ${String(recorded.code || "unknown").slice(0, 40)}`);
     }
   }
-  await writer.terminal({
+  await settleReply({
     status: saved || result.status === 200 ? "done" : "error",
     phase: "done",
     reply: split.reply,
-    suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
+    suggestions,
     error: saved ? undefined : result.body.error,
     manual: saved ? false : result.body.manual,
     handoff: saved ? true : result.body.handoff,
@@ -561,7 +599,7 @@ export async function executeScoutJob(input: {
     sequences: result.body.sequences,
     draft: result.body.draft ?? null,
     ...(result.body.blocking ? { blocking: result.body.blocking } : {}),
-  });
+  }, record);
   } finally {
     clearTimeout(watchdog);
     if (cancelTimer) clearInterval(cancelTimer);

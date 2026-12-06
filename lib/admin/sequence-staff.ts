@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { draftMatchSaveError, matchStrictnessArgs, matchStrictnessError, type MatchStrictness } from "@/lib/admin/match-strictness";
+import { draftMatchSaveError, draftStrictnessError, matchStrictnessArgs, matchStrictnessError, type MatchStrictness } from "@/lib/admin/match-strictness";
 import { dailyIntakeLimitArgs, intakeLimitError } from "@/lib/sequences/intake";
 import { salesStaffCall, SequenceError } from "@/lib/sequences/api";
 
@@ -14,6 +14,7 @@ const ADMIN_RPC = {
   updateConnector: "admin_update_connector_queue",
   setDailyIntake: "admin_set_daily_intake_limit",
   setMatchStrictness: "admin_set_match_strictness",
+  setDraftMatchStrictness: "admin_set_draft_match_strictness",
 } as const;
 
 export function adminSequenceCounts(supabase: SupabaseClient) {
@@ -99,6 +100,18 @@ export async function setMatchStrictness(
     matchStrictnessArgs(input),
   );
   if (error) throw new SequenceError(matchStrictnessError(error.code, error.message), error.code);
+  return data;
+}
+
+export async function setDraftMatchStrictness(
+  supabase: SupabaseClient,
+  input: { sequenceId: string; value: MatchStrictness | null; reason: string },
+) {
+  const { data, error } = await supabase.schema("sales").rpc(
+    ADMIN_RPC.setDraftMatchStrictness,
+    matchStrictnessArgs(input),
+  );
+  if (error) throw new SequenceError(draftStrictnessError(error), error.code);
   return data;
 }
 

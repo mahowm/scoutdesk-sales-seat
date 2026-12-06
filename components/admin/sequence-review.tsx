@@ -15,6 +15,7 @@ import {
   adminRequestChanges,
   adminSequenceReview,
   setDailyIntakeLimit,
+  setDraftMatchStrictness,
   setMatchStrictness,
   staffPauseSequence,
   staffResumeSequence,
@@ -23,8 +24,8 @@ import {
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { MatchStrictnessControl } from "@/components/admin/match-strictness";
 import {
-  LIVE_PIPELINE_DRAFT_LINE,
-  matchStrictnessDefinition,
+  draftVersionSettings,
+  parseDraftMatchWrite,
   parseStaffMatchStrictness,
   staffMatchFromSetter,
   type StaffMatchStatus,
@@ -87,6 +88,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   const [heldByStep, setHeldByStep] = useState<Record<string, number>>({});
   const [intake, setIntake] = useState<PipelineIntake | null>(null);
   const [liveMatch, setLiveMatch] = useState<StaffMatchStatus | null>(null);
+  const [pendingDraft, setPendingDraft] = useState<{ settings: Record<string, unknown>; internal: Record<string, unknown> } | null>(null);
   const [reviewRaw, setReviewRaw] = useState<unknown[]>([]);
   const [diff, setDiff] = useState<DiffLine[]>([]);
   const [showSources, setShowSources] = useState(false);
@@ -118,6 +120,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         setSequenceId(nextSequenceId);
         setIntake(card?.intake ?? null);
         setLiveMatch(parseStaffMatchStrictness(sequence));
+        setPendingDraft(draftVersionSettings(row, review?.status || ""));
         setStatus(typeof sequence.status === "string" ? sequence.status : card?.status || "");
         setTitle(card ? displayTitle(card) : "Lead pipeline");
         setRefLine(card ? refVersion(card) : "");
@@ -249,6 +252,8 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           canEdit={gates.edit}
           disabled={busy}
           live={liveMatch}
+          draftSettings={pendingDraft?.settings ?? null}
+          draftInternal={pendingDraft?.internal ?? null}
           onAdjust={async (value, reason) => {
             if (!sequenceId) throw new Error("That lead pipeline could not be found.");
             const returned = await setMatchStrictness(supabase, { sequenceId, value, reason });
@@ -257,28 +262,23 @@ export function SequenceReview({ versionId }: { versionId: string }) {
             await load();
             setMessage(value === null ? "Adjustment cleared." : "Saved on the live lead pipeline.");
           }}
-          onSave={async (value) => {
-            const definition = matchStrictnessDefinition({
-              versionStatus,
-              canEdit: gates.edit,
-              steps: savedSteps,
-              settings,
-              value,
-            });
-            if (!definition || !sequenceId) {
-              throw new Error(versionStatus === "live" || versionStatus === "approved" ? LIVE_PIPELINE_DRAFT_LINE : "You cannot change this lead pipeline.");
-            }
-            await staffSaveDraft(supabase, {
-              sequenceId,
-              expectedVersion,
-              definition,
-            });
-            setSettings((current) => {
-              const next = definition.settings;
-              return next && typeof next === "object" ? next as Record<string, unknown> : current;
-            });
+          onSaveDraft={async (value, reason) => {
+            if (!sequenceId) throw new Error("That lead pipeline could not be found.");
+            const returned = await setDraftMatchStrictness(supabase, { sequenceId, value, reason });
+            const written = parseDraftMatchWrite(returned);
             await load();
-            setMessage("Saved on this draft.");
+            if (written?.version != null) setExpectedVersion(written.version);
+            if (written) {
+              setSettings((current) => {
+                const pipeline = current.pipeline_settings && typeof current.pipeline_settings === "object"
+                  ? { ...(current.pipeline_settings as Record<string, unknown>) }
+                  : {};
+                if (written.after) pipeline.match_strictness = written.after;
+                else delete pipeline.match_strictness;
+                return { ...current, pipeline_settings: pipeline };
+              });
+            }
+            setMessage(value === null ? "Draft choice cleared." : "Saved on this draft.");
           }}
         />
       ) : null}

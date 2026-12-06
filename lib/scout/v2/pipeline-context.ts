@@ -121,6 +121,16 @@ export function trimPipelineContext(value: unknown, max = PIPELINE_CONTEXT_MAX):
   return text.length <= max ? text : text.slice(0, max);
 }
 
+/** The name already stored on the lead pipeline being edited. */
+export function pipelineNameFromContext(context: unknown): { name: string; clientLabel: string } | null {
+  const sequence = asRecord(asRecord(readPipelineContext(context).value)?.sequence);
+  if (!sequence) return null;
+  const name = typeof sequence.name === "string" ? sequence.name.trim() : "";
+  const clientLabel = typeof sequence.client_label === "string" ? sequence.client_label.trim() : "";
+  if (!name && !clientLabel) return null;
+  return { name, clientLabel };
+}
+
 export function editTargetFromContext(context: unknown): { sequenceId: string; expectedVersion: number; versionId: string | null } | null {
   const pipeline = asRecord(readPipelineContext(context).value);
   const sequence = asRecord(pipeline?.sequence);

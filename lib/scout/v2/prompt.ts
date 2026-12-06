@@ -140,6 +140,8 @@ export function scoutTurnBlock(input: ScoutPromptInput): string {
     `CURRENT DRAFT:\n${draft}`,
     "",
     `REQUEST A CALL:\n${callRequestGuidance(input.callRequest === true)}`,
+    "",
+    "Reply to the client's latest message in plain text. Do not stop after thinking. If they asked you not to draft, do not call a tool.",
   ].join("\n");
 }
 

@@ -1077,14 +1077,14 @@ test("an empty words round is not the time-cap line", async () => {
       };
       if (body.tool_choice?.type === "none") {
         sawWords = true;
-        assert.equal("thinking" in body, false);
+        assert.deepEqual((body as { thinking?: { block_binding?: { prefix_mismatch_behavior?: string } } }).thinking?.block_binding, { prefix_mismatch_behavior: "drop_block" });
         assert.equal(body.tool_choice?.type, "none");
         assert.equal(body.output_config?.effort, "low");
         assert.equal(body.max_tokens, 4096);
         assert.equal(JSON.stringify(body).includes("\"type\":\"tool\""), false);
         assert.equal(JSON.stringify(body).includes("\"type\":\"any\""), false);
         const encoded = JSON.stringify(body.messages ?? []);
-        if (encoded.includes("two or three sentences")) {
+        if (encoded.includes("plain text") || encoded.includes("two or three sentences")) {
           retryKeptSignature = encoded.includes("sig-words");
           return new Response(JSON.stringify({ content: [{ type: "text", text: "" }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
         }
@@ -1094,7 +1094,7 @@ test("an empty words round is not the time-cap line", async () => {
     },
   });
   assert.equal(sawWords, true);
-  assert.equal(retryKeptSignature, false);
+  assert.equal(retryKeptSignature, true);
   assert.equal(reply, EMPTY_REPLY);
 });
 
@@ -1147,6 +1147,118 @@ test("a text-less tool round can call another tool while time remains", async ()
   });
   assert.equal(secondChoice, undefined);
   assert.equal(reply, "Here is the draft.");
+});
+
+test("a tool round keeps the signed prefix of the opening user message", async () => {
+  const bodies: Array<{ messages: unknown[] }> = [];
+  const thinking = { type: "thinking", thinking: "draft it", signature: "sig-bound-to-prefix" };
+  const tool = { type: "tool_use", id: "toolu_draft", name: "update_draft", input: { client_label: "Care" } };
+  const strip = (value: unknown) => JSON.parse(JSON.stringify(value, (key, item) => (key === "cache_control" ? undefined : item))) as unknown;
+  await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-opus-5-5",
+    system: { static: "playbook", turn: "TODAY: Sunday" },
+    messages: [{ role: "user", content: "Quick check, just say hello back." }],
+    deadlineAt: Date.now() + 100_000,
+    tools: [{ name: "update_draft", input_schema: { type: "object" } }],
+    onTool: async () => ({ ok: true, shown: true }),
+    fetchImpl: async (_url, init) => {
+      const headers = init?.headers as Record<string, string>;
+      assert.equal(headers["anthropic-beta"], "thinking-binding-controls-2026-08-01");
+      const body = JSON.parse(String(init?.body)) as {
+        messages: unknown[];
+        thinking?: { type?: string; block_binding?: { prefix_mismatch_behavior?: string } };
+      };
+      bodies.push(body);
+      assert.equal(body.thinking?.type, "adaptive");
+      assert.equal(body.thinking?.block_binding?.prefix_mismatch_behavior, "drop_block");
+      if (bodies.length === 1) {
+        return new Response(JSON.stringify({ content: [thinking, tool], stop_reason: "tool_use" }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "Hello." }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  const round2 = bodies[1].messages;
+  const assistantAt = round2.findIndex((message) => (message as { role?: string }).role === "assistant");
+  assert.ok(assistantAt > 0);
+  assert.deepEqual(strip(round2.slice(0, assistantAt)), strip(bodies[0].messages));
+  const assistant = round2[assistantAt] as { content: unknown[] };
+  assert.deepEqual(assistant.content[0], thinking);
+  assert.equal(JSON.stringify(round2[round2.length - 1]).includes("TODAY: Sunday"), false);
+  assert.equal(JSON.stringify(round2[0]).includes("TODAY: Sunday"), true);
+  const lastBlocks = (round2[round2.length - 1] as { content: Array<{ cache_control?: { type?: string } }> }).content;
+  assert.equal(lastBlocks[lastBlocks.length - 1].cache_control?.type, "ephemeral");
+});
+
+test("update_draft with no text still gets a reply after an empty end_turn", async () => {
+  const choices: Array<string | undefined> = [];
+  let blanks = 0;
+  const reply = await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-opus-5-5",
+    system: "sys",
+    messages: [{ role: "user", content: "Yes, sort that" }],
+    deadlineAt: Date.now() + 100_000,
+    tools: [{ name: "update_draft", input_schema: { type: "object" } }],
+    onTool: async () => ({ ok: true, shown: true, issues: ["One feed is still being set up."] }),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { tool_choice?: { type?: string }; messages?: unknown };
+      choices.push(body.tool_choice?.type);
+      const encoded = JSON.stringify(body.messages ?? []);
+      if (encoded.includes('"text":" "') || encoded.includes('"text":""')) blanks += 1;
+      if (choices.length === 1) {
+        return new Response(JSON.stringify({
+          content: [
+            { type: "text", text: " " },
+            { type: "tool_use", id: "toolu_draft", name: "update_draft", input: { client_label: "Care homes" } },
+          ],
+          stop_reason: "tool_use",
+        }), { headers: { "content-type": "application/json" } });
+      }
+      if (choices.length === 2) {
+        return new Response(JSON.stringify({ content: [], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "I've updated the draft." }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.ok(blanks >= 1);
+  assert.equal(choices[1], "none");
+  assert.equal(choices[2], "none");
+  assert.equal(reply, "I've updated the draft.");
+});
+
+test("a rejected follow-up after update_draft still gets one text round", async () => {
+  let calls = 0;
+  const reply = await completeScout({
+    provider: "anthropic",
+    apiKey: "test",
+    model: "claude-opus-5-5",
+    system: "sys",
+    messages: [{ role: "user", content: "please submit, and fix the order yourself" }],
+    deadlineAt: Date.now() + 100_000,
+    tools: [{ name: "update_draft", input_schema: { type: "object" } }],
+    onTool: async () => ({ ok: true, shown: true }),
+    fetchImpl: async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(JSON.stringify({
+          content: [{ type: "tool_use", id: "toolu_draft", name: "update_draft", input: { client_label: "Care homes" } }],
+          stop_reason: "tool_use",
+        }), { headers: { "content-type": "application/json" } });
+      }
+      if (calls === 2) {
+        return new Response(JSON.stringify({
+          type: "error",
+          error: { type: "invalid_request_error", message: "text content blocks must be non-empty" },
+        }), { status: 400, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ content: [{ type: "text", text: "I've updated the draft." }], stop_reason: "end_turn" }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(calls, 3);
+  assert.equal(reply, "I've updated the draft.");
 });
 
 test("a search cap keeps the same tools and returns the thinking block unchanged", async () => {
