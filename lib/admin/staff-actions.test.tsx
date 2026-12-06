@@ -380,6 +380,8 @@ test("the keys tab opens on the connector named in the query", () => {
     connector: "hm_land_registry_uk_companies_that_own_property",
   });
   assert.deepEqual(connectorKeysQuery("registry", "adzuna_api"), { tab: null, connector: null });
+  assert.deepEqual(connectorKeysQuery("requests", null), { tab: "Build requests", connector: null });
+  assert.deepEqual(connectorKeysQuery("build-requests", "adzuna_api"), { tab: "Build requests", connector: null });
   assert.deepEqual(connectorKeysQuery("keys", "../admin"), { tab: "Keys", connector: null });
   const hidden = { connector_code: "plain_feed", connector_name: "Plain" };
   const shown = { connector_code: "adzuna_api", connector_name: "Adzuna" };
@@ -406,7 +408,6 @@ test("the keys tab opens on the connector named in the query", () => {
       statusNote={null}
       onChanged={async () => undefined}
       onKeySourceSaved={() => undefined}
-      initialOnlyWithKeys
       focusConnector="plain_feed"
     />,
   );

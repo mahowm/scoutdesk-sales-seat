@@ -22,7 +22,7 @@ import {
   type GapRow,
 } from "@/lib/scout/v2/registry";
 
-const TABS = ["Registry", "Keys", "Requests", "Gaps"] as const;
+const TABS = ["Registry", "Keys", "Build requests", "Gaps"] as const;
 
 export function ConnectorHome() {
   const params = useSearchParams();
@@ -48,7 +48,7 @@ export function ConnectorHome() {
           <ConnectorKeys focusConnector={query.connector} />
         </>
       ) : null}
-      {tab === "Requests" ? <ConnectorQueue /> : null}
+      {tab === "Build requests" ? <ConnectorQueue /> : null}
       {tab === "Gaps" ? <GapsTab /> : null}
     </AdminPage>
   );

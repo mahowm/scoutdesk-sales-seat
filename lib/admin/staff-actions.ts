@@ -231,14 +231,16 @@ export function connectorCardId(code: string): string {
   return `connector-${code}`;
 }
 
-/** `?tab=keys&connector=<code>` opens the Keys tab on that card. */
+/** `?tab=keys&connector=<code>` opens the Keys tab on that card. `requests` still opens Build requests. */
 export function connectorKeysQuery(tab: string | null | undefined, connector: string | null | undefined): {
-  tab: "Keys" | null;
+  tab: "Keys" | "Build requests" | null;
   connector: string | null;
 } {
-  const keys = text(tab).toLowerCase() === "keys";
+  const raw = text(tab).toLowerCase().replace(/[_-]+/g, " ");
   const code = text(connector);
   const safe = /^[a-z0-9_]+$/i.test(code) ? code : "";
+  if (raw === "requests" || raw === "build requests") return { tab: "Build requests", connector: null };
+  const keys = raw === "keys";
   return { tab: keys ? "Keys" : null, connector: keys && safe ? safe : null };
 }
 
