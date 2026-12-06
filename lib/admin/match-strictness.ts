@@ -252,6 +252,40 @@ export function staffMatchFromSetter(data: unknown): StaffMatchStatus | null {
   return parseStaffMatchStrictness(row?.after) ?? parseStaffMatchStrictness(data);
 }
 
+export type DraftMatchWrite = {
+  versionId: string | null;
+  version: number | null;
+  status: string;
+  before: MatchStrictness | null;
+  after: MatchStrictness | null;
+  effective: MatchStrictness | null;
+};
+
+function strictnessValue(value: unknown): MatchStrictness | null {
+  if (isMatchStrictness(value)) return value;
+  const row = record(value);
+  if (!row) return null;
+  if (isMatchStrictness(row.value)) return row.value;
+  if (isMatchStrictness(row.match_strictness)) return row.match_strictness;
+  const effective = record(row.effective);
+  if (effective) return strictnessValue(effective.match_strictness ?? effective.value);
+  return strictnessValue(row.effective);
+}
+
+/** `draft` from admin_set_draft_match_strictness. The draft value is read from here, not from the live card. */
+export function parseDraftMatchWrite(data: unknown): DraftMatchWrite | null {
+  const draft = record(record(data)?.draft);
+  if (!draft) return null;
+  return {
+    versionId: text(draft.version_id) || null,
+    version: typeof draft.version === "number" ? draft.version : null,
+    status: text(draft.status),
+    before: strictnessValue(draft.before),
+    after: strictnessValue(draft.after),
+    effective: strictnessValue(draft.effective) ?? strictnessValue(draft.after),
+  };
+}
+
 export function adjustmentNote(adjustment: StaffAdjustment | null): string | null {
   if (!adjustment) return null;
   const when = adjustment.setAt ? formatWhen(adjustment.setAt) : "";
@@ -282,6 +316,38 @@ export function showLiveDraftLine(versionStatus: string, canAdjustLive: boolean)
   return LIVE_VERSIONS.has(versionStatus) && !canAdjustLive;
 }
 
+/** The version on screen is a draft, so its own value is the draft strictness. */
+export function showDraftMatchEditor(versionStatus: string): boolean {
+  return DRAFT_VERSIONS.has(versionStatus);
+}
+
+/** Live adjustment, including when this screen is the draft of a live lead pipeline. */
+export function showLiveMatchEditor(versionStatus: string, canAdjustLive: boolean): boolean {
+  if (!canAdjustLive) return false;
+  return LIVE_VERSIONS.has(versionStatus) || DRAFT_VERSIONS.has(versionStatus);
+}
+
+export function draftSourceLabel(explicit: boolean): string {
+  return explicit ? "From this draft" : "Default";
+}
+
+/** Settings of a pending draft when the version on screen is the live one. Missing settings stay hidden. */
+export function draftVersionSettings(review: unknown, reviewStatus: string): { settings: Record<string, unknown>; internal: Record<string, unknown> } | null {
+  if (DRAFT_VERSIONS.has(reviewStatus)) return null;
+  const row = record(review);
+  if (!row) return null;
+  const sequence = record(row.sequence);
+  const candidates = [row.draft_version, row.pending_version, sequence?.latest_version, sequence?.pending_version];
+  for (const candidate of candidates) {
+    const version = record(candidate);
+    if (!version || !DRAFT_VERSIONS.has(text(version.status))) continue;
+    const settings = record(version.settings) ?? record(version.client_settings);
+    if (!settings) continue;
+    return { settings, internal: record(version.internal_settings) ?? {} };
+  }
+  return null;
+}
+
 export function matchStrictnessArgs(input: {
   sequenceId: string;
   value: MatchStrictness | null;
@@ -308,6 +374,29 @@ export function draftMatchSaveError(error: { code?: string | null; message?: str
     return message || details || "Move the contact lookup to after the fit step, then save again.";
   }
   return sequenceErrorText(error?.code, message || details || null);
+}
+
+/** Plain text for admin_set_draft_match_strictness. Hints distinguish the two 55000 cases. */
+export function draftStrictnessError(error: { code?: string | null; message?: string | null; details?: string | null; hint?: string | null } | null): string {
+  const code = error?.code || "";
+  const detail = [error?.message, error?.details, error?.hint].map((item) => item?.trim() || "").filter(Boolean).join(" ");
+  const hint = error?.hint?.trim() || "";
+  if (code === "42501") {
+    if (/aal2|mfa|authenticator/i.test(detail)) return "Confirm your authenticator, then try again.";
+    return "Sign in to continue.";
+  }
+  if (code === "22023") {
+    if (/reason/i.test(detail)) return "A reason needs at least 5 characters.";
+    return "That choice was not accepted.";
+  }
+  if (code === "P0002") return "That lead pipeline could not be found.";
+  if (code === "55000") {
+    if (hint === "pipeline_archived") return "This lead pipeline is archived.";
+    if (hint === "no_draft_version") return "This lead pipeline has no draft to change.";
+    if (/archiv/i.test(detail)) return "This lead pipeline is archived.";
+    return "This lead pipeline has no draft to change.";
+  }
+  return "That was not saved.";
 }
 
 /** Plain text for the four setter errors. No function names. */

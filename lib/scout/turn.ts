@@ -41,7 +41,7 @@ import { withCoverageSnapshot } from "@/lib/scout/v2/coverage";
 import { mirrorEmptyProfileFields } from "@/lib/scout/v2/profile-mirror";
 import { readExplicitPipelineSettings } from "@/lib/scout/v2/pipeline-settings";
 import { scoutPromptParts, withClientProfile } from "@/lib/scout/v2/prompt";
-import { continuationWelcome, withShownWelcome } from "@/lib/sequences/thread";
+import { serverContinuation, withShownWelcome } from "@/lib/sequences/thread";
 import { contextWithoutPipeline, editTargetFromContext, type PipelineContextMemory, resolvePipelineSnapshot, sessionPurpose, sessionPurposeFromList } from "@/lib/scout/v2/pipeline-context";
 import { EDIT_CONFLICT_LINE, draftVersionFromStart, prepareEditDefinition, rpcErrorText, saveEditDraft, saveRoute } from "@/lib/scout/edit-save";
 import { buildV2Tools } from "@/lib/scout/v2/tools";
@@ -338,8 +338,8 @@ type ScoutReady = {
   editVersion?: number | null;
   editVersionId?: string | null;
   editSequenceId?: string;
-  decisionNote?: string;
-  continuationLine?: string;
+  /** True when the client says the continuation welcome is on screen. The words are never taken from the client. */
+  continuationRequested?: boolean;
   jobId?: string;
   stickyPlaybook: "v1" | "v2" | null;
   draft: unknown;
@@ -352,6 +352,43 @@ type ScoutReady = {
   /** True once the client has cancelled this job. Checked before each tool. */
   cancelled?: () => Promise<boolean>;
 };
+
+/** The client may send a continuation, but only its presence matters. The words are discarded. */
+function continuationRequested(body: Record<string, unknown>): boolean {
+  const line = typeof body.continuationLine === "string" ? body.continuationLine.trim() : "";
+  const note = typeof body.decisionNote === "string" ? body.decisionNote.trim() : "";
+  return line.length > 0 || note.length > 0;
+}
+
+async function loadServerContinuation(
+  supabase: SupabaseClient,
+  input: { sequenceId: string; actAs: string | null; sessionId: string },
+) {
+  let start: unknown = null;
+  let thread: unknown = null;
+  try {
+    const started = await supabase.schema("sales").rpc("start_sequence_edit", {
+      p_sequence_id: input.sequenceId,
+      p_act_as_session: input.actAs,
+    });
+    if (!started.error) start = started.data;
+  } catch {
+    start = null;
+  }
+  try {
+    const listed = await supabase.schema("sales").rpc("scout_pipeline_thread", {
+      p_sequence_id: input.sequenceId,
+      p_limit: 20,
+      p_before: null,
+      p_scout_session_id: input.sessionId || null,
+      p_act_as_session: input.actAs,
+    });
+    if (!listed.error) thread = listed.data;
+  } catch {
+    thread = null;
+  }
+  return serverContinuation(start, thread);
+}
 
 export async function openScoutTurn(input: {
   supabase: SupabaseClient;
@@ -424,8 +461,7 @@ export async function openScoutTurn(input: {
     editVersion: typeof body.editVersion === "number" ? body.editVersion : null,
     editVersionId: typeof body.editVersionId === "string" ? body.editVersionId : null,
     editSequenceId: typeof body.editSequenceId === "string" ? body.editSequenceId : "",
-    decisionNote: typeof body.decisionNote === "string" ? body.decisionNote.slice(0, 2000) : "",
-    continuationLine: typeof body.continuationLine === "string" ? body.continuationLine.slice(0, 2000) : "",
+    continuationRequested: continuationRequested(body),
     callRequest: callRequestEnabled(input.env),
     env: input.env,
     websiteMemory: input.websiteMemory,
@@ -663,6 +699,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     versionId: editBase.versionId,
     reload: reloadEditVersion,
   } : null;
+  const editing = Boolean(ready.editSequenceId) || saveRoute(purpose) === "draft";
+  const continuation = editing && sequenceId
+    ? await loadServerContinuation(supabase, { sequenceId, actAs, sessionId: ready.sessionId })
+    : null;
   const system = playbook === "v2"
     ? scoutPromptParts({
       context: promptContextForScout,
@@ -672,13 +712,12 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       callRequest: ready.callRequest,
       shortlist,
       pipelineContext: pipelineText,
-      openChangeNote: ready.decisionNote ? guardClientText(ready.decisionNote).text : "",
+      openChangeNote: continuation?.note ? guardClientText(continuation.note).text : "",
     })
     : `${buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest })}${historyOn ? `\n\n${HISTORY_DATA_NOTE}` : ""}`;
-  const shownWelcome = ready.continuationLine?.trim()
-    || (ready.decisionNote?.trim()
-      ? continuationWelcome([], { version: null, version_id: null, decision_note: ready.decisionNote, review_reason: null, decided_at: null }).line
-      : "");
+  const shownWelcome = ready.continuationRequested && editing
+    ? (continuation?.line || serverContinuation(null, null).line)
+    : "";
   const modelMessages = withShownWelcome(
     messagesForModel(messages.length > 0 ? messages : [{ role: "user" as const, content: playbook === "v2" ? "The client has just opened Talk to Scout. Send your first message now." : OPENING }]),
     shownWelcome,

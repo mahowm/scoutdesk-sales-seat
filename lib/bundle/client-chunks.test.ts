@@ -15,6 +15,7 @@ const FORBIDDEN = [
   "NewsAPI.ai",
   "admin_set_daily_intake_limit",
   "admin_set_match_strictness",
+  "admin_set_draft_match_strictness",
   "admin_version_build_plan",
   "admin_seq_held_leads",
   "admin_sequence_queue",
