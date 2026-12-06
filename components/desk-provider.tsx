@@ -27,7 +27,7 @@ import { CLIENT_NAV, isActAsHistoryRefused, isNotAClientUser, shouldListActAsHis
 import type { MyProfile } from "@/lib/sales/types";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
-import { SeatIdentity } from "@/components/seat-identity";
+import { ClientSidebar } from "@/components/client-sidebar";
 import { Button, cx, LoadingScreen, QuietScreen } from "@/components/ui";
 import { BRAND_NAME } from "@/lib/brand";
 
@@ -382,33 +382,12 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
   return (
     <DeskContext.Provider value={value}>
       <div className="md:grid md:grid-cols-[15rem_1fr] md:min-h-screen">
-        <aside className="bg-rail text-paper md:min-h-screen">
-          <div className="flex items-center justify-between gap-3 px-4 py-3 md:block md:py-4">
-            <div>
-              <BrandLogo tone="dark" href="/today" />
-              <div className="mt-3 hidden md:block">
-                <SeatIdentity person={identity.person} role={identity.role} company={identity.company} />
-              </div>
-            </div>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                className="btn btn-ghost text-sm text-paper md:hidden"
-                aria-expanded={menuOpen}
-                onClick={() => setMenuOpen((open) => !open)}
-              >
-                {menuOpen ? "Close" : "Menu"}
-              </button>
-              <button className="btn btn-ghost text-sm text-paper md:mt-6 md:px-0" onClick={() => void signOut()}>
-                Sign out
-              </button>
-            </div>
-          </div>
-          {menuOpen ? (
-            <div className="px-4 pb-2 md:hidden">
-              <SeatIdentity person={identity.person} role={identity.role} company={identity.company} />
-            </div>
-          ) : null}
+        <ClientSidebar
+          menuOpen={menuOpen}
+          onToggleMenu={() => setMenuOpen((open) => !open)}
+          signOut={signOut}
+          identity={identity}
+        >
           <nav className={cx("gap-1 px-2 pb-3 md:block md:px-2", menuOpen ? "grid" : "hidden")}>
             {nav.map((item) => {
               const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
@@ -441,7 +420,7 @@ export function DeskProvider({ children }: { children: React.ReactNode }) {
               );
             })}
           </nav>
-        </aside>
+        </ClientSidebar>
         <div className="min-w-0">
           {banner === "acting" ? (
             <div className="sticky top-[var(--install-offset,0px)] z-20 flex flex-wrap items-center justify-between gap-2 bg-warn-bg px-3 py-2 text-sm text-warn md:px-4">
