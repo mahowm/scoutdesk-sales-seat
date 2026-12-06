@@ -81,7 +81,7 @@ export function SequenceList() {
         </div>
         {writable && clientId ? (
           <div className="flex flex-col items-end gap-2">
-            <Button type="button" onClick={() => { setManual(false); setChat(true); }}>Talk to Scout</Button>
+            <Button type="button" onClick={() => { setManual(false); setChat(true); }}>Start a new lead pipeline</Button>
             <button type="button" className="text-sm text-muted underline" onClick={() => { setChat(false); setManual(true); }}>
               Prefer to fill in a form?
             </button>
