@@ -22,6 +22,7 @@ export const SEQUENCE_RPC = {
   setLink: "set_sequence_link",
   archive: "archive_sequence",
   comment: "comment_sequence",
+  scoutThread: "scout_pipeline_thread",
   listNotifications: "list_notifications",
   markNotificationsRead: "mark_notifications_read",
   notificationCounts: "notification_counts",
@@ -116,6 +117,23 @@ export function scoutCreateSequence(supabase: SupabaseClient, session: string | 
 
 export function startSequenceEdit(supabase: SupabaseClient, session: string | null, sequenceId: string) {
   return clientCall(supabase, SEQUENCE_RPC.startEdit, { p_sequence_id: sequenceId }, session);
+}
+
+/** Staff omit act-as. A client call, or staff acting as a client, sends it. */
+export function scoutPipelineThread(
+  supabase: SupabaseClient,
+  session: string | null,
+  input: { sequenceId: string; limit?: number; before?: number | null; scoutSessionId?: string | null },
+  staff = false,
+) {
+  const args = {
+    p_sequence_id: input.sequenceId,
+    p_limit: input.limit ?? 50,
+    p_before: input.before ?? null,
+    p_scout_session_id: input.scoutSessionId ?? null,
+  };
+  if (staff && !session) return salesStaffCall(supabase, SEQUENCE_RPC.scoutThread, args);
+  return clientCall(supabase, SEQUENCE_RPC.scoutThread, args, session);
 }
 
 export function saveSequenceDraft(

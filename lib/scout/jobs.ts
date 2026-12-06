@@ -12,6 +12,7 @@ import { isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover"
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
 import { appendDraftFence } from "@/lib/scout/v2/draft";
 import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
+import { pipelineContextMemoryFrom } from "@/lib/scout/v2/pipeline-context";
 import { publicEnv } from "@/lib/supabase/env";
 
 /** The assistant text we store. Issue lines are not part of it. */
@@ -460,6 +461,7 @@ export async function executeScoutJob(input: {
     saveMemory: saveMemoryFrom(input.store),
     websiteMemory: websiteMemoryFrom(input.store),
     homeworkMemory: homeworkMemoryFrom(input.store),
+    pipelineMemory: pipelineContextMemoryFrom(input.store),
     skipRateLimit: true,
   });
   if ("status" in opened) {

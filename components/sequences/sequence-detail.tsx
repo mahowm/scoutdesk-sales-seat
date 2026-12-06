@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { useDesk } from "@/components/desk-provider";
 import { IntakeLine } from "@/components/sequences/intake-line";
+import { PipelineThread } from "@/components/sequences/pipeline-thread";
 import { SequenceCounts } from "@/components/sequences/sequence-counts";
 import { StepEditor } from "@/components/sequences/step-editor";
 import { Button, Field, Notice } from "@/components/ui";
@@ -408,6 +409,15 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
           )}
         </section>
       ) : null}
+
+      <PipelineThread
+        supabase={supabase}
+        sequenceId={card.sequence_id}
+        actAsSession={actAsSession}
+        userId={profile?.user_id || ""}
+        clientId={card.client_id}
+        phone={profile?.profile?.phone}
+      />
 
       <section className="grid gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

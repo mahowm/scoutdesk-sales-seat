@@ -224,6 +224,7 @@ export function mapRunnability(engine: unknown): StepRunnabilityInfo[] {
   const statusOf = (step: Record<string, unknown>): RunnabilityStatus | null => {
     const handledBy = typeof step.handled_by === "string" ? step.handled_by.trim() : "";
     if (handledBy === "your_team") return "runs_now";
+    if (handledBy === "nobody") return "needs_build";
     const raw = typeof step.state === "string" ? step.state.trim() : typeof step.status === "string" ? step.status.trim() : "";
     if (isRunnabilityStatus(raw)) return raw;
     if (step.runs_now === true) return "runs_now";

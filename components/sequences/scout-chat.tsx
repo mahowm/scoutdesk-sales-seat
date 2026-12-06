@@ -192,6 +192,9 @@ export function ScoutChat({
   onClose,
   onManual,
   onSaved,
+  resumeSessionId,
+  continuation,
+  editDraft,
 }: {
   supabase: SupabaseClient;
   userId: string;
@@ -201,7 +204,15 @@ export function ScoutChat({
   onClose: () => void;
   onManual: () => void;
   onSaved: () => void;
+  /** An existing chat from Continue improving. Skips opening a new one. */
+  resumeSessionId?: string;
+  /** Shown once when that chat has no messages yet. Null when the chat is being resumed. */
+  continuation?: { line: string; chips: string[] } | null;
+  /** Draft version from start_sequence_edit, so a save can name the version it expects. */
+  editDraft?: { sequenceId: string; version: number | null; versionId: string | null; decisionNote: string | null } | null;
 }) {
+  const contextVisit = useRef("");
+  if (!contextVisit.current) contextVisit.current = crypto.randomUUID();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -482,6 +493,11 @@ export function ScoutChat({
             sessionId: turnSessionId(),
             playbook: edition,
             ...(clientMsgId ? { clientMsgId } : {}),
+            ...(contextVisit.current ? { contextVisit: contextVisit.current } : {}),
+            ...(editDraft?.sequenceId ? { editSequenceId: editDraft.sequenceId } : {}),
+            ...(editDraft?.version != null ? { editVersion: editDraft.version } : {}),
+            ...(editDraft?.versionId ? { editVersionId: editDraft.versionId } : {}),
+            ...(editDraft?.decisionNote ? { decisionNote: editDraft.decisionNote } : {}),
           }),
         });
       } catch (error) {
@@ -568,21 +584,24 @@ export function ScoutChat({
     try {
     const flagBody = await fetch("/api/scout").then((response) => response.json()).catch(() => ({})) as { playbook?: string };
     const flag = flagBody.playbook === "v2" ? "v2" : "v1";
-    const opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession, flag));
-    const openResult = historyError(opened.error, opened.data);
-    if (!openResult.ok) {
-      setBanner(openResult.message);
-      if (openResult.closed) setConfirmNew(true);
-      setBusy(false);
-      setBooting(false);
-      return;
-    }
-    const id = sessionIdFromOpen(openResult.data);
+    let id = resumeSessionId || "";
     if (!id) {
-      setBanner("Scout could not open this chat.");
-      setBusy(false);
-      setBooting(false);
-      return;
+      const opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession, flag));
+      const openResult = historyError(opened.error, opened.data);
+      if (!openResult.ok) {
+        setBanner(openResult.message);
+        if (openResult.closed) setConfirmNew(true);
+        setBusy(false);
+        setBooting(false);
+        return;
+      }
+      id = sessionIdFromOpen(openResult.data) || "";
+      if (!id) {
+        setBanner("Scout could not open this chat.");
+        setBusy(false);
+        setBooting(false);
+        return;
+      }
     }
     historySession.current = id;
     const loaded = await readHistory(id);
@@ -597,9 +616,11 @@ export function ScoutChat({
     setHasMore(page.hasMore);
     setNextBefore(page.nextBefore);
     let chat = panelMessages(page);
-    const editionNow = transcriptEdition(chat) ?? flag;
+    const editionNow = transcriptEdition(chat) ?? (resumeSessionId ? "v2" : flag);
     setEdition(editionNow);
-    if (editionNow === "v2" && !chat.some((item) => item.role === "assistant" && item.content.includes(V2_LOCKED_INTRO))) {
+    if (resumeSessionId) {
+      // A continuation chat never shows the new-client opening.
+    } else if (editionNow === "v2" && !chat.some((item) => item.role === "assistant" && item.content.includes(V2_LOCKED_INTRO))) {
       const opening = v2OpeningMessage();
       await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.append, appendMessageArgs({
         sessionId: id,
@@ -784,12 +805,12 @@ export function ScoutChat({
   }, []);
 
   useEffect(() => {
-    if (historyFlag !== false || edition !== "v2") return;
+    if (resumeSessionId || historyFlag !== false || edition !== "v2") return;
     if (messages.some((item) => item.role === "assistant" && item.content.includes(V2_LOCKED_INTRO))) return;
     const next = [{ role: "assistant" as const, content: v2OpeningMessage(), suggestions: [...V2_OPENING_CHIPS] }, ...messages];
     setMessages(next);
     if (userId && clientId) localStorage.setItem(storageKey(userId, clientId), JSON.stringify(next));
-  }, [historyFlag, edition, messages, userId, clientId]);
+  }, [historyFlag, edition, messages, userId, clientId, resumeSessionId]);
 
   useEffect(() => {
     if (historyFlag === null || started.current) return;
@@ -1131,6 +1152,18 @@ export function ScoutChat({
       <div ref={scroller} className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-3" aria-live="polite">
         {intro === "loading" ? <p className="text-sm text-muted">Loading your chat…</p> : null}
         {intro === "v1" ? <p className="rounded-xl bg-card p-3 text-sm">{SCOUT_INTRO}</p> : null}
+        {continuation && messages.length === 0 ? (
+          <div>
+            <p className="whitespace-pre-wrap text-sm">{continuation.line}</p>
+            <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label="Suggested answers">
+              {continuation.chips.map((option) => (
+                <button key={option} type="button" className="btn btn-secondary text-sm" onClick={() => void sendText(option)}>
+                  {option}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
         {banner ? <p className="text-sm text-muted">{banner}</p> : null}
         {engineBlock ? <ClientChatSurface reply="" blocking={engineBlock} /> : null}
         {hasMore ? (

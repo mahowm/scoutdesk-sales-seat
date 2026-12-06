@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { PipelineThread } from "@/components/sequences/pipeline-thread";
+import { readActAsCookie } from "@/lib/act-as";
 import { useAdmin } from "@/components/admin/context";
 import { StepEditor } from "@/components/sequences/step-editor";
 import { AdminPage } from "@/components/admin/ui";
@@ -78,6 +80,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   const [reviewRaw, setReviewRaw] = useState<unknown[]>([]);
   const [diff, setDiff] = useState<DiffLine[]>([]);
   const [showSources, setShowSources] = useState(false);
+  const [tab, setTab] = useState<"review" | "chats">("review");
   const [canDecide, setCanDecide] = useState(false);
   const [own, setOwn] = useState(false);
   const [note, setNote] = useState("");
@@ -164,6 +167,14 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   return (
     <AdminPage title={title} description={refLine || "Review this version against the one that is live."}>
       <Link href="/admin/lead-pipelines" className="text-sm text-muted">All versions</Link>
+      <div className="flex gap-2" role="tablist" aria-label="Lead pipeline">
+        <button type="button" role="tab" aria-selected={tab === "review"} className={tab === "review" ? "btn btn-primary" : "btn btn-secondary"} onClick={() => setTab("review")}>Review</button>
+        <button type="button" role="tab" aria-selected={tab === "chats"} className={tab === "chats" ? "btn btn-primary" : "btn btn-secondary"} onClick={() => setTab("chats")}>Scout chats</button>
+      </div>
+      {tab === "chats" && sequenceId ? (
+        <PipelineThread supabase={supabase} sequenceId={sequenceId} actAsSession={readActAsCookie()} staff />
+      ) : null}
+      {tab === "chats" ? null : <>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {message ? <Notice tone="good">{message}</Notice> : null}
       {own ? <Notice>You submitted this. You can still approve it.</Notice> : null}
@@ -289,6 +300,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           {!gates.approve ? "You cannot approve lead pipelines." : !canDecide ? "You cannot decide this version." : "This version is not waiting for a decision."}
         </p>
       )}
+      </>}
     </AdminPage>
   );
 }

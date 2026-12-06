@@ -2,7 +2,8 @@ import type { ScoutMessage } from "@/lib/scout/limiter";
 import { EMPTY_REPLY, TIME_CAP_LINE } from "@/lib/scout/recover";
 import { SUBMIT_SEQUENCES_TOOL, type ToolUse } from "@/lib/scout/tool";
 
-export const DEFAULT_ANTHROPIC_MODEL = "claude-fable-5-2";
+/** Claude API id for Sonnet 5.5. SCOUT_LLM_MODEL overrides it. */
+export const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5";
 export const DEFAULT_OPENAI_MODEL = "gpt-4.1";
 export const ANTHROPIC_VERSION = "2026-10-21";
 export const ANTHROPIC_MAX_TOKENS = 16000;
@@ -53,9 +54,65 @@ function textFromOpenAI(body: unknown): string {
   return typeof message?.content === "string" ? message.content : "";
 }
 
+export type ScoutSystem = string | { static: string; data: string };
+
+const CACHE = { type: "ephemeral" } as const;
+
+/** Four is the provider limit: playbook, data, last tool, latest message. */
+export function systemBlocks(system: ScoutSystem): Array<{ type: "text"; text: string; cache_control: { type: "ephemeral" } }> {
+  if (typeof system === "string") {
+    return [{ type: "text", text: system, cache_control: CACHE }];
+  }
+  return [
+    { type: "text", text: system.static, cache_control: CACHE },
+    { type: "text", text: system.data, cache_control: CACHE },
+  ];
+}
+
+function withoutCache(value: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...value };
+  delete copy.cache_control;
+  return copy;
+}
+
+function withLastToolCache(tools: readonly unknown[]): unknown[] {
+  return tools.map((tool, index) => {
+    if (!tool || typeof tool !== "object") return tool;
+    const copy = withoutCache(tool as Record<string, unknown>);
+    if (index === tools.length - 1) copy.cache_control = CACHE;
+    return copy;
+  });
+}
+
+function withLatestMessageCache(messages: unknown[]): unknown[] {
+  return messages.map((message, index) => {
+    if (!message || typeof message !== "object") return message;
+    const row = { ...(message as Record<string, unknown>) };
+    const last = index === messages.length - 1;
+    row.content = last ? cacheContent(row.content) : stripContentCache(row.content);
+    return row;
+  });
+}
+
+function stripContentCache(content: unknown): unknown {
+  if (!Array.isArray(content)) return content;
+  return content.map((block) => (block && typeof block === "object" ? withoutCache(block as Record<string, unknown>) : block));
+}
+
+function cacheContent(content: unknown): unknown {
+  if (typeof content === "string") return [{ type: "text", text: content, cache_control: CACHE }];
+  if (!Array.isArray(content) || content.length === 0) return content;
+  return content.map((block, index) => {
+    if (!block || typeof block !== "object") return block;
+    const copy = withoutCache(block as Record<string, unknown>);
+    if (index === content.length - 1) copy.cache_control = CACHE;
+    return copy;
+  });
+}
+
 export function anthropicBody(input: {
   model: string;
-  system: string;
+  system: ScoutSystem;
   messages: unknown[];
   effort?: ScoutEffort | null;
   stream?: boolean;
@@ -68,18 +125,14 @@ export function anthropicBody(input: {
    */
   toolChoice?: "none" | null;
 }): Record<string, unknown> {
-  const tools = input.tools === null ? undefined : (input.tools ?? [SUBMIT_SEQUENCES_TOOL]);
+  const tools = input.tools === null ? undefined : withLastToolCache(input.tools ?? [SUBMIT_SEQUENCES_TOOL]);
   const body: Record<string, unknown> = {
     model: input.model,
     max_tokens: input.maxTokens ?? ANTHROPIC_MAX_TOKENS,
-    system: [{
-      type: "text",
-      text: input.system,
-      cache_control: { type: "ephemeral" },
-    }],
+    system: systemBlocks(input.system),
     ...(tools ? { tools } : {}),
     ...(input.toolChoice === "none" ? { tool_choice: { type: "none" } } : {}),
-    messages: input.messages,
+    messages: withLatestMessageCache(input.messages),
     stream: input.stream !== false,
   };
   if (input.effort) body.output_config = { effort: input.effort };
@@ -114,6 +167,9 @@ export class AnthropicMessageReader {
   text = "";
   stopReason: string | null = null;
   outputTokens: number | null = null;
+  inputTokens: number | null = null;
+  cacheCreationTokens: number | null = null;
+  cacheReadTokens: number | null = null;
   readonly blockCounts: Record<string, number> = {};
 
   constructor(private readonly onText?: (delta: string) => void) {}
@@ -190,13 +246,13 @@ export class AnthropicMessageReader {
       const delta = event.delta && typeof event.delta === "object" ? event.delta as Record<string, unknown> : {};
       if (typeof delta.stop_reason === "string") this.stopReason = delta.stop_reason;
       const usage = event.usage && typeof event.usage === "object" ? event.usage as Record<string, unknown> : {};
-      if (typeof usage.output_tokens === "number") this.outputTokens = usage.output_tokens;
+      this.readUsage(usage);
       return;
     }
     if (event.type === "message_start") {
       const message = event.message && typeof event.message === "object" ? event.message as Record<string, unknown> : {};
       const usage = message.usage && typeof message.usage === "object" ? message.usage as Record<string, unknown> : {};
-      if (typeof usage.output_tokens === "number") this.outputTokens = usage.output_tokens;
+      this.readUsage(usage);
       return;
     }
     if (event.type === "message_stop") this.sealOpenTools();
@@ -237,25 +293,42 @@ export class AnthropicMessageReader {
   private sealOpenTools() {
     for (const index of [...this.blocks.keys()]) this.seal(index);
   }
+
+  readUsage(usage: Record<string, unknown>) {
+    if (typeof usage.output_tokens === "number") this.outputTokens = usage.output_tokens;
+    if (typeof usage.input_tokens === "number") this.inputTokens = usage.input_tokens;
+    if (typeof usage.cache_creation_input_tokens === "number") this.cacheCreationTokens = usage.cache_creation_input_tokens;
+    if (typeof usage.cache_read_input_tokens === "number") this.cacheReadTokens = usage.cache_read_input_tokens;
+  }
 }
 
 export type AnthropicRoundMeta = {
   stopReason: string | null;
   outputTokens: number | null;
+  inputTokens: number | null;
+  cacheCreationTokens: number | null;
+  cacheReadTokens: number | null;
   blocks: Record<string, number>;
 };
 
 function metaFrom(reader: AnthropicMessageReader): AnthropicRoundMeta {
-  return { stopReason: reader.stopReason, outputTokens: reader.outputTokens, blocks: { ...reader.blockCounts } };
+  return {
+    stopReason: reader.stopReason,
+    outputTokens: reader.outputTokens,
+    inputTokens: reader.inputTokens,
+    cacheCreationTokens: reader.cacheCreationTokens,
+    cacheReadTokens: reader.cacheReadTokens,
+    blocks: { ...reader.blockCounts },
+  };
 }
 
 export async function readAnthropicMessage(response: Response, onText?: (delta: string) => void, onBytes?: () => void): Promise<{ blocks: Block[]; tools: ToolUse[]; text: string; meta: AnthropicRoundMeta }> {
   const type = response.headers.get("content-type") || "";
   if (!type.includes("text/event-stream")) {
-    const body = await response.json() as { content?: Block[]; stop_reason?: unknown; usage?: { output_tokens?: unknown } };
+    const body = await response.json() as { content?: Block[]; stop_reason?: unknown; usage?: Record<string, unknown> };
     const reader = new AnthropicMessageReader(onText);
     if (typeof body.stop_reason === "string") reader.stopReason = body.stop_reason;
-    if (typeof body.usage?.output_tokens === "number") reader.outputTokens = body.usage.output_tokens;
+    if (body.usage && typeof body.usage === "object") reader.readUsage(body.usage);
     for (const [index, block] of (body.content ?? []).entries()) {
       const kind = block.type || "unknown";
       reader.blockCounts[kind] = (reader.blockCounts[kind] ?? 0) + 1;
@@ -295,7 +368,7 @@ export async function readAnthropicMessage(response: Response, onText?: (delta: 
 async function postAnthropic(input: {
   apiKey: string;
   model: string;
-  system: string;
+  system: ScoutSystem;
   messages: unknown[];
   effort?: ScoutEffort | null;
   fetchImpl: FetchImpl;
@@ -528,7 +601,7 @@ export async function completeScout(input: {
   provider: "anthropic" | "openai";
   apiKey: string;
   model: string;
-  system: string;
+  system: ScoutSystem;
   messages: ScoutMessage[];
   effort?: ScoutEffort | null;
   fetchImpl?: FetchImpl;
@@ -565,6 +638,7 @@ export async function completeScout(input: {
     const outOfTime = () => input.signal?.aborted === true || deadlineAt - now() < MIN_CALL_MS;
     const roundLog: RoundLog[] = [];
     const toolMs: Array<{ name: string; ms: number }> = [];
+    const usage = { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
     let finish = "round_budget";
     for (let round = 0; round < TOOL_ROUND_LIMIT; round += 1) {
       if (input.signal?.aborted) {
@@ -654,6 +728,10 @@ export async function completeScout(input: {
         watchdog.stop();
         input.signal?.removeEventListener("abort", stopForTurn);
       }
+      usage.input_tokens += turn.meta.inputTokens ?? 0;
+      usage.cache_creation_input_tokens += turn.meta.cacheCreationTokens ?? 0;
+      usage.cache_read_input_tokens += turn.meta.cacheReadTokens ?? 0;
+      usage.output_tokens += turn.meta.outputTokens ?? 0;
       roundLog.push({
         tools: turn.tools.map((tool) => tool.name),
         text_len: turn.text.trim().length,
@@ -759,6 +837,7 @@ export async function completeScout(input: {
       blocks: roundLog.map((item) => item.blocks ?? {}),
       aborted: roundLog.filter((item) => item.aborted).map((item) => ({ aborted: true, elapsed: item.elapsed })),
       tool_ms: toolMs,
+      usage,
       finish,
       ...(roundLog.some((item) => item.empty_reason) ? { empty_reason: roundLog.flatMap((item) => item.empty_reason ? [item.empty_reason] : []) } : {}),
       text_len: lastText.trim().length,
@@ -773,7 +852,7 @@ export async function completeScout(input: {
     },
     body: JSON.stringify({
       model: input.model,
-      messages: [{ role: "system", content: input.system }, ...messages],
+      messages: [{ role: "system", content: typeof input.system === "string" ? input.system : `${input.system.static}\n\n${input.system.data}` }, ...messages],
     }),
   });
   if (!response.ok) {

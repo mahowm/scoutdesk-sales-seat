@@ -1,0 +1,137 @@
+import type { HandoffSequence } from "@/lib/scout/handoff";
+
+/**
+ * The client line when a colleague saved the draft between our read and our write.
+ * The engine code stays in the staff log.
+ */
+export const EDIT_CONFLICT_LINE = "Someone else just changed this lead pipeline. Refresh the page, then send it again.";
+
+/** A new chat still creates a lead pipeline. Only an edit chat saves the existing draft. */
+export function saveRoute(purpose: string | null): "draft" | "create" {
+  return purpose === "edit_sequence" ? "draft" : "create";
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+/**
+ * The edit save replaces the whole draft. Explicit pipeline settings are
+ * copied on so a missing strictness, intake or insolvency key is not cleared.
+ * Links are not part of this call. A failed signal lookup leaves `internal`
+ * off, which keeps the sources already stored on the step.
+ */
+export function prepareEditDefinition(entry: HandoffSequence, options: {
+  explicit?: Record<string, unknown> | null;
+  signalsResolved: boolean;
+}): HandoffSequence {
+  const copy: HandoffSequence = { ...entry };
+  delete copy.linked_ref;
+  delete copy.link_kind;
+  delete copy.link_back;
+  delete copy.linked_sequence;
+  const settings = { ...(asRecord(copy.settings) ?? {}) };
+  const pipeline = { ...(asRecord(settings.pipeline_settings) ?? {}), ...(options.explicit ?? {}) };
+  settings.pipeline_settings = pipeline;
+  copy.settings = settings;
+  if (!options.signalsResolved && Array.isArray(copy.steps)) {
+    copy.steps = copy.steps.map((step) => {
+      if (!step || typeof step !== "object") return step;
+      const row = { ...(step as Record<string, unknown>) };
+      delete row.internal;
+      return row;
+    });
+  }
+  return copy;
+}
+
+/** p_definition is the handoff entry itself. There is no sequences wrapper. */
+export function editDraftArgs(input: {
+  entry: HandoffSequence;
+  sequenceId: string;
+  expectedVersion: number;
+  actAs: string | null;
+}): Record<string, unknown> {
+  const text = (value: unknown) => (typeof value === "string" ? value : null);
+  return {
+    p_sequence_id: input.sequenceId,
+    p_definition: input.entry,
+    p_expected_version: input.expectedVersion,
+    p_change_summary: text(input.entry.change_summary),
+    p_name: text(input.entry.name),
+    p_client_label: text(input.entry.client_label),
+    p_audience_summary: text(input.entry.audience_summary),
+    p_act_as_session: input.actAs,
+  };
+}
+
+export function isVersionConflict(error: { code?: string | null; message?: string | null } | null): boolean {
+  if (!error) return false;
+  const code = error.code || "";
+  const message = error.message || "";
+  return code === "PT409" || code === "409" || /\bPT409\b/.test(message);
+}
+
+type RpcError = { code?: string | null; message?: string | null } | null;
+type Rpc = (name: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: RpcError }>;
+
+export function versionIdFromSave(data: unknown, fallback: string | null): string {
+  const row = data && typeof data === "object" && !Array.isArray(data) ? data as Record<string, unknown> : null;
+  return typeof row?.version_id === "string" && row.version_id ? row.version_id : (fallback || "");
+}
+
+/** The draft version returned by start_sequence_edit. That is p_expected_version. */
+export function draftVersionFromStart(data: unknown): { expectedVersion: number; versionId: string | null } | null {
+  const row = asRecord(data);
+  if (!row || typeof row.version !== "number") return null;
+  return {
+    expectedVersion: row.version,
+    versionId: typeof row.version_id === "string" && row.version_id ? row.version_id : null,
+  };
+}
+
+/**
+ * save_sequence_draft, then the caller submits that version. A PT409 means the
+ * expected version is stale: the caller refetches it with start_sequence_edit
+ * and tries once more. A second conflict is the plain line, with no engine code.
+ */
+export async function saveEditDraft(
+  rpc: Rpc,
+  input: {
+    entry: HandoffSequence;
+    sequenceId: string;
+    expectedVersion: number;
+    versionId: string | null;
+    actAs: string | null;
+    reload: () => Promise<{ expectedVersion: number; versionId: string | null } | null>;
+  },
+): Promise<{ data: unknown; versionId: string; conflict: boolean; error: string | null }> {
+  let expected = input.expectedVersion;
+  let fallback = input.versionId;
+  let saved = await rpc("save_sequence_draft", editDraftArgs({
+    entry: input.entry,
+    sequenceId: input.sequenceId,
+    expectedVersion: expected,
+    actAs: input.actAs,
+  }));
+  if (isVersionConflict(saved.error)) {
+    const next = await input.reload();
+    if (!next) return { data: null, versionId: "", conflict: true, error: EDIT_CONFLICT_LINE };
+    expected = next.expectedVersion;
+    fallback = next.versionId;
+    saved = await rpc("save_sequence_draft", editDraftArgs({
+      entry: input.entry,
+      sequenceId: input.sequenceId,
+      expectedVersion: expected,
+      actAs: input.actAs,
+    }));
+  }
+  if (isVersionConflict(saved.error)) return { data: saved.data, versionId: "", conflict: true, error: EDIT_CONFLICT_LINE };
+  if (saved.error) {
+    const message = saved.error.message?.trim() || "The lead pipeline was not saved.";
+    return { data: saved.data, versionId: "", conflict: false, error: message };
+  }
+  const versionId = versionIdFromSave(saved.data, fallback);
+  if (!versionId) return { data: saved.data, versionId: "", conflict: false, error: "The lead pipeline was not saved." };
+  return { data: saved.data, versionId, conflict: false, error: null };
+}

@@ -456,10 +456,12 @@ test("homework is cached for the chat and a search counts for the session", asyn
     const body = JSON.parse(String(init?.body)) as { messages: Array<{ content: unknown }> };
     const last = body.messages[body.messages.length - 1];
     if (last && Array.isArray(last.content)) {
-      const block = last.content[0] as { content?: string };
-      const parsed = JSON.parse(block.content || "{}") as { note?: string };
-      if (parsed.note) notes.push(parsed.note);
-      return new Response(JSON.stringify({ content: [{ type: "text", text: "Noted." }] }), { headers: { "content-type": "application/json" } });
+      const block = last.content.find((item) => item && typeof item === "object" && (item as { type?: string }).type === "tool_result") as { content?: string } | undefined;
+      if (block) {
+        const parsed = JSON.parse(block.content || "{}") as { note?: string };
+        if (parsed.note) notes.push(parsed.note);
+        return new Response(JSON.stringify({ content: [{ type: "text", text: "Noted." }] }), { headers: { "content-type": "application/json" } });
+      }
     }
     return new Response(JSON.stringify({
       content: [{ type: "tool_use", id: "toolu_search", name: "search_signals", input: { query: "new care home opening" } }],

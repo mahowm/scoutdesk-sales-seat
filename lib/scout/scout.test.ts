@@ -100,7 +100,7 @@ test("a missing model key is a 503 that offers the form", () => {
   assert.equal(ready.missing, false);
   if (!ready.missing && !ready.stub) {
     assert.equal(ready.provider, "anthropic");
-    assert.equal(ready.model, "claude-fable-5-2");
+    assert.equal(ready.model, "claude-sonnet-5-5");
     assert.equal(ready.effort, null);
   }
   const chosen = readScoutLlm({ SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_MODEL: "claude-opus-5-5", SCOUT_LLM_EFFORT: "high" });
