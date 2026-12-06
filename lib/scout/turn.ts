@@ -42,8 +42,8 @@ import { mirrorEmptyProfileFields } from "@/lib/scout/v2/profile-mirror";
 import { readExplicitPipelineSettings } from "@/lib/scout/v2/pipeline-settings";
 import { scoutPromptParts, withClientProfile } from "@/lib/scout/v2/prompt";
 import { serverContinuation, withShownWelcome } from "@/lib/sequences/thread";
-import { contextWithoutPipeline, editTargetFromContext, type PipelineContextMemory, resolvePipelineSnapshot, sessionPurpose, sessionPurposeFromList } from "@/lib/scout/v2/pipeline-context";
-import { EDIT_CONFLICT_LINE, draftVersionFromStart, prepareEditDefinition, rpcErrorText, saveEditDraft, saveRoute } from "@/lib/scout/edit-save";
+import { contextWithoutPipeline, editTargetFromContext, pipelineNameFromContext, type PipelineContextMemory, resolvePipelineSnapshot, sessionPurpose, sessionPurposeFromList } from "@/lib/scout/v2/pipeline-context";
+import { EDIT_CONFLICT_LINE, draftVersionFromStart, prepareEditDefinition, retainPipelineName, rpcErrorText, saveEditDraft, saveRoute } from "@/lib/scout/edit-save";
 import { handoffSaveIssue, internalSettingsShapeRejected, logRejectedInternalField, saveIssueForModel } from "@/lib/scout/v2/submit";
 import { buildV2Tools } from "@/lib/scout/v2/tools";
 import { getServerSeqVocabulary } from "@/lib/scout/v2/provider-fallback";
@@ -284,7 +284,6 @@ async function saveHandoff(
     if (!versionId) submitted = false;
     else pending.push({ versionId, payload });
   }
-  if (beforeSubmit && saved.length > 0) await beforeSubmit(saved);
   for (const item of pending) {
     const submit = (versionId: string) => supabase.schema("sales").rpc("submit_sequence_for_approval", {
       p_version_id: versionId,
@@ -323,6 +322,7 @@ async function saveHandoff(
       warnings.push(...plainRpcStrings(sent.data));
     }
   }
+  if (beforeSubmit && saved.length > 0 && submitted && !submitError) await beforeSubmit(saved);
   return { saved, submitted, warnings, submitError, runnability };
 }
 
@@ -350,6 +350,22 @@ type ScoutReady = {
   /** True when the client says the continuation welcome is on screen. The words are never taken from the client. */
   continuationRequested?: boolean;
   jobId?: string;
+  /** Marks the job done, then stores the assistant row. Set only for a background job. */
+  settleReply?: (input: {
+    content: string;
+    suggestions?: string[];
+    job: {
+      status: "done";
+      phase: "done";
+      reply: string;
+      suggestions?: string[];
+      handoff?: boolean;
+      manual?: boolean;
+      sequences?: Array<{ ref: string; label: string; steps: string[] }>;
+      draft?: ScoutDraft | null;
+      playbook?: "v1" | "v2";
+    };
+  }) => Promise<void>;
   stickyPlaybook: "v1" | "v2" | null;
   draft: unknown;
   playbook?: "v1" | "v2";
@@ -736,14 +752,39 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   let lastDefinition: HandoffSequence | null = homework?.sequence ?? null;
   const rememberReply = async (rows: Array<{ ref: string; label: string; steps: string[] }>) => {
     if (!attachSession || !ready.jobId) return;
+    const line = playbook === "v2" ? V2_SAVED_LINE : savedReviewConfirmation(rows);
+    const split = splitSuggestions(line);
+    const content = appendDraftFence(split.reply, liveDraft);
+    const job = {
+      status: "done" as const,
+      phase: "done" as const,
+      reply: split.reply,
+      suggestions: split.suggestions,
+      handoff: true,
+      manual: false,
+      sequences: rows,
+      draft: liveDraft,
+      playbook,
+    };
+    if (ready.settleReply) {
+      await ready.settleReply({ content, suggestions: split.suggestions, job });
+      return;
+    }
     await recordAssistantTurn({
       supabase,
       sessionId: attachSession,
       actAs,
       clientMsgId: assistantClientMsgId(ready.jobId),
-      content: appendDraftFence(playbook === "v2" ? V2_SAVED_LINE : savedReviewConfirmation(rows), liveDraft),
-      suggestions: [],
+      content,
+      suggestions: split.suggestions,
     });
+  };
+  const clientSaid = messages.filter((item) => item.role === "user").map((item) => item.content).join("\n");
+  const keepExistingName = (sequence: HandoffSequence): HandoffSequence => {
+    if (!editing) return sequence;
+    const existing = pipelineNameFromContext(promptContextForScout);
+    if (!existing) return sequence;
+    return retainPipelineName(sequence, existing, clientSaid);
   };
 
   if (ready.sessionId && ready.saveMemory && isBuildIntent(ready.latestUser)) {
@@ -862,7 +903,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           if (playbook === "v2" && tool.name === "update_draft") {
             if (await ready.cancelled?.()) return { ok: false, shown: false, error: "cancelled" };
             const prior = lastDefinition;
-            const sequence = mergeDraftPatch(prior, draftSequence(tool.input));
+            const sequence = keepExistingName(mergeDraftPatch(prior, draftSequence(tool.input)));
             const priorRules = asRecord(asRecord(prior?.settings)?.qualification_rules);
             const priorSpec = asRecord(priorRules?.list_spec) ?? homework?.listSpec ?? null;
             const preview = await loadStepRunnability(supabase, sequence, actAs);
@@ -990,6 +1031,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             if (saveRoute(purpose) === "draft") {
               prepared = prepareEditDefinition(prepared, { explicit: explicitSettings, signalsResolved: resolved.available });
             }
+            prepared = keepExistingName(prepared);
             sequences[0] = prepared;
             savePreview = await loadStepRunnability(supabase, sequences[0], actAs);
           }

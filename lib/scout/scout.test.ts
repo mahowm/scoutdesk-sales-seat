@@ -692,6 +692,69 @@ test("the job is done before the history row is written", async () => {
   assert.equal(statusWhenHistory, "done");
 });
 
+test("a save and send marks the job done before the history row", async () => {
+  const store = memoryStore();
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  const statuses: Array<string | undefined> = [];
+  await executeScoutJob({
+    jobId: "job-send",
+    accessToken: "token",
+    body: { messages: [], clientId: "c1", sessionId },
+    store,
+    env: {
+      SCOUT_HISTORY_ENABLED: "true",
+      SCOUT_LLM_API_KEY: "test-key",
+      NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co",
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon",
+    },
+    fetchImpl: async () => new Response(JSON.stringify({
+      content: [{
+        type: "tool_use",
+        id: "toolu_send",
+        name: "submit_sequences",
+        input: { sequences: [{ name: "Roof owners", client_label: "Roof owners", steps: [{ client_label: "Hiring" }] }] },
+      }],
+    }), { headers: { "content-type": "application/json" } }),
+    supabase: {
+      auth: { getUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) },
+      schema() {
+        return {
+          rpc: async (name: string) => {
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") {
+              return {
+                data: {
+                  client: { website: null },
+                  history: { messages: [{ message_id: 1, role: "user", content: "Yes, send that", suggestions: null, client_msg_id: "22222222-2222-4222-8222-222222222222" }], has_more: false },
+                },
+                error: null,
+              };
+            }
+            if (name === "scout_create_sequence") return { data: { ref: "SEQ-1", version_id: "ver-1" }, error: null };
+            if (name === "submit_sequence_for_approval") return { data: { applied: true }, error: null };
+            if (name === "scout_get_messages") {
+              return {
+                data: { messages: [{ message_id: 1, role: "user", content: "Yes, send that", suggestions: null, client_msg_id: "22222222-2222-4222-8222-222222222222" }], has_more: false },
+                error: null,
+              };
+            }
+            if (name === "scout_append_message") {
+              const job = await store.get(jobKey("user-1", "job-send")) as { status?: string; phase?: string } | null;
+              statuses.push(job?.status);
+              return { data: { applied: true }, error: null };
+            }
+            return { data: null, error: null };
+          },
+        };
+      },
+    } as never,
+  });
+  assert.deepEqual(statuses, ["done", "done"]);
+  const job = await readScoutJob(store, "user-1", "job-send");
+  assert.equal(job?.status, "done");
+  assert.equal(job?.phase, "done");
+});
+
 test("a job write failure is logged without the reply", async () => {
   const lines: string[] = [];
   const original = console.error;

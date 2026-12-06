@@ -14,7 +14,7 @@ import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
 import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge, staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { capRefusalNote, industryShortlist, resolveSignalIds, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
 import { alignHandoff, applySignalResolution, clientVisibleStep, coerceInternalSettings, contactOrderRejected, dedupeStepSources, handoffSaveIssue, jsonValueType, logRejectedInternalField, placeContactsAfterQualify, saveIssueForModel, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
-import { saveEditDraft } from "@/lib/scout/edit-save";
+import { retainPipelineName, saveEditDraft } from "@/lib/scout/edit-save";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
 import { laneLabel, stepTypeLabel } from "@/lib/sequences/model";
 
@@ -207,6 +207,7 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.match(prompt, /direct answer to the question|answer to that question/);
   assert.match(prompt, /I'll add more/);
   assert.match(prompt, /client's own words/);
+  assert.match(prompt, /Change either one only when the client asks to rename the lead pipeline and says the new name/);
   assert.match(prompt, /UK B2B firms/);
   assert.equal(prompt.includes("Tell me more"), false);
   assert.match(prompt, /ScoutDesk/);
@@ -311,7 +312,16 @@ test("a typical v2 handoff coerces source notes and copies source refs before sa
   assert.equal("gone" in coerced, false);
   assert.deepEqual(coerced.kept, { already: true });
   assert.equal(handoffSaveIssue({ internal_settings: coerced }), null);
-  assert.equal(handoffSaveIssue({ internal_settings: { readiness: secret } }), "internal_settings.readiness must be a JSON object or array.");
+  assert.equal(handoffSaveIssue({ internal_settings: { readiness: secret } }), "internal_settings.readiness must be a JSON object.");
+  assert.equal(handoffSaveIssue({ internal_settings: { readiness: ["s1"] } }), "internal_settings.readiness must be a JSON object.");
+  assert.equal(handoffSaveIssue({ internal_settings: { source_notes: ["one note"] } }), null);
+  assert.equal(handoffSaveIssue({ internal_settings: { scout_rationale: ["because"] } }), null);
+  assert.deepEqual(coerceInternalSettings({ readiness: ["s1", "s2"], source_notes: ["kept"], scout_rationale: [{ note: "kept" }] }), {
+    readiness: { items: ["s1", "s2"] },
+    source_notes: ["kept"],
+    scout_rationale: [{ note: "kept" }],
+  });
+  assert.equal(saveIssueForModel("internal_settings.readiness must be a JSON object"), "Fix before saving: internal_settings.readiness must be a JSON object");
   assert.equal(jsonValueType(secret), "number");
   const lines: string[] = [];
   const original = console.error;
@@ -365,6 +375,85 @@ test("a typical v2 handoff coerces source notes and copies source refs before sa
   assert.deepEqual(logged, ["internal_settings.source_notes type=number", "internal_settings.source_notes type=object"]);
   assert.equal(logged.join(" ").includes(String(secret)), false);
   assert.equal(logged.join(" ").includes("already an object"), false);
+});
+
+test("an edit keeps the lead pipeline name unless the client says the new one", async () => {
+  const stored = { name: "Care homes needing a new cleaning service", clientLabel: "Care homes needing a new cleaning service" };
+  const renamed = { name: "Care homes after a poor inspection", client_label: "Care homes after a poor inspection" };
+  assert.equal(retainPipelineName(renamed, stored, "Yes, send that").client_label, stored.clientLabel);
+  assert.equal(retainPipelineName(renamed, stored, "Please rename it to Care homes after a poor inspection").client_label, renamed.client_label);
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const supabase = {
+    schema: () => ({
+      rpc: async (name: string, args: Record<string, unknown> = {}) => {
+        calls.push({ name, args });
+        if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+        if (name === "scout_get_context") {
+          return {
+            data: {
+              client: { website: null },
+              purpose: "edit_sequence",
+              pipeline_context: {
+                sequence: { sequence_id: "seq-1", name: stored.name, client_label: stored.clientLabel },
+                structure: { latest: { version: 2, version_id: "ver-2" } },
+              },
+              history: { messages: [{ message_id: 1, role: "user", content: "Yes, send that", suggestions: null, client_msg_id: "22222222-2222-4222-8222-222222222222" }], has_more: false },
+            },
+            error: null,
+          };
+        }
+        if (name === "save_sequence_draft") return { data: { version_id: "ver-3", ref: "SEQ-1" }, error: null };
+        if (name === "submit_sequence_for_approval") return { data: { applied: true }, error: null };
+        return { data: null, error: null };
+      },
+    }),
+  } as never;
+  const shared = {
+    supabase,
+    userId: "rename-user",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    body: { messages: [], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
+  };
+  let drafts = 0;
+  const shown = await runScoutTurn({
+    ...shared,
+    fetchImpl: async () => {
+      drafts += 1;
+      if (drafts > 1) return new Response(JSON.stringify({ content: [{ type: "text", text: "Here is the draft." }] }), { headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify({
+        content: [{
+          type: "tool_use",
+          id: "toolu_draft",
+          name: "update_draft",
+          input: { ...renamed, audience_summary: "Care homes", steps: [{ key: "s1", lane: "buying_moments", type: "signal", client_label: "Poor inspection" }] },
+        }],
+      }), { headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(shown.body.draft?.name, stored.clientLabel);
+  const saved = await runScoutTurn({
+    ...shared,
+    fetchImpl: async () => new Response(JSON.stringify({
+      content: [{
+        type: "tool_use",
+        id: "toolu_send",
+        name: "submit_sequences",
+        input: {
+          sequences: [{
+            ...renamed,
+            audience_summary: "Care homes",
+            settings: { start_mode: "event_led" },
+            steps: [{ key: "s1", lane: "buying_moments", type: "signal", client_label: "Poor inspection" }],
+          }],
+        },
+      }],
+    }), { headers: { "content-type": "application/json" } }),
+  });
+  const draft = calls.find((item) => item.name === "save_sequence_draft");
+  assert.equal(draft?.args.p_client_label, stored.clientLabel);
+  assert.equal(draft?.args.p_name, stored.name);
+  assert.equal(saved.body.handoff, true);
 });
 
 test("an edit submit sends the coerced note and a 22023 shape error stays fixable", async () => {

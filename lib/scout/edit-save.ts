@@ -7,6 +7,31 @@ import { handoffSaveIssue, internalSettingsShapeRejected, logRejectedInternalFie
  */
 export const EDIT_CONFLICT_LINE = "Someone else just changed this lead pipeline. Refresh the page, then send it again.";
 
+/**
+ * An edit keeps the stored name unless the client said the new one.
+ * A step label or a tidier phrase from Scout is not a rename.
+ */
+export function retainPipelineName(
+  entry: HandoffSequence,
+  existing: { name: string; clientLabel: string },
+  clientSaid: string,
+): HandoffSequence {
+  const next: HandoffSequence = { ...entry };
+  const said = clientSaid.toLowerCase();
+  const choose = (proposed: unknown, stored: string): string | undefined => {
+    const kept = stored.trim();
+    const incoming = typeof proposed === "string" ? proposed.trim() : "";
+    if (!kept) return incoming || undefined;
+    if (incoming && incoming.toLowerCase() !== kept.toLowerCase() && incoming.length >= 3 && said.includes(incoming.toLowerCase())) return incoming;
+    return kept;
+  };
+  const name = choose(next.name, existing.name);
+  const label = choose(next.client_label, existing.clientLabel);
+  if (name) next.name = name;
+  if (label) next.client_label = label;
+  return next;
+}
+
 /** A new chat still creates a lead pipeline. Only an edit chat saves the existing draft. */
 export function saveRoute(purpose: string | null): "draft" | "create" {
   return purpose === "edit_sequence" ? "draft" : "create";

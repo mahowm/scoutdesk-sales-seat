@@ -343,6 +343,7 @@ export function coerceInternalSettings(value: unknown): unknown {
     const item = next[field];
     if (isNoteScalar(item)) next[field] = { note: String(item) };
   }
+  if (Array.isArray(next.readiness)) next.readiness = { items: next.readiness };
   if (typeof next.open_questions === "string") next.open_questions = [next.open_questions];
   return next;
 }
@@ -362,11 +363,17 @@ export function logRejectedInternalField(sequence: HandoffSequence, message: str
   console.error(`internal_settings.${field} type=${jsonValueType(internal[field])}`);
 }
 
-/** What would make the engine reject the payload before it is sent. */
+function isJsonObject(value: unknown): boolean {
+  return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** What would make seq_check_settings reject the payload before it is sent. */
 export function handoffSaveIssue(sequence: HandoffSequence): string | null {
   const internal = asRecord(sequence.internal_settings);
   if (!internal) return null;
-  for (const field of NOTE_FIELDS) {
+  const readiness = internal.readiness;
+  if (readiness != null && !isJsonObject(readiness)) return "internal_settings.readiness must be a JSON object.";
+  for (const field of ["source_notes", "scout_rationale"] as const) {
     const value = internal[field];
     if (value != null && typeof value !== "object") return `internal_settings.${field} must be a JSON object or array.`;
   }
@@ -375,7 +382,7 @@ export function handoffSaveIssue(sequence: HandoffSequence): string | null {
 
 /** A 22023 from seq_check_settings about the shape of internal_settings. The model can repair it. */
 export function internalSettingsShapeRejected(message: string): boolean {
-  return /internal_settings\.[a-z0-9_]+ must be a JSON object or array/i.test(message);
+  return /internal_settings\.[a-z0-9_]+ must be a JSON object(?: or array)?/i.test(message);
 }
 
 /** Contact order and internal_settings shape are fixed in the same turn. Other failures stay failures. */

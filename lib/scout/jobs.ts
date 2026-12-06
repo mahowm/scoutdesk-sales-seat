@@ -8,6 +8,7 @@ import { TIME_CAP_REPLY } from "@/lib/scout/llm";
 import { stripForClient } from "@/lib/scout/vendor-redact";
 import { splitSuggestions } from "@/lib/scout/suggestions";
 import { assistantClientMsgId, getMessagesArgs, parseMessagePage, recordAssistantTurn, SCOUT_HISTORY_RPC, scoutHistoryEnabled } from "@/lib/scout/history";
+import { settleAssistantReply } from "@/lib/scout/settle-reply";
 import { EMPTY_REPLY, isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover";
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
 import { appendDraftFence } from "@/lib/scout/v2/draft";
@@ -465,6 +466,19 @@ export async function executeScoutJob(input: {
   }, 1_000);
   writer = createJobWriter(store, key, userId, noteCancel, seeCancel);
   const jobWriter = writer;
+  const stillOpen = async () => {
+    try {
+      const latest = await input.store.get(key) as ScoutJob | null;
+      return !latest?.cancelled && !jobWriter.sealed;
+    } catch {
+      return false;
+    }
+  };
+  const settleReply = (job: Partial<ScoutJob>, record?: () => Promise<{ ok: boolean; code?: string | null }>) => settleAssistantReply({
+    finish: () => jobWriter.terminal(job),
+    stillOpen,
+    record,
+  });
 
   const opened = await openScoutTurn({
     supabase,
@@ -489,6 +503,17 @@ export async function executeScoutJob(input: {
     return;
   }
   opened.jobId = input.jobId;
+  opened.settleReply = async ({ content, suggestions, job }) => {
+    if (!scoutHistoryEnabled(env) || !opened.sessionId) return;
+    await settleReply(job, () => recordAssistantTurn({
+      supabase,
+      sessionId: opened.sessionId,
+      actAs: opened.actAs,
+      clientMsgId: assistantClientMsgId(input.jobId),
+      content,
+      suggestions,
+    }));
+  };
   opened.deadlineAt = clock.deadlineAt;
   opened.signal = controller.signal;
   opened.cancelled = async () => {
@@ -542,19 +567,8 @@ export async function executeScoutJob(input: {
   const saved = sequences.length > 0 && !result.body.blocking;
   const split = splitSuggestions(stripForClient(result.body.reply || (saved ? savedReviewConfirmation(sequences) : result.body.error || "")));
   const storedReply = split.reply;
-  await writer.terminal({
-    status: saved || result.status === 200 ? "done" : "error",
-    phase: "done",
-    reply: split.reply,
-    suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
-    error: saved ? undefined : result.body.error,
-    manual: saved ? false : result.body.manual,
-    handoff: saved ? true : result.body.handoff,
-    playbook: opened.playbook,
-    sequences: result.body.sequences,
-    draft: result.body.draft ?? null,
-    ...(result.body.blocking ? { blocking: result.body.blocking } : {}),
-  });
+  const suggestions = result.body.suggestions?.length ? result.body.suggestions : split.suggestions;
+  let record: (() => Promise<{ ok: boolean; code?: string | null }>) | undefined;
   if (scoutHistoryEnabled(env) && opened.sessionId && storedReply && !isFailedReply(storedReply)) {
     const loaded = await supabase.schema("sales").rpc(
       SCOUT_HISTORY_RPC.get,
@@ -563,19 +577,29 @@ export async function executeScoutJob(input: {
     const stored = loaded.error ? null : parseMessagePage(loaded.data).messages;
     const mayStore = stored ? shouldPersistAssistantReply(stored, storedReply) : true;
     if (mayStore) {
-      const latest = await store.get(key) as ScoutJob | null;
-      if (latest?.cancelled || writer.sealed) return;
-      const recorded = await recordAssistantTurn({
+      record = () => recordAssistantTurn({
         supabase,
         sessionId: opened.sessionId,
         actAs: opened.actAs,
         clientMsgId: assistantClientMsgId(input.jobId),
         content: storedAssistantContent(storedReply, result.body.draft ?? null),
-        suggestions: result.body.suggestions?.length ? result.body.suggestions : split.suggestions,
+        suggestions,
       });
-      if (!recorded.ok) console.error(`scout history append failed: ${String(recorded.code || "unknown").slice(0, 40)}`);
     }
   }
+  await settleReply({
+    status: saved || result.status === 200 ? "done" : "error",
+    phase: "done",
+    reply: split.reply,
+    suggestions,
+    error: saved ? undefined : result.body.error,
+    manual: saved ? false : result.body.manual,
+    handoff: saved ? true : result.body.handoff,
+    playbook: opened.playbook,
+    sequences: result.body.sequences,
+    draft: result.body.draft ?? null,
+    ...(result.body.blocking ? { blocking: result.body.blocking } : {}),
+  }, record);
   } finally {
     clearTimeout(watchdog);
     if (cancelTimer) clearInterval(cancelTimer);
