@@ -7,11 +7,11 @@ import {
   applyLabelReplace,
   contentHashFromConflict,
   emptyEditState,
+  normaliseOutgoingOp,
   proposeSequenceEdits,
   submitSequenceEdits,
   validateEditOps,
   type EditOp,
-  type Rpc,
 } from "@/lib/scout/v2/edit-ops";
 import { fallbackPipelineFull, loadEditMaterials, loadScoutPipelineClientView, pipelineAsBuiltText, redactSourceNames } from "@/lib/scout/v2/pipeline-full";
 import { scoutPromptParts } from "@/lib/scout/v2/prompt";
@@ -46,14 +46,40 @@ test("a remove or a cleared source needs a reason, and staff fields are refused 
   assert.match(strict.issues.join(" "), /strict is not available/);
   const sourced = validateEditOps({
     change_summary: "Other sources",
-    ops: [{ op: "replace", key: "m_inspection", signal_ids: ["sig_new"], reason: "Use the other feed." }],
+    ops: [{ op: "replace", key: "m_inspection", sources: { directory_codes: ["src_new"] }, reason: "Use the other feed." }],
   });
   assert.equal(sourced.issues.length, 0);
   const stripped = validateEditOps({
     change_summary: "Drop a source",
-    ops: [{ op: "replace", key: "m_inspection", signal_ids: [] }],
+    ops: [{ op: "replace", key: "m_inspection", sources: { directory_codes: [] } }],
   });
   assert.match(stripped.issues.join(" "), /reason/);
+  const staffReplace = validateEditOps({
+    change_summary: "Change the role",
+    ops: [{ op: "replace", key: "m_inspection", internal: { role: "main", signal_ids: ["sig_new"] } }],
+  });
+  assert.match(staffReplace.issues.join(" "), /directory sources/);
+  const added = validateEditOps({
+    change_summary: "Add a moment",
+    ops: [{
+      op: "add",
+      lane: "buying_moments",
+      step: {
+        key: "s_new",
+        type: "signal",
+        client_label: "New contract won",
+        internal: { role: "main", signal_ids: ["sig_new"], audience: { description: "Care providers" } },
+      },
+    }],
+  });
+  assert.equal(added.issues.length, 0);
+  assert.deepEqual((added.ops[0].step as { internal: unknown }).internal, { role: "main", signal_ids: ["sig_new"], audience: { description: "Care providers" } });
+  const sent = normaliseOutgoingOp(sourced.ops[0]);
+  assert.deepEqual(sent.sources, { directory_codes: ["src_new"] });
+  assert.equal("internal" in sent, false);
+  assert.equal("signal_ids" in sent, false);
+  const sentAdd = normaliseOutgoingOp(added.ops[0]);
+  assert.deepEqual((sentAdd.step as { internal: unknown }).internal, { role: "main", signal_ids: ["sig_new"], audience: { description: "Care providers" } });
   const named = validateEditOps({
     change_summary: "Rename a step",
     ops: [{ op: "replace", key: "s_award", client_label: "Care register notice" }],
@@ -91,6 +117,34 @@ test("a dry run that returns ok false does not store the change, and a real appl
   assert.equal(saved.forModel.submitted, true);
   assert.equal(saved.state.pendingOps.length, 0);
   assert.equal(contentHashFromConflict({ details: "hash-9", hint: "" }), "hash-9");
+});
+
+test("a stale dry run retries once with the content_hash from the response", async () => {
+  const hashes: string[] = [];
+  const outcome = await proposeSequenceEdits({
+    rpc: async (_name, args) => {
+      hashes.push(String(args.p_expected_hash));
+      if (args.p_expected_hash === "hash-1") {
+        return {
+          data: {
+            ok: false,
+            content_hash: "hash-2",
+            errors: [{ sqlstate: "PT409", message: "stale hash", hint: "current_content_hash=hash-2", op_index: 1 }],
+            error: { sqlstate: "PT409", message: "stale hash" },
+          },
+          error: null,
+        };
+      }
+      return { data: { ok: true, actions: [], steps: [], unexplained_removals: [], content_hash: "hash-2" }, error: null };
+    },
+    state: emptyEditState("seq-1", "ver-1", "hash-1"),
+    actAs: null,
+    toolInput: { change_summary: "Clearer email", ops: [{ op: "replace", key: "r_email", client_label: "Intro email" }] },
+  });
+  assert.deepEqual(hashes, ["hash-1", "hash-2"]);
+  assert.equal(outcome.forModel.ok, true);
+  assert.equal(outcome.state.contentHash, "hash-2");
+  assert.equal(outcome.state.pendingOps.length, 1);
 });
 
 test("a second PT409 keeps the pending changes and says the pipeline changed", async () => {
@@ -165,13 +219,15 @@ test("a missing client view falls back, and a refused start never calls it", asy
   assert.match(refused.blocked || "", /can't open this lead pipeline/);
   assert.equal(refusedCalls.includes("scout_pipeline_client_view"), false);
   const present = await loadScoutPipelineClientView({
-    schema: () => ({ rpc: async () => ({ data: { steps: [{ key: "s_award", source_kinds: ["directory"], state: "runs_now" }], redacted: ["internal", "source names"], version_id: "ver-1", content_hash: "hash-1" }, error: null }) }),
+    schema: () => ({ rpc: async () => ({ data: { steps: [{ key: "s_award", source_kinds: ["directory"], source_count: 1, sources: [{ category: "Public contracts", status: "connected" }], state: "runs_now", required: true, runs_now: true }], coverage: { level: "good" }, readiness_status: "ready", redacted: ["internal", "source names"], version_id: "ver-1", content_hash: "hash-1" }, error: null }) }),
   }, { sequenceId: "seq-1", actAs: "act-1" });
   assert.equal(present.ok, true);
   if (present.ok) {
     const built = pipelineAsBuiltText(present.view);
     assert.match(built.text, /Redacted: internal, source names/);
     assert.match(built.text, /source_kinds/);
+    assert.match(built.text, /Public contracts/);
+    assert.match(built.text, /readiness_status/);
     assert.equal(built.text.includes("content_hash"), false);
   }
 });

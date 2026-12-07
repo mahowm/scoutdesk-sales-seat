@@ -17,7 +17,8 @@ export const FULL_SAVE_ISSUE = "That action is not available while improving a s
 
 const LANES = new Set(["buying_moments", "get_to_know_them", "good_fit", "reach_out"]);
 const OPS = new Set(["add", "replace", "remove", "move", "set_setting", "unset_setting", "set_meta"]);
-const SOURCE_FIELDS = new Set(["signal_ids", "custom_sources", "directory_codes", "directory_sources", "source_kinds", "sources"]);
+/** A replace may send only these. A key that is omitted is left as it is. An add is not limited to them. */
+const REPLACE_SOURCE_KEYS = ["directory_source_ids", "directory_codes", "providers", "custom_sources"] as const;
 const KEY_PATTERN = /^[A-Za-z0-9_-]{1,40}$/;
 const MATCH = new Set<string>(SCOUT_MATCH_STRICTNESS);
 const STATES = new Set(["runs_now", "pending_connect", "needs_build"]);
@@ -76,11 +77,16 @@ function emptyValue(value: unknown): boolean {
   return false;
 }
 
+function sourceBags(op: EditOp): Record<string, unknown>[] {
+  return [op, asRecord(op.sources), asRecord(op.internal), asRecord(asRecord(op.step)?.internal)].filter(Boolean) as Record<string, unknown>[];
+}
+
 function sourceRemoved(op: EditOp): boolean {
-  const bags = [op, asRecord(op.internal), asRecord(asRecord(op.step)?.internal)].filter(Boolean) as Record<string, unknown>[];
-  for (const bag of bags) {
-    for (const key of SOURCE_FIELDS) {
-      if (key in bag && Array.isArray(bag[key]) && bag[key].length === 0) return true;
+  if (text(op.op) === "replace") {
+    for (const bag of sourceBags(op)) {
+      for (const key of REPLACE_SOURCE_KEYS) {
+        if (key in bag && Array.isArray(bag[key]) && bag[key].length === 0) return true;
+      }
     }
   }
   const path = pathOf(op.path).join(".").toLowerCase();
@@ -110,16 +116,43 @@ function settingPathIssue(path: string[]): string | null {
   return null;
 }
 
-function internalSourceIssue(internal: unknown, replace: boolean): string | null {
-  const row = asRecord(internal);
-  if (!row) return internal == null ? null : "Sources have to be an object.";
+function replaceSourceIssue(value: unknown): string | null {
+  const row = asRecord(value);
+  if (!row) return value == null ? null : "Sources have to be an object.";
+  const allowed = new Set<string>(REPLACE_SOURCE_KEYS);
   for (const key of Object.keys(row)) {
-    if (!SOURCE_FIELDS.has(key)) return replace
-      ? "A replace can only change the wording, the client's settings, or the sources."
-      : "A new step can only name signal ids and custom sources.";
+    if (!allowed.has(key)) return "A replace can only change directory sources, provider codes, or custom sources. Anything else stays as it is.";
   }
-  if (Array.isArray(row.providers) && row.providers.length) return "Do not name a provider. Use a plain description.";
   return null;
+}
+
+function pickReplaceSources(bag: Record<string, unknown> | null): Record<string, unknown> {
+  if (!bag) return {};
+  const next: Record<string, unknown> = {};
+  for (const key of REPLACE_SOURCE_KEYS) {
+    if (key in bag) next[key] = bag[key];
+  }
+  return next;
+}
+
+/**
+ * A replace sends only the source lists that were named. An add is left as the
+ * model wrote it, including role, signal_ids and audience.
+ */
+export function normaliseOutgoingOp(op: EditOp): EditOp {
+  if (text(op.op) !== "replace") return op;
+  const sources = {
+    ...pickReplaceSources(asRecord(op.internal)),
+    ...pickReplaceSources(asRecord(op.sources)),
+    ...pickReplaceSources(op),
+  };
+  const next: EditOp = { op: "replace", key: text(op.key) };
+  if (text(op.client_label)) next.client_label = text(op.client_label);
+  if (op.client_settings_merge !== undefined) next.client_settings_merge = op.client_settings_merge;
+  if (op.client_settings_replace !== undefined) next.client_settings_replace = op.client_settings_replace;
+  if (text(op.reason)) next.reason = text(op.reason);
+  if (Object.keys(sources).length) next.sources = sources;
+  return next;
 }
 
 /** Portal checks before any engine call. Plain issues, no RPC. */
@@ -154,8 +187,10 @@ export function validateEditOps(input: unknown, options: { vocabulary?: SeqVocab
     if (kind === "replace") {
       if (op.type != null || op.lane != null || op.step != null) issues.push("A replace cannot change the type or the lane.");
       if (!text(op.key)) issues.push("A replace needs the step key.");
-      const internalIssue = internalSourceIssue(op.internal, true);
-      if (internalIssue) issues.push(internalIssue);
+      const allowed = new Set<string>(["op", "key", "client_label", "client_settings_merge", "client_settings_replace", "reason", "sources", "internal", ...REPLACE_SOURCE_KEYS]);
+      if (Object.keys(op).some((key) => !allowed.has(key))) issues.push("A replace can only change the label, the client settings, or the source lists.");
+      const sourceIssue = replaceSourceIssue(op.sources) || replaceSourceIssue(op.internal);
+      if (sourceIssue) issues.push(sourceIssue);
     }
     if (kind === "add") {
       const step = asRecord(op.step);
@@ -165,8 +200,6 @@ export function validateEditOps(input: unknown, options: { vocabulary?: SeqVocab
       if (!LANES.has(text(op.lane))) issues.push("A new step needs a lane.");
       const key = text(step?.key);
       if (key && !KEY_PATTERN.test(key)) issues.push("A step key uses letters, digits, _ or -.");
-      const internalIssue = internalSourceIssue(step?.internal, false);
-      if (internalIssue) issues.push(internalIssue);
     }
     if (kind === "remove" && !text(op.key)) issues.push("A removal needs the step key.");
     if (kind === "move" && !text(op.key)) issues.push("A move needs the step key.");
@@ -187,6 +220,23 @@ export function validateEditOps(input: unknown, options: { vocabulary?: SeqVocab
     issues.push("Turning insolvency off needs the insolvency step removed, with the client's reason.");
   }
   return { issues, ops, summary, startOver: root.start_over === true };
+}
+
+/** A dry run comes back as {ok:false, errors:[...], error} and does not raise. */
+export function dryRunFailure(data: unknown): { issue: string; hash: string | null; stale: boolean } | null {
+  const row = asRecord(data);
+  if (!row || row.ok !== false) return null;
+  const listed = Array.isArray(row.errors) ? row.errors : [];
+  const first = asRecord(listed[0]) ?? asRecord(row.error) ?? {};
+  const sqlstate = text(first.sqlstate);
+  const message = text(first.message);
+  const hash = text(row.content_hash);
+  const stale = sqlstate === "PT409" || sqlstate === "409" || /\bPT409\b|content_hash|stale hash/i.test(message);
+  return {
+    issue: plainApplyIssue({ message, details: text(first.detail) || text(first.hint) }, "That change could not be checked."),
+    hash: hash || null,
+    stale,
+  };
 }
 
 export function plainApplyIssue(error: { message?: string | null; details?: string | null } | null, fallback = NOT_SAVED_LINE): string {
@@ -304,20 +354,16 @@ export function draftFromEditSteps(steps: unknown, name = ""): ScoutDraft | null
 }
 
 function opsWithSources(ops: EditOp[], resolved: SignalLookup): EditOp[] {
-  const steps = ops.map((op) => asRecord(op.step) ?? { ...op, type: "signal", client_label: text(op.client_label) || "Step" });
+  const steps = ops.map((op) => asRecord(op.step) ?? { key: op.key, type: "signal", client_label: text(op.client_label) || "Step" });
   const applied = applySignalResolution({ steps }, resolved);
   const nextSteps = Array.isArray(applied.steps) ? applied.steps : steps;
   return ops.map((op, index) => {
+    if (text(op.op) !== "add") return op;
     const step = asRecord(nextSteps[index]);
     if (!step) return op;
     const sourced = ensureInsolvencySources({ steps: [step] });
     const done = asRecord(Array.isArray(sourced.steps) ? sourced.steps[0] : null) ?? step;
-    if (op.op === "add") return { ...op, step: done };
-    if (op.op === "replace") {
-      const internal = asRecord(done.internal);
-      return internal ? { ...op, internal } : op;
-    }
-    return op;
+    return { ...op, step: done };
   });
 }
 
@@ -358,20 +404,34 @@ export async function proposeSequenceEdits(input: {
     return { state: input.state, forModel: { ok: false, issues }, draft: null, opCount: checked.ops.length, issueCount: issues.length };
   }
   const resolved = input.lookup ? await attachResolvedSources(checked.ops, input.lookup) : checked.ops;
-  const candidate = checked.startOver ? resolved : [...input.state.pendingOps, ...resolved];
-  const applied = await input.rpc("apply_sequence_edits", applyEditArgs({
+  const candidate = (checked.startOver ? resolved : [...input.state.pendingOps, ...resolved]).map(normaliseOutgoingOp);
+  const runDry = (hash: string) => input.rpc("apply_sequence_edits", applyEditArgs({
     versionId: input.state.versionId,
     ops: candidate,
-    hash: input.state.contentHash,
+    hash,
     summary: checked.summary,
     dryRun: true,
     actAs: input.actAs,
   }));
+  let hash = input.state.contentHash;
+  let applied = await runDry(hash);
+  let failure = applied.error ? null : dryRunFailure(applied.data);
+  if (!applied.error && failure?.stale && failure.hash && failure.hash !== hash) {
+    hash = failure.hash;
+    applied = await runDry(hash);
+    failure = applied.error ? null : dryRunFailure(applied.data);
+  }
   const body = asRecord(applied.data);
-  if (applied.error || !body || body.ok === false) {
+  if (applied.error || failure || !body || body.ok === false) {
     const error = applied.error ?? asRecord(body?.error);
-    const issues = [plainApplyIssue(error, "That change could not be checked.")];
-    return { state: input.state, forModel: { ok: false, issues }, draft: null, opCount: candidate.length, issueCount: issues.length };
+    const issues = [failure?.issue || plainApplyIssue(error, "That change could not be checked.")];
+    return {
+      state: { ...input.state, contentHash: hash },
+      forModel: { ok: false, issues },
+      draft: null,
+      opCount: candidate.length,
+      issueCount: issues.length,
+    };
   }
   const viewed = modelViewFromEngine(applied.data, candidate.length);
   if (viewed.warnings.length) console.error(`scout_edit_ops_warning count=${viewed.warnings.length}`);
@@ -382,7 +442,7 @@ export async function proposeSequenceEdits(input: {
     const issues = [...(viewed.forModel.issues as string[]), ...(insolvency ? [insolvency] : [])];
     return { state: input.state, forModel: { ...viewed.forModel, ok: false, issues }, draft: null, opCount: candidate.length, issueCount: issues.length };
   }
-  const state: EditChatState = { ...input.state, pendingOps: candidate, changeSummary: checked.summary, lastResult: viewed.forModel, stale: false };
+  const state: EditChatState = { ...input.state, contentHash: hash, pendingOps: candidate, changeSummary: checked.summary, lastResult: viewed.forModel, stale: false };
   return { state, forModel: viewed.forModel, draft: draftFromEditSteps(viewed.forModel.steps), opCount: candidate.length, issueCount: 0 };
 }
 

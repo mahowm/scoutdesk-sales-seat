@@ -72,35 +72,36 @@ export function sourceNamesIn(view: unknown): string[] {
   return [...names];
 }
 
-function neutralWord(type: string): string {
-  if (type === "find_contacts") return "contact lookup";
-  if (type === "company_check") return "company check";
-  return "lookup";
+function clientSources(value: unknown): Array<{ category: string; status: string }> {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const source = asRecord(item);
+    if (!source) return [];
+    const category = text(source.category);
+    const status = text(source.status);
+    if (!category && !status) return [];
+    return [{ category, status }];
+  });
 }
 
-function cleanStep(step: unknown, keepSources: boolean): Record<string, unknown> | null {
+function cleanStep(step: unknown): Record<string, unknown> | null {
   const row = asRecord(step);
   if (!row) return null;
-  const type = text(row.type) || text(row.step_type);
   const next: Record<string, unknown> = {
     key: text(row.key) || text(row.step_key),
     lane: text(row.lane),
-    type,
+    type: text(row.type) || text(row.step_type),
     client_label: text(row.client_label) || text(row.label),
   };
   if (row.client_settings && typeof row.client_settings === "object") next.client_settings = row.client_settings;
+  const sources = clientSources(row.sources);
+  if (sources.length) next.sources = sources;
+  if (typeof row.source_count === "number") next.source_count = row.source_count;
   if (Array.isArray(row.source_kinds)) next.source_kinds = row.source_kinds;
   const state = text(row.state);
   if (state === "runs_now" || state === "pending_connect" || state === "needs_build") next.state = state;
-  if (keepSources) {
-    const sources = Array.isArray(row.directory_sources) ? row.directory_sources.flatMap((item) => {
-      const source = asRecord(item);
-      const name = text(source?.name);
-      return name ? [{ name }] : [];
-    }) : [];
-    if (sources.length) next.directory_sources = sources;
-    if (row.providers != null) next.providers = [neutralWord(type)];
-  }
+  if (typeof row.required === "boolean") next.required = row.required;
+  if (typeof row.runs_now === "boolean") next.runs_now = row.runs_now;
   return next;
 }
 
@@ -127,7 +128,7 @@ export function fallbackPipelineFull(context: unknown): unknown {
   const latest = asRecord(asRecord(pipeline?.structure)?.latest);
   const rawSteps = Array.isArray(latest?.steps) ? latest.steps : Array.isArray(sequence?.steps) ? sequence.steps : [];
   const steps = rawSteps.flatMap((step) => {
-    const cleaned = cleanStep(step, false);
+    const cleaned = cleanStep(step);
     return cleaned ? [cleaned] : [];
   });
   const settings = asRecord(sequence?.settings) ?? asRecord(latest?.settings);
@@ -145,17 +146,21 @@ export function fallbackPipelineFull(context: unknown): unknown {
   };
 }
 
-/** Staff prompt text. Directory names from a real full view stay. Provider products do not. */
+/** Prompt text from the client view. Source names and ids are already gone. */
 export function pipelineAsBuiltText(view: unknown, max = PIPELINE_FULL_MAX): { text: string; truncated: boolean; omitted: string[] } {
   const row = asRecord(view) ?? {};
-  const keepSources = row.source !== "client_definition";
   const steps = (Array.isArray(row.steps) ? row.steps : []).flatMap((step) => {
-    const cleaned = cleanStep(step, keepSources);
+    const cleaned = cleanStep(step);
     return cleaned ? [cleaned] : [];
   });
+  const limited = asRecord(row.internal_settings);
+  const coverage = row.coverage ?? limited?.coverage;
+  const readiness = row.readiness_status ?? limited?.readiness_status;
   const body: Record<string, unknown> = {
     steps,
     ...(row.settings ? { settings: dropSensitive(row.settings) } : {}),
+    ...(coverage != null ? { coverage } : {}),
+    ...(readiness != null ? { readiness_status: readiness } : {}),
   };
   const redacted = Array.isArray(row.redacted) ? row.redacted.filter((item): item is string => typeof item === "string") : [];
   const omitted = Array.isArray(row.omitted) ? row.omitted.filter((item): item is string => typeof item === "string") : [];
