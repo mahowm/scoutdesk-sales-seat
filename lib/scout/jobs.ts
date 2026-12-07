@@ -1,6 +1,7 @@
 import { getStore } from "@netlify/blobs";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { supabaseWithSignal } from "@/lib/scout/abort";
+import { ScoutCallTimeout, SCOUT_TIMEOUT_LINE } from "@/lib/scout/statement-retry";
 import { turnClock, TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
 import { hashJobId } from "@/lib/scout/log-id";
 import { saveMemoryFrom, websiteMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
@@ -554,13 +555,14 @@ export async function executeScoutJob(input: {
         }).catch(() => undefined);
       },
     });
-  } catch {
+  } catch (err) {
+    const timedOut = err instanceof ScoutCallTimeout;
     await writer.terminal({
       status: "error",
       phase: "done",
-      error: STALE_JOB_ERROR,
+      error: timedOut ? SCOUT_TIMEOUT_LINE : STALE_JOB_ERROR,
       manual: true,
-      reply: STALE_JOB_ERROR,
+      reply: timedOut ? SCOUT_TIMEOUT_LINE : STALE_JOB_ERROR,
     });
     return;
   }

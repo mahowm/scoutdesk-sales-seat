@@ -3,6 +3,7 @@ import sampleHandoff from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
 import { clientStepLabels, extractHandoff, handoffPayloads, type HandoffSequence } from "@/lib/scout/handoff";
 import { scoutHttpError } from "@/lib/scout/http";
 import { supabaseWithSignal } from "@/lib/scout/abort";
+import { ScoutCallTimeout, SCOUT_TIMEOUT_LINE } from "@/lib/scout/statement-retry";
 import { TURN_BUDGET_MS } from "@/lib/scout/deadline";
 import { completeScout, readScoutLlm, TIME_CAP_REPLY, type FetchImpl } from "@/lib/scout/llm";
 import { hashJobId } from "@/lib/scout/log-id";
@@ -405,7 +406,8 @@ async function loadServerContinuation(
     });
     if (started.error) return { ...serverContinuation(null, thread), start: null, startError: started.error };
     start = started.data;
-  } catch {
+  } catch (err) {
+    if (err instanceof ScoutCallTimeout) throw err;
     return { ...serverContinuation(null, null), start: null, startError: { message: "unavailable" } };
   }
   try {
@@ -417,7 +419,8 @@ async function loadServerContinuation(
       p_act_as_session: input.actAs,
     });
     if (!listed.error) thread = listed.data;
-  } catch {
+  } catch (err) {
+    if (err instanceof ScoutCallTimeout) throw err;
     thread = null;
   }
   return { ...serverContinuation(start, thread), start, startError: null as { code?: string | null; message?: string | null } | null };
@@ -452,7 +455,16 @@ export async function openScoutTurn(input: {
   }
 
   const actAs = typeof body.actAsSession === "string" && body.actAsSession ? body.actAsSession : null;
-  const profileCall = await input.supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
+  const supabase = supabaseWithSignal(input.supabase);
+  let profileCall: { data: unknown; error: { message?: string } | null };
+  try {
+    profileCall = await supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
+  } catch (err) {
+    if (err instanceof ScoutCallTimeout) {
+      return { status: 200, body: { reply: SCOUT_TIMEOUT_LINE, error: SCOUT_TIMEOUT_LINE, manual: true } };
+    }
+    throw err;
+  }
   if (profileCall.error) return { status: 403, body: { error: "This sign-in cannot open Scout.", manual: true } };
   const profileRow = asRecord(asRecord(profileCall.data)?.profile);
   const profile = {
@@ -479,7 +491,7 @@ export async function openScoutTurn(input: {
     return { status: 422, body: { error: "Scout could not find this chat. Close it and start again.", manual: true } };
   }
   return {
-    supabase: input.supabase,
+    supabase,
     userId: input.userId,
     clientId,
     actAs,
@@ -507,25 +519,39 @@ export async function openScoutTurn(input: {
   };
 }
 
-/** Metadata only. sales.scout_log_tool_call(p_session_id, p_tool, p_meta, p_act_as_session). A failed log must not stop the draft. */
+type ToolLogDetail = {
+  shown: boolean;
+  issue_count: number;
+  blocking_count: number;
+  ops?: Array<{ kind: string; reason: boolean }>;
+  outcome?: "applied" | "conflict_replayed";
+  batch_id?: string | null;
+  version_id?: string | null;
+};
+
+/** Metadata only. The database stores the name as log.<tool>, so the caller passes the bare name. */
 async function recordDraftTool(
   supabase: SupabaseClient,
   sessionId: string,
   actAs: string | null,
-  detail: { shown: boolean; issue_count: number; blocking_count: number },
+  detail: ToolLogDetail,
   tool = "update_draft",
 ) {
   if (!isScoutSessionId(sessionId)) return;
-  const meta = {
+  const meta: Record<string, unknown> = {
     shown: detail.shown === true,
     issue_count: Number.isFinite(detail.issue_count) ? detail.issue_count : 0,
     blocking_count: Number.isFinite(detail.blocking_count) ? detail.blocking_count : 0,
   };
+  if (detail.ops?.length) meta.ops = detail.ops.slice(0, 40);
+  if (detail.outcome) meta.outcome = detail.outcome;
+  if (detail.batch_id) meta.batch_id = detail.batch_id;
+  if (detail.version_id) meta.version_id = detail.version_id;
   if (JSON.stringify(meta).length > 2048) return;
   try {
     const { error } = await supabase.schema("sales").rpc("scout_log_tool_call", {
       p_session_id: sessionId,
-      p_tool: tool,
+      p_tool: tool.replace(/^log\./, ""),
       p_meta: meta,
       p_act_as_session: actAs,
     });
@@ -537,6 +563,17 @@ async function recordDraftTool(
 }
 
 export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Promise<ScoutTurnResult> {
+  try {
+  return await finishScoutTurnBody(ready, hooks);
+  } catch (err) {
+    if (err instanceof ScoutCallTimeout) {
+      return { status: 200, body: { reply: SCOUT_TIMEOUT_LINE, error: SCOUT_TIMEOUT_LINE, manual: true } };
+    }
+    throw err;
+  }
+}
+
+async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promise<ScoutTurnResult> {
   const deadlineAt = ready.deadlineAt ?? Date.now() + TURN_BUDGET_MS;
   const supabase = supabaseWithSignal(ready.supabase, ready.signal);
   const { clientId, actAs, llm } = ready;
@@ -568,7 +605,8 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         p_limit: 20,
       });
       if (!listed.error) listedSessions = listed.data;
-    } catch {
+    } catch (err) {
+      if (err instanceof ScoutCallTimeout) throw err;
       listedSessions = null;
     }
   };
@@ -613,7 +651,8 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         p_client_id: clientId,
         p_act_as_session: actAs,
       });
-    } catch {
+    } catch (err) {
+      if (err instanceof ScoutCallTimeout) throw err;
       // The chat still continues if the website could not be stored.
     }
   }
@@ -1096,11 +1135,16 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               }
               if (Date.now() <= deadlineAt) {
                 await Promise.race([
-                  recordDraftTool(supabase, ready.sessionId, actAs, { shown: Boolean(proposed.draft), issue_count: proposed.issueCount, blocking_count: 0 }, "log.propose_edits"),
+                  recordDraftTool(supabase, ready.sessionId, actAs, {
+                    shown: Boolean(proposed.draft),
+                    issue_count: proposed.issueCount,
+                    blocking_count: 0,
+                    ops: proposed.opLog,
+                  }, "propose_edits"),
                   new Promise((resolve) => setTimeout(resolve, 4000)),
                 ]);
               }
-              console.info(JSON.stringify({ event: "scout_tool", kind: "log.propose_edits", op_count: proposed.opCount, ok: proposed.forModel.ok === true, issue_count: proposed.issueCount }));
+              console.info(JSON.stringify({ event: "scout_tool", kind: "propose_edits", op_count: proposed.opCount, ok: proposed.forModel.ok === true, issue_count: proposed.issueCount }));
               return proposed.forModel;
             }
             const submitted = await submitSequenceEdits({
@@ -1123,6 +1167,19 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
               },
             });
             await keepEdit(submitted.state);
+            if (submitted.submitLog && Date.now() <= deadlineAt) {
+              await Promise.race([
+                recordDraftTool(supabase, ready.sessionId, actAs, {
+                  shown: submitted.saved,
+                  issue_count: submitted.saved ? 0 : 1,
+                  blocking_count: 0,
+                  outcome: submitted.submitLog.outcome,
+                  batch_id: submitted.submitLog.batchId,
+                  version_id: submitted.submitLog.versionId,
+                }, "submit_edits"),
+                new Promise((resolve) => setTimeout(resolve, 4000)),
+              ]);
+            }
             if (submitted.saved) {
               savedBox.current = { saved: [{ ref: "", label: "Lead pipeline", steps: [] }], submitted: true, duplicate: false };
               blocking = null;
@@ -1256,7 +1313,8 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
           }
         },
       });
-  } catch {
+  } catch (err) {
+    if (err instanceof ScoutCallTimeout) throw err;
     await closeResearch(industryState.key, industryState.set);
     if (saveRefused) {
       return { status: 200, body: withEngine(withSuggestions(saveRefused, { handoff: false, manual: true })) };
@@ -1360,7 +1418,8 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         sequences: saved.saved,
       }),
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof ScoutCallTimeout) throw err;
     return {
       status: 200,
       body: withSuggestions(`${withoutUnsavedClaims(stripForClient(extracted.visible), false)}\n\nScout could not save that lead pipeline. You can fill in the form instead.`.trim(), {

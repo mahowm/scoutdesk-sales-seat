@@ -6,6 +6,7 @@ import {
   applyEditArgs,
   applyLabelReplace,
   contentHashFromConflict,
+  editOpLog,
   emptyEditState,
   modelViewFromEngine,
   normaliseOutgoingOp,
@@ -19,6 +20,16 @@ import { scoutPromptParts } from "@/lib/scout/v2/prompt";
 import { toolsForScoutChat } from "@/lib/scout/v2/tools";
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
+
+test("a dry run records each op kind and whether it had a reason", () => {
+  assert.deepEqual(editOpLog([
+    { op: "replace", key: "r_email", client_label: "Intro" },
+    { op: "remove", key: "r_call", reason: "We never phone." },
+  ]), [
+    { kind: "replace", reason: false },
+    { kind: "remove", reason: true },
+  ]);
+});
 
 test("a settings-only change is an object, and its keys reach Scout", () => {
   const empty = modelViewFromEngine({ ok: true, settings_changed: {}, actions: [], steps: [] }, 1);
@@ -183,6 +194,37 @@ test("a second PT409 keeps the pending changes and says the pipeline changed", a
   assert.ok(applies >= 2);
 });
 
+test("a conflict that then applies is logged as replayed, with the batch and version", async () => {
+  let applies = 0;
+  const saved = await submitSequenceEdits({
+    rpc: async (name, args) => {
+      if (name === "submit_sequence_for_approval") return { data: { applied: true }, error: null };
+      if (name !== "apply_sequence_edits") return { data: null, error: null };
+      applies += 1;
+      if (applies === 1) return { data: null, error: { code: "PT409", message: "stale", details: "hash-9", hint: null } };
+      return {
+        data: {
+          ok: true,
+          version_id: "ver-9",
+          content_hash: "hash-9",
+          batch_id: "batch-9",
+          actions: [],
+          steps: [],
+          settings_changed: {},
+          dry_run: args.p_dry_run === true,
+        },
+        error: null,
+      };
+    },
+    state: { ...emptyEditState("seq-1", "ver-1", "hash-1"), pendingOps: [{ op: "replace", key: "r_email", reason: "Clearer label" }], changeSummary: "Clearer" },
+    actAs: null,
+  });
+  assert.equal(saved.saved, true);
+  assert.equal(saved.submitLog?.outcome, "conflict_replayed");
+  assert.equal(saved.submitLog?.batchId, "batch-9");
+  assert.equal(saved.submitLog?.versionId, "ver-9");
+});
+
 test("already applied still submits once", async () => {
   const calls: string[] = [];
   const saved = await submitSequenceEdits({
@@ -195,6 +237,9 @@ test("already applied still submits once", async () => {
     actAs: null,
   });
   assert.equal(saved.saved, true);
+  assert.equal(saved.submitLog?.outcome, "applied");
+  assert.equal(saved.submitLog?.versionId, "ver-4");
+  assert.equal(saved.submitLog?.batchId, null);
   assert.deepEqual(calls, ["apply_sequence_edits", "submit_sequence_for_approval"]);
   assert.equal(applyEditArgs({ versionId: "ver-4", ops: [], hash: "hash-4", summary: "Rename", dryRun: true, actAs: null }).p_dry_run, true);
 });
@@ -422,6 +467,9 @@ test("an edit chat sends one op through apply_sequence_edits and never a full de
   assert.equal(names.includes("scout_pipeline_client_view"), true);
   assert.equal(names.includes("scout_pipeline_full"), false);
   const applied = calls.filter((item) => item.name === "apply_sequence_edits");
+  const logged = calls.find((item) => item.name === "scout_log_tool_call");
+  assert.equal(logged?.args.p_tool, "propose_edits");
+  assert.deepEqual((logged?.args.p_meta as { ops?: unknown }).ops, [{ kind: "replace", reason: false }]);
   assert.equal(applied.length, 1);
   assert.equal(applied[0].args.p_dry_run, true);
   assert.equal(applied[0].args.p_expected_hash, "hash-1");

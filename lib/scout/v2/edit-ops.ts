@@ -394,6 +394,17 @@ export function emptyEditState(sequenceId: string, versionId = "", contentHash =
   return { sequenceId, versionId, contentHash, pendingOps: [], changeSummary: "", lastResult: null, stale: false };
 }
 
+/** Kind and whether a reason was sent. The words of the reason stay out of the log. */
+export function editOpLog(ops: EditOp[]): Array<{ kind: string; reason: boolean }> {
+  return ops.slice(0, 40).map((op) => ({ kind: text(op.op).slice(0, 32), reason: text(op.reason).length > 0 }));
+}
+
+export type SubmitLog = {
+  outcome: "applied" | "conflict_replayed";
+  batchId: string | null;
+  versionId: string;
+};
+
 export async function proposeSequenceEdits(input: {
   rpc: Rpc;
   state: EditChatState;
@@ -402,11 +413,12 @@ export async function proposeSequenceEdits(input: {
   vocabulary?: SeqVocabulary;
   sourceNames?: string[];
   lookup?: (ids: string[]) => Promise<SignalLookup>;
-}): Promise<{ state: EditChatState; forModel: Record<string, unknown>; draft: ScoutDraft | null; opCount: number; issueCount: number }> {
+}): Promise<{ state: EditChatState; forModel: Record<string, unknown>; draft: ScoutDraft | null; opCount: number; issueCount: number; opLog: Array<{ kind: string; reason: boolean }> }> {
   const checked = validateEditOps(input.toolInput, { vocabulary: input.vocabulary, sourceNames: input.sourceNames });
+  const refused = (ops: EditOp[]) => editOpLog(ops);
   if (checked.issues.length || !input.state.versionId || !input.state.contentHash) {
     const issues = checked.issues.length ? checked.issues : ["I can't check that change just now. Please refresh the page and try again."];
-    return { state: input.state, forModel: { ok: false, issues }, draft: null, opCount: checked.ops.length, issueCount: issues.length };
+    return { state: input.state, forModel: { ok: false, issues }, draft: null, opCount: checked.ops.length, issueCount: issues.length, opLog: refused(checked.ops) };
   }
   const resolved = input.lookup ? await attachResolvedSources(checked.ops, input.lookup) : checked.ops;
   const candidate = (checked.startOver ? resolved : [...input.state.pendingOps, ...resolved]).map(normaliseOutgoingOp);
@@ -436,6 +448,7 @@ export async function proposeSequenceEdits(input: {
       draft: null,
       opCount: candidate.length,
       issueCount: issues.length,
+      opLog: editOpLog(candidate),
     };
   }
   const viewed = modelViewFromEngine(applied.data, candidate.length);
@@ -445,10 +458,10 @@ export async function proposeSequenceEdits(input: {
   const unexplained = Array.isArray(viewed.forModel.unexplained_removals) ? viewed.forModel.unexplained_removals : [];
   if (insolvency || unexplained.length) {
     const issues = [...(viewed.forModel.issues as string[]), ...(insolvency ? [insolvency] : [])];
-    return { state: input.state, forModel: { ...viewed.forModel, ok: false, issues }, draft: null, opCount: candidate.length, issueCount: issues.length };
+    return { state: input.state, forModel: { ...viewed.forModel, ok: false, issues }, draft: null, opCount: candidate.length, issueCount: issues.length, opLog: editOpLog(candidate) };
   }
   const state: EditChatState = { ...input.state, contentHash: hash, pendingOps: candidate, changeSummary: checked.summary, lastResult: viewed.forModel, stale: false };
-  return { state, forModel: viewed.forModel, draft: draftFromEditSteps(viewed.forModel.steps), opCount: candidate.length, issueCount: 0 };
+  return { state, forModel: viewed.forModel, draft: draftFromEditSteps(viewed.forModel.steps), opCount: candidate.length, issueCount: 0, opLog: editOpLog(candidate) };
 }
 
 async function submitApproval(rpc: Rpc, versionId: string, actAs: string | null): Promise<string | null> {
@@ -471,9 +484,9 @@ export async function submitSequenceEdits(input: {
   summary?: string;
   beforeSubmit?: () => Promise<void>;
   reload?: () => Promise<{ versionId: string; contentHash: string } | null>;
-}): Promise<{ state: EditChatState; forModel: Record<string, unknown>; saved: boolean }> {
+}): Promise<{ state: EditChatState; forModel: Record<string, unknown>; saved: boolean; submitLog: SubmitLog | null }> {
   if (!input.state.pendingOps.length) {
-    return { state: input.state, forModel: { ok: false, issues: [NO_PENDING_ISSUE] }, saved: false };
+    return { state: input.state, forModel: { ok: false, issues: [NO_PENDING_ISSUE] }, saved: false, submitLog: null };
   }
   const summary = text(input.summary) || input.state.changeSummary;
   const applyOnce = (versionId: string, hash: string) => input.rpc("apply_sequence_edits", applyEditArgs({
@@ -487,13 +500,15 @@ export async function submitSequenceEdits(input: {
   let versionId = input.state.versionId;
   let hash = input.state.contentHash;
   let applied = await applyOnce(versionId, hash);
+  let replayed = false;
   if (isVersionConflict(applied.error)) {
+    replayed = true;
     const nextHash = contentHashFromConflict(applied.error) || "";
     const reloaded = input.reload ? await input.reload() : null;
     hash = reloaded?.contentHash || nextHash;
     versionId = reloaded?.versionId || versionId;
     if (!hash) {
-      return { state: { ...input.state, stale: true }, forModel: { ok: false, issues: [EDIT_CONFLICT_LINE] }, saved: false };
+      return { state: { ...input.state, stale: true }, forModel: { ok: false, issues: [EDIT_CONFLICT_LINE] }, saved: false, submitLog: null };
     }
     const dry = await input.rpc("apply_sequence_edits", applyEditArgs({
       versionId, ops: input.state.pendingOps, hash, summary, dryRun: true, actAs: input.actAs,
@@ -501,11 +516,11 @@ export async function submitSequenceEdits(input: {
     const dryBody = asRecord(dry.data);
     const unexplained = Array.isArray(dryBody?.unexplained_removals) ? dryBody.unexplained_removals : [];
     if (dry.error || dryBody?.ok === false || unexplained.length) {
-      return { state: { ...input.state, stale: true }, forModel: { ok: false, issues: [EDIT_CONFLICT_LINE] }, saved: false };
+      return { state: { ...input.state, stale: true }, forModel: { ok: false, issues: [EDIT_CONFLICT_LINE] }, saved: false, submitLog: null };
     }
     applied = await applyOnce(versionId, hash);
     if (isVersionConflict(applied.error)) {
-      return { state: { ...input.state, contentHash: hash, versionId, stale: true }, forModel: { ok: false, issues: [EDIT_CONFLICT_LINE] }, saved: false };
+      return { state: { ...input.state, contentHash: hash, versionId, stale: true }, forModel: { ok: false, issues: [EDIT_CONFLICT_LINE] }, saved: false, submitLog: null };
     }
   }
   const body = asRecord(applied.data);
@@ -513,7 +528,7 @@ export async function submitSequenceEdits(input: {
     const error = applied.error ?? asRecord(body?.error);
     const message = text(error?.message);
     if (/silently remove/i.test(message)) console.error(`scout_edit_silent_removal ${text(error?.details).slice(0, 200)}`);
-    return { state: input.state, forModel: { ok: false, issues: [plainApplyIssue(error)] }, saved: false };
+    return { state: input.state, forModel: { ok: false, issues: [plainApplyIssue(error)] }, saved: false, submitLog: null };
   }
   const viewed = modelViewFromEngine(applied.data, input.state.pendingOps.length);
   if (viewed.warnings.length) console.error(`scout_edit_ops_warning count=${viewed.warnings.length}`);
@@ -521,10 +536,16 @@ export async function submitSequenceEdits(input: {
   const nextHash = viewed.hash || hash;
   if (input.beforeSubmit) await input.beforeSubmit();
   const submitIssue = await submitApproval(input.rpc, nextVersion, input.actAs);
-  if (submitIssue) return { state: { ...input.state, versionId: nextVersion, contentHash: nextHash }, forModel: { ok: false, issues: [submitIssue] }, saved: false };
+  if (submitIssue) return { state: { ...input.state, versionId: nextVersion, contentHash: nextHash }, forModel: { ok: false, issues: [submitIssue] }, saved: false, submitLog: null };
   console.info(JSON.stringify({ event: "scout_edit_ops", origin: "edit_ops", draft_saved: true, already_applied: viewed.already }));
   const state: EditChatState = { ...input.state, versionId: nextVersion, contentHash: nextHash, pendingOps: [], changeSummary: "", lastResult: null, stale: false };
-  return { state, forModel: { ok: true, submitted: true }, saved: true };
+  const batchId = text(body.batch_id) || null;
+  return {
+    state,
+    forModel: { ok: true, submitted: true },
+    saved: true,
+    submitLog: { outcome: replayed ? "conflict_replayed" : "applied", batchId, versionId: nextVersion },
+  };
 }
 
 /** A label-only replace. Every other step stays byte-for-byte the same. */
