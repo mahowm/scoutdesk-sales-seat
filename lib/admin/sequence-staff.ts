@@ -34,14 +34,24 @@ export function adminSequenceReview(supabase: SupabaseClient, versionId: string)
 
 export function adminApproveSequence(
   supabase: SupabaseClient,
-  input: { versionId: string; note?: string; liveBy?: string | null; setupTasks?: string[] | null },
+  input: {
+    versionId: string;
+    note?: string;
+    liveBy?: string | null;
+    setupTasks?: string[] | null;
+    acknowledgeRemovals?: string[] | null;
+  },
 ) {
-  return salesStaffCall(supabase, ADMIN_RPC.approve, {
+  const args: Record<string, unknown> = {
     p_version_id: input.versionId,
     p_note: input.note || null,
     p_live_by: input.liveBy || null,
     p_setup_tasks: input.setupTasks ?? null,
-  });
+  };
+  if (input.acknowledgeRemovals && input.acknowledgeRemovals.length > 0) {
+    args.p_acknowledge_removals = input.acknowledgeRemovals;
+  }
+  return salesStaffCall(supabase, ADMIN_RPC.approve, args);
 }
 
 export async function adminRequestChanges(supabase: SupabaseClient, input: { versionId: string; note: string; stepKey?: string | null; reason?: string | null }) {

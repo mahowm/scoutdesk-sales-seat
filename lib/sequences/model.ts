@@ -165,7 +165,10 @@ export function sequenceErrorText(code?: string | null, message?: string | null,
   if (/read_only act-as/i.test(detail)) return "This session is read-only.";
   if (isMissingSequenceRpc(code, detail)) return SEQUENCES_LATER;
   if (code === "P0002") return "That lead pipeline could not be found.";
-  if (code === "22023") return detail || "That step, lane, or setting was not accepted.";
+  if (code === "22023") {
+    if (/silently remove/i.test(detail)) return detail;
+    return detail || "That step, lane, or setting was not accepted.";
+  }
   if (code === "42501") return "You cannot change this lead pipeline.";
   return detail || "The lead pipeline could not be saved.";
 }

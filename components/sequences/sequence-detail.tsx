@@ -11,6 +11,7 @@ import { SequenceCounts } from "@/components/sequences/sequence-counts";
 import { StepEditor } from "@/components/sequences/step-editor";
 import { Button, Field, Notice } from "@/components/ui";
 import { formatWhen } from "@/lib/format";
+import { clientDefinition, removalReasonIssue } from "@/lib/sequences/edit-guard";
 import {
   archiveSequence,
   commentSequence,
@@ -32,7 +33,6 @@ import {
   SAVE_CONFLICT,
   archiveAllowed,
   clientMayWrite,
-  definitionForSave,
   diffLines,
   displayTitle,
   linkKindLabel,
@@ -69,6 +69,11 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
   const [steps, setSteps] = useState<SequenceStep[]>([]);
   const [savedSteps, setSavedSteps] = useState<SequenceStep[]>([]);
   const [settings, setSettings] = useState<Record<string, unknown>>({});
+  const [savedSettings, setSavedSettings] = useState<Record<string, unknown>>({});
+  const [stepReasons, setStepReasons] = useState<Record<string, string>>({});
+  const [settingReasons, setSettingReasons] = useState<Record<string, string>>({});
+  const [removeKey, setRemoveKey] = useState<string | null>(null);
+  const [removeReason, setRemoveReason] = useState("");
   const [versionId, setVersionId] = useState("");
   const [expectedVersion, setExpectedVersion] = useState(0);
   const [versionStatus, setVersionStatus] = useState<string | null>(null);
@@ -110,7 +115,12 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
         if (latest) {
           setSteps(latest.steps);
           setSavedSteps(latest.steps);
-          setSettings(clientSequenceSettings(latest.settings));
+          const nextSettings = clientSequenceSettings(latest.settings);
+          setSettings(nextSettings);
+          setSavedSettings(nextSettings);
+          setStepReasons({});
+          setSettingReasons({});
+          setRemoveKey(null);
           setVersionId(latest.version_id);
           setExpectedVersion(latest.version);
           setVersionStatus(latest.status || null);
@@ -171,10 +181,23 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
         if (typeof started.version === "number") version = started.version;
         setNotice(LIVE_KEEPS_RUNNING);
       }
+      const built = clientDefinition({
+        steps,
+        settings,
+        savedSteps,
+        savedSettings,
+        stepReasons,
+        settingReasons,
+      });
+      if ("error" in built) {
+        setError(built.error);
+        setBusy(false);
+        return;
+      }
       await saveSequenceDraft(supabase, actAsSession, {
         sequenceId: card.sequence_id,
         expectedVersion: version,
-        definition: definitionForSave(steps, settings),
+        definition: built.definition,
       });
       setNotice("Steps saved. Submit them when you want this version reviewed.");
       load();
@@ -367,7 +390,44 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
 
       <section className="grid gap-3">
         <h2 className="font-serif text-2xl">Steps</h2>
-        <StepEditor steps={steps} disabled={!editable || busy} onChange={setSteps} startMode={card?.start_mode} />
+        <StepEditor
+          steps={steps}
+          disabled={!editable || busy}
+          onChange={setSteps}
+          startMode={card?.start_mode}
+          onRemove={(key) => {
+            if (!savedSteps.some((step) => step.key === key)) {
+              setSteps(steps.filter((step) => step.key !== key));
+              return;
+            }
+            setRemoveKey(key);
+            setRemoveReason(stepReasons[key] ?? "");
+            setError(null);
+          }}
+        />
+        {removeKey ? (
+          <form
+            className="card grid gap-2 p-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const issue = removalReasonIssue(removeReason);
+              if (issue) {
+                setError(issue);
+                return;
+              }
+              setStepReasons({ ...stepReasons, [removeKey]: removeReason.trim() });
+              setSteps(steps.filter((step) => step.key !== removeKey));
+              setRemoveKey(null);
+              setRemoveReason("");
+              setError(null);
+            }}
+          >
+            <Field label="Why is this step leaving the lead pipeline?" hint="5 to 500 characters.">
+              <input className="input" value={removeReason} onChange={(event) => setRemoveReason(event.target.value)} aria-label="Reason for removing the step" />
+            </Field>
+            <Button type="submit">Remove step</Button>
+          </form>
+        ) : null}
         {Object.entries(settings).some(([key, value]) => key !== "suggested_link" && typeof value === "string") ? (
           <div className="card grid gap-2 p-4">
             <h3 className="font-semibold">Settings</h3>
@@ -383,6 +443,22 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
                     onChange={(event) => setSettings({ ...settings, [key]: event.target.value })}
                   />
                 )}
+              </Field>
+            ))}
+            {Object.entries(savedSettings).flatMap(([key, value]) => {
+              if (key === "suggested_link" || typeof value !== "string" || !value.trim()) return [];
+              const current = settings[key];
+              if (typeof current === "string" && current.trim()) return [];
+              return [key];
+            }).map((key) => (
+              <Field key={`${key}-reason`} label={`Why clear ${settingLabel(key)}?`} hint="5 to 500 characters.">
+                <input
+                  className="input"
+                  value={settingReasons[key] ?? ""}
+                  disabled={!editable || busy}
+                  aria-label={`Reason for clearing ${settingLabel(key)}`}
+                  onChange={(event) => setSettingReasons({ ...settingReasons, [key]: event.target.value })}
+                />
               </Field>
             ))}
           </div>

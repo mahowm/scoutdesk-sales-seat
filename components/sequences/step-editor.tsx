@@ -24,11 +24,14 @@ export function StepEditor({
   steps,
   disabled,
   onChange,
+  onRemove,
   startMode = null,
 }: {
   steps: SequenceStep[];
   disabled: boolean;
   onChange: (steps: SequenceStep[]) => void;
+  /** When set, removing a step is the parent's job, so a saved step can ask for a reason. */
+  onRemove?: (key: string) => void;
   startMode?: string | null;
 }) {
   const [activeKey, setActiveKey] = useState<string | null>(null);
@@ -83,7 +86,7 @@ export function StepEditor({
             steps={steps.filter((step) => step.lane === lane.id)}
             disabled={disabled}
             onLabel={(key, client_label) => onChange(steps.map((item) => item.key === key ? { ...item, client_label } : item))}
-            onRemove={(key) => onChange(steps.filter((item) => item.key !== key))}
+            onRemove={(key) => (onRemove ? onRemove(key) : onChange(steps.filter((item) => item.key !== key)))}
             onAdd={() => addStep(lane.id)}
           />
         ))}

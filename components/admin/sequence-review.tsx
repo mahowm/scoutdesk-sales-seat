@@ -36,7 +36,9 @@ import { INSOLVENCY_INACTIVE_LINE, INSOLVENCY_STEP_KEY } from "@/lib/scout/v2/pi
 import { plainQueueRequest, plainSecretLine } from "@/lib/admin/staff-wording";
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { BuildPlanList, RunnabilityStatusChip } from "@/components/admin/runnability-notice";
+import { RemovalTicks, SequenceDiffList } from "@/components/admin/sequence-diff";
 import { IntakeEditor, IntakeLine } from "@/components/sequences/intake-line";
+import { parseSeqDiff, removalsAcknowledged, type SeqDiffView } from "@/lib/sequences/edit-guard";
 import { intakeFromStaffSave, type PipelineIntake } from "@/lib/sequences/intake";
 import { mapRunnability, withPlainStepReasons, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
 import { loadVersionRunnability, spendRuleLines } from "@/lib/scout/v2/runnability";
@@ -94,6 +96,8 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
   const [pendingDraft, setPendingDraft] = useState<{ settings: Record<string, unknown>; internal: Record<string, unknown> } | null>(null);
   const [reviewRaw, setReviewRaw] = useState<unknown[]>([]);
   const [diff, setDiff] = useState<DiffLine[]>([]);
+  const [stepDiff, setStepDiff] = useState<SeqDiffView>({ steps: [], removals: [], summary: "" });
+  const [tickedRemovals, setTickedRemovals] = useState<string[]>([]);
   const [showSources, setShowSources] = useState(false);
   const [tab, setTab] = useState<"review" | "chats">("review");
   const [canDecide, setCanDecide] = useState(false);
@@ -154,6 +158,8 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
         }
         setBaseSteps(base?.steps ?? []);
         setDiff(diffLines(row.client_diff || row.diff));
+        setStepDiff(parseSeqDiff(row.diff ?? row.client_diff));
+        setTickedRemovals([]);
         setCanDecide(row.can_decide !== false);
         setOwn(row.is_own_submission === true);
         setError(null);
@@ -224,11 +230,14 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
           Show sources
         </label>
       </div>
+      {stepDiff.steps.length > 0 ? <SequenceDiffList summary={stepDiff.summary} steps={stepDiff.steps} /> : null}
       {diff.length > 0 ? (
         <ul className="text-sm text-muted">
-          {diff.map((line) => <li key={`${line.kind}-${line.text}`}>{line.kind === "link" ? line.text : `${line.kind}: ${line.text}`}</li>)}
+          {(stepDiff.steps.length > 0 ? diff.filter((line) => line.kind === "link") : diff).map((line) => (
+            <li key={`${line.kind}-${line.text}`}>{line.kind === "link" ? line.text : `${line.kind}: ${line.text}`}</li>
+          ))}
         </ul>
-      ) : <p className="text-sm text-muted">No labelled changes.</p>}
+      ) : stepDiff.steps.length > 0 ? null : <p className="text-sm text-muted">No labelled changes.</p>}
       {spendRuleLines(runnability).map((line) => <Notice key={line} tone="warn">{line}</Notice>)}
       {buildPlan ? <BuildPlanList steps={withPlainStepReasons(buildPlan, runnability)} heldByStep={heldByStep} /> : null}
       {intake && sequenceId ? (
@@ -340,12 +349,20 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
               {REVIEW_REASONS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
             </select>
           </Field>
+          {stepDiff.removals.length > 0 ? (
+            <RemovalTicks
+              items={stepDiff.removals}
+              ticked={tickedRemovals}
+              onToggle={(id) => setTickedRemovals((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])}
+            />
+          ) : null}
           <div className="flex flex-wrap gap-2">
-            <Button type="button" disabled={busy} onClick={() => void decide(() => adminApproveSequence(supabase, {
+            <Button type="button" disabled={busy || !removalsAcknowledged(stepDiff.removals, tickedRemovals)} onClick={() => void decide(() => adminApproveSequence(supabase, {
               versionId,
               note,
               liveBy: liveBy || null,
               setupTasks: setupTasks(tasks) ?? null,
+              acknowledgeRemovals: stepDiff.removals.length > 0 ? stepDiff.removals.map((item) => item.id) : undefined,
             }), "Approved. This version is live.")}
             >
               Approve and go live
