@@ -153,6 +153,68 @@ export function sessionPurpose(context: unknown): string | null {
   return typeof session?.purpose === "string" && session.purpose.trim() ? session.purpose.trim() : null;
 }
 
+export type SessionPlaybook = {
+  found: boolean;
+  purpose: string | null;
+  playbookVersion: number | null;
+};
+
+function playbookVersionOf(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && /^-?\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/** Purpose and playbook_version on the scout_get_context payload, when the row is there. */
+export function sessionPlaybookFromContext(context: unknown): SessionPlaybook {
+  const row = asRecord(context);
+  if (!row) return { found: false, purpose: null, playbookVersion: null };
+  const session = asRecord(row.session) ?? asRecord(row.scout_session);
+  const purpose = sessionPurpose(context);
+  const version = playbookVersionOf(row.playbook_version) ?? (session ? playbookVersionOf(session.playbook_version) : null);
+  const found = session != null
+    || purpose != null
+    || version != null
+    || Object.prototype.hasOwnProperty.call(row, "purpose")
+    || Object.prototype.hasOwnProperty.call(row, "playbook_version");
+  return { found, purpose, playbookVersion: version };
+}
+
+/** The matching row from scout_list_sessions. */
+export function sessionPlaybookFromList(data: unknown, sessionId: string): SessionPlaybook {
+  const row = asRecord(data);
+  const pools = [data, row?.sessions, row?.items];
+  const rows = pools.flatMap((pool) => (Array.isArray(pool) ? pool : []));
+  for (const item of rows) {
+    const session = asRecord(item);
+    const id = typeof session?.scout_session_id === "string" ? session.scout_session_id : typeof session?.id === "string" ? session.id : "";
+    if (!session || id !== sessionId) continue;
+    const purpose = typeof session.purpose === "string" && session.purpose.trim() ? session.purpose.trim() : null;
+    return { found: true, purpose, playbookVersion: playbookVersionOf(session.playbook_version) };
+  }
+  return { found: false, purpose: null, playbookVersion: null };
+}
+
+/** The session row from context, filled from the list when the context omits a field. */
+export function sessionPlaybookRow(context: unknown, listed: unknown, sessionId: string): SessionPlaybook {
+  const fromContext = sessionPlaybookFromContext(context);
+  const fromList = sessionId ? sessionPlaybookFromList(listed, sessionId) : { found: false, purpose: null, playbookVersion: null };
+  if (!fromContext.found && !fromList.found) return { found: false, purpose: null, playbookVersion: null };
+  return {
+    found: true,
+    purpose: fromList.purpose || fromContext.purpose,
+    playbookVersion: fromList.playbookVersion ?? fromContext.playbookVersion,
+  };
+}
+
+/** True when the row itself chooses the edition, so the transcript is not consulted. */
+export function sessionStampDecides(row: SessionPlaybook): boolean {
+  return row.purpose === "edit_sequence" || typeof row.playbookVersion === "number";
+}
+
 export function sessionPurposeFromList(data: unknown, sessionId: string): string | null {
   const row = asRecord(data);
   const pools = [data, row?.sessions, row?.items];
