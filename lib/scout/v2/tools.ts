@@ -238,4 +238,89 @@ export function buildV2Tools(vocabulary: SeqVocabulary = fallbackVocabulary()) {
   ] as const;
 }
 
+export const PROPOSE_EDITS_TOOL = {
+  name: "propose_edits",
+  description: "Check changes to the lead pipeline without saving them. Each call adds to this chat's pending changes: send only the new ones. Add start_over:true to drop the pending ones first. Name every step by its key. Never restate steps or settings that are not changing. Returns the pending actions, the steps as they would be, and issues. Saves nothing.",
+  input_schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["ops", "change_summary"],
+    properties: {
+      start_over: { type: "boolean" },
+      change_summary: { type: "string", maxLength: 300, description: "One line, plain words, for the team." },
+      ops: {
+        type: "array",
+        minItems: 1,
+        maxItems: 40,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["op"],
+          properties: {
+            op: { type: "string", enum: ["add", "replace", "remove", "move", "set_setting", "unset_setting", "set_meta"] },
+            key: { type: "string", description: "Existing step key (replace, remove, move)." },
+            step: {
+              type: "object",
+              additionalProperties: false,
+              required: ["type", "client_label"],
+              properties: {
+                key: { type: "string" },
+                type: { type: "string" },
+                client_label: { type: "string" },
+                client_settings: { type: "object" },
+                internal: { type: "object", description: "As on a new lead pipeline: role, signal_ids, audience and the other internal fields. A replace cannot use this." },
+              },
+            },
+            lane: { type: "string", enum: ["buying_moments", "get_to_know_them", "good_fit", "reach_out"] },
+            after: { type: "string" },
+            before: { type: "string" },
+            position: { type: "string", enum: ["first", "last"] },
+            client_label: { type: "string" },
+            client_settings_merge: { type: "object" },
+            client_settings_replace: { type: "object" },
+            path: { type: "array", minItems: 2, maxItems: 8, items: { type: "string" } },
+            value: {},
+            mode: { type: "string", enum: ["replace", "append", "remove_value"] },
+            name: { type: "string" },
+            audience_summary: { type: "string" },
+            sources: {
+              type: "object",
+              description: "Replace only. Send just the lists that change. An empty list removes that source and needs a reason. Omitted lists stay as they are.",
+              properties: {
+                directory_source_ids: { type: "array", items: { type: "string" } },
+                directory_codes: { type: "array", items: { type: "string" } },
+                providers: { type: "array", items: { type: "string" } },
+                custom_sources: { type: "array", items: { type: "object" } },
+              },
+            },
+            reason: { type: "string", minLength: 5, maxLength: 500, description: "The client's reason, in their words. Required for remove and unset_setting, when a source is removed, and when a setting would empty a value." },
+          },
+        },
+      },
+    },
+  },
+} as const;
+
+export const SUBMIT_EDITS_TOOL = {
+  name: "submit_edits",
+  description: "Save the pending changes and send them to the ScoutDesk team for approval. Call once, after the client agrees to the recap.",
+  input_schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["change_summary"],
+    properties: { change_summary: { type: "string", maxLength: 300 } },
+  },
+} as const;
+
+/** New chats keep update_draft and submit_sequences. Edit chats use the ops tools instead. */
+export function toolsForScoutChat(vocabulary: SeqVocabulary = fallbackVocabulary(), editing = false) {
+  const tools = buildV2Tools(vocabulary);
+  if (!editing) return tools;
+  return tools.flatMap((tool) => {
+    if (tool.name === "update_draft") return [PROPOSE_EDITS_TOOL];
+    if (tool.name === "submit_sequences") return [SUBMIT_EDITS_TOOL];
+    return [tool];
+  });
+}
+
 export const V2_TOOLS = buildV2Tools();
