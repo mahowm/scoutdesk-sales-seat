@@ -13,6 +13,7 @@ import { EMPTY_REPLY, isFailedReply, shouldPersistAssistantReply } from "@/lib/s
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
 import { appendDraftFence } from "@/lib/scout/v2/draft";
 import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
+import { editOpsMemoryFrom } from "@/lib/scout/v2/edit-ops";
 import { pipelineContextMemoryFrom } from "@/lib/scout/v2/pipeline-context";
 import { publicEnv } from "@/lib/supabase/env";
 
@@ -490,6 +491,7 @@ export async function executeScoutJob(input: {
     websiteMemory: websiteMemoryFrom(input.store),
     homeworkMemory: homeworkMemoryFrom(input.store),
     pipelineMemory: pipelineContextMemoryFrom(input.store),
+    editOpsMemory: editOpsMemoryFrom(input.store),
     skipRateLimit: true,
   });
   if ("status" in opened) {
@@ -576,7 +578,7 @@ export async function executeScoutJob(input: {
     );
     const stored = loaded.error ? null : parseMessagePage(loaded.data).messages;
     const mayStore = stored ? shouldPersistAssistantReply(stored, storedReply) : true;
-    if (mayStore) {
+    if (mayStore && !opened.historyWritten) {
       record = () => recordAssistantTurn({
         supabase,
         sessionId: opened.sessionId,

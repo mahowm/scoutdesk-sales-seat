@@ -42,10 +42,12 @@ import { mirrorEmptyProfileFields } from "@/lib/scout/v2/profile-mirror";
 import { readExplicitPipelineSettings } from "@/lib/scout/v2/pipeline-settings";
 import { scoutPromptParts, withClientProfile } from "@/lib/scout/v2/prompt";
 import { serverContinuation, withShownWelcome } from "@/lib/sequences/thread";
-import { contextWithoutPipeline, editTargetFromContext, pipelineNameFromContext, type PipelineContextMemory, resolvePipelineSnapshot, sessionPurpose, sessionPurposeFromList } from "@/lib/scout/v2/pipeline-context";
-import { EDIT_CONFLICT_LINE, draftVersionFromStart, prepareEditDefinition, retainPipelineName, rpcErrorText, saveEditDraft, saveRoute } from "@/lib/scout/edit-save";
+import { contextWithoutPipeline, editPipelineContext, editTargetFromContext, pipelineNameFromContext, type PipelineContextMemory, readPipelineContext, resolvePipelineSnapshot, sessionPlaybookFromContext, sessionPlaybookRow, sessionPurpose, sessionPurposeFromList, sessionStampDecides } from "@/lib/scout/v2/pipeline-context";
+import { droppedStepKeys, EDIT_SAVE_REFUSED_LINE, EDIT_STEP_DROP_TAG, EDIT_V1_SAVE_TAG, EDIT_CONFLICT_LINE, draftVersionFromStart, prepareEditDefinition, retainPipelineName, rpcErrorText, saveEditDraft, saveRoute, storedDraftStepKeys } from "@/lib/scout/edit-save";
+import { EDIT_FULL_SAVE_TAG, EDIT_SOURCE_REDACT_TAG, emptyEditState, FULL_SAVE_ISSUE, pendingChangesText, proposeSequenceEdits, submitSequenceEdits, type EditChatState, type EditOpsMemory } from "@/lib/scout/v2/edit-ops";
+import { EDIT_OPEN_LINE, EDIT_OPEN_TAG, loadEditMaterials, redactSourceNames } from "@/lib/scout/v2/pipeline-full";
 import { handoffSaveIssue, internalSettingsShapeRejected, logRejectedInternalField, saveIssueForModel } from "@/lib/scout/v2/submit";
-import { buildV2Tools } from "@/lib/scout/v2/tools";
+import { toolsForScoutChat } from "@/lib/scout/v2/tools";
 import { getServerSeqVocabulary } from "@/lib/scout/v2/provider-fallback";
 import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { classifiedIndustryKey, recordV2Research, sessionIndustryKey, setSessionIndustry, toolIndustryKey } from "@/lib/scout/v2/research-record";
@@ -220,6 +222,7 @@ async function saveHandoff(
   actAs: string | null,
   sequences: HandoffSequence[],
   sessionId: string | null,
+  /** Stores the closing reply while the session is still open. Submit closes the chat. */
   beforeSubmit?: (saved: Array<{ ref: string; label: string; steps: string[] }>) => Promise<void>,
   stepLabels: (sequence: HandoffSequence) => string[] = clientStepLabels,
   edit: EditSave | null = null,
@@ -284,6 +287,8 @@ async function saveHandoff(
     if (!versionId) submitted = false;
     else pending.push({ versionId, payload });
   }
+  // Submit closes the session, and a later append is refused. Write the reply first.
+  if (beforeSubmit && pending.length > 0) await beforeSubmit(saved);
   for (const item of pending) {
     const submit = (versionId: string) => supabase.schema("sales").rpc("submit_sequence_for_approval", {
       p_version_id: versionId,
@@ -322,7 +327,6 @@ async function saveHandoff(
       warnings.push(...plainRpcStrings(sent.data));
     }
   }
-  if (beforeSubmit && saved.length > 0 && submitted && !submitError) await beforeSubmit(saved);
   return { saved, submitted, warnings, submitError, runnability };
 }
 
@@ -342,6 +346,7 @@ type ScoutReady = {
   websiteMemory?: WebsiteMemory;
   homeworkMemory?: HomeworkMemory;
   pipelineMemory?: PipelineContextMemory;
+  editOpsMemory?: EditOpsMemory;
   /** One pipeline_context snapshot for this opening of the chat. A new id refetches. */
   contextVisit?: string;
   editVersion?: number | null;
@@ -350,6 +355,8 @@ type ScoutReady = {
   /** True when the client says the continuation welcome is on screen. The words are never taken from the client. */
   continuationRequested?: boolean;
   jobId?: string;
+  /** Set once the closing reply is stored, so the job runner does not append again after submit. */
+  historyWritten?: boolean;
   /** Marks the job done, then stores the assistant row. Set only for a background job. */
   settleReply?: (input: {
     content: string;
@@ -396,9 +403,10 @@ async function loadServerContinuation(
       p_sequence_id: input.sequenceId,
       p_act_as_session: input.actAs,
     });
-    if (!started.error) start = started.data;
+    if (started.error) return { ...serverContinuation(null, thread), start: null, startError: started.error };
+    start = started.data;
   } catch {
-    start = null;
+    return { ...serverContinuation(null, null), start: null, startError: { message: "unavailable" } };
   }
   try {
     const listed = await supabase.schema("sales").rpc("scout_pipeline_thread", {
@@ -412,7 +420,7 @@ async function loadServerContinuation(
   } catch {
     thread = null;
   }
-  return serverContinuation(start, thread);
+  return { ...serverContinuation(start, thread), start, startError: null as { code?: string | null; message?: string | null } | null };
 }
 
 export async function openScoutTurn(input: {
@@ -425,6 +433,7 @@ export async function openScoutTurn(input: {
   websiteMemory?: WebsiteMemory;
   homeworkMemory?: HomeworkMemory;
   pipelineMemory?: PipelineContextMemory;
+  editOpsMemory?: EditOpsMemory;
   skipRateLimit?: boolean;
 }): Promise<ScoutTurnResult | ScoutReady> {
   const limits = scoutLimits(input.env);
@@ -482,6 +491,7 @@ export async function openScoutTurn(input: {
     saveMemory: input.saveMemory,
     homeworkMemory: input.homeworkMemory,
     pipelineMemory: input.pipelineMemory,
+    editOpsMemory: input.editOpsMemory,
     contextVisit: typeof body.contextVisit === "string" ? body.contextVisit.slice(0, 80) : "",
     editVersion: typeof body.editVersion === "number" ? body.editVersion : null,
     editVersionId: typeof body.editVersionId === "string" ? body.editVersionId : null,
@@ -503,6 +513,7 @@ async function recordDraftTool(
   sessionId: string,
   actAs: string | null,
   detail: { shown: boolean; issue_count: number; blocking_count: number },
+  tool = "update_draft",
 ) {
   if (!isScoutSessionId(sessionId)) return;
   const meta = {
@@ -514,7 +525,7 @@ async function recordDraftTool(
   try {
     const { error } = await supabase.schema("sales").rpc("scout_log_tool_call", {
       p_session_id: sessionId,
-      p_tool: "update_draft",
+      p_tool: tool,
       p_meta: meta,
       p_act_as_session: actAs,
     });
@@ -546,11 +557,30 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     }), HISTORY_MODEL_CAP)
     : [];
   const messages = historyOn ? historyMessages : ready.messages;
+  let listedSessions: unknown = null;
+  let sessionsLoaded = false;
+  const loadSessions = async () => {
+    if (sessionsLoaded || !historyOn || !isScoutSessionId(ready.sessionId)) return;
+    sessionsLoaded = true;
+    try {
+      const listed = await supabase.schema("sales").rpc("scout_list_sessions", {
+        ...listSessionsArgs(clientId, actAs, "open"),
+        p_limit: 20,
+      });
+      if (!listed.error) listedSessions = listed.data;
+    } catch {
+      listedSessions = null;
+    }
+  };
+  const contextStamp = sessionPlaybookFromContext(context);
+  if (!sessionStampDecides(contextStamp)) await loadSessions();
+  const sessionRow = sessionPlaybookRow(context, listedSessions, ready.sessionId);
   const playbook = resolvePlaybook({
     flag: scoutPlaybook(ready.env),
     sticky: ready.stickyPlaybook,
     hasPriorAssistant: messages.some((item) => item.role === "assistant"),
     transcript: transcriptEdition(messages),
+    session: sessionRow.found ? { purpose: sessionRow.purpose, playbookVersion: sessionRow.playbookVersion } : null,
   });
   ready.playbook = playbook;
   const latestFromHistory = [...historyMessages].reverse().find((item) => item.role === "user")?.content || "";
@@ -590,20 +620,9 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
 
   const memory = JSON.stringify(stripHidden(contextWithoutPipeline(contextForMemory(promptContext))) ?? {}).slice(0, 8000);
   let sessionIndustry = "";
-  let listedSessions: unknown = null;
   if (playbook === "v2" && historyOn && isScoutSessionId(ready.sessionId)) {
-    try {
-      const listed = await supabase.schema("sales").rpc("scout_list_sessions", {
-        ...listSessionsArgs(clientId, actAs, "open"),
-        p_limit: 20,
-      });
-      if (!listed.error) {
-        listedSessions = listed.data;
-        sessionIndustry = sessionIndustryKey(listed.data, ready.sessionId) || "";
-      }
-    } catch {
-      sessionIndustry = "";
-    }
+    await loadSessions();
+    if (listedSessions) sessionIndustry = sessionIndustryKey(listedSessions, ready.sessionId) || "";
   }
   const classifiedSession = classifiedIndustryKey(sessionIndustry);
   const salesCall = {
@@ -728,6 +747,49 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const continuation = editing && sequenceId
     ? await loadServerContinuation(supabase, { sequenceId, actAs, sessionId: ready.sessionId })
     : null;
+  let pipelineForPrompt = pipelineText;
+  let pipelineAsBuilt = "";
+  let pendingChanges = "";
+  let editTurnNote = "";
+  let editNames: string[] = [];
+  let editState: EditChatState | null = null;
+  if (editing && playbook === "v2" && sequenceId) {
+    const materials = await loadEditMaterials({
+      supabase,
+      sequenceId,
+      actAs,
+      context: promptContextForScout,
+      start: continuation?.start,
+      startFailed: Boolean(continuation?.startError),
+    });
+    if (materials.blocked) {
+      await closeResearch(industryState.key, industryState.set);
+      return { status: 200, body: withSuggestions(materials.blocked, { handoff: false, manual: true }) };
+    }
+    pipelineAsBuilt = materials.text;
+    editNames = materials.names;
+    const rawPipeline = readPipelineContext(promptContextForScout).value;
+    if (rawPipeline) pipelineForPrompt = editPipelineContext(rawPipeline);
+    const storedEdit = ready.editOpsMemory && ready.sessionId ? await ready.editOpsMemory.recall(ready.userId, ready.sessionId) : null;
+    const base = storedEdit && storedEdit.sequenceId === sequenceId ? storedEdit : emptyEditState(sequenceId, materials.versionId, materials.contentHash);
+    const hashMoved = Boolean(base.contentHash && materials.contentHash && base.contentHash !== materials.contentHash);
+    editState = {
+      ...base,
+      versionId: materials.versionId || base.versionId,
+      contentHash: materials.contentHash || base.contentHash,
+      stale: hashMoved || base.stale,
+    };
+    if (hashMoved) editTurnNote = "The lead pipeline changed since the last message. Check what is built before you send the pending changes.";
+    pendingChanges = pendingChangesText(editState.lastResult);
+  } else if (editing && playbook === "v2") {
+    console.error(EDIT_OPEN_TAG);
+    await closeResearch(industryState.key, industryState.set);
+    return { status: 200, body: withSuggestions(EDIT_OPEN_LINE, { handoff: false, manual: true }) };
+  }
+  const keepEdit = async (state: EditChatState) => {
+    editState = state;
+    if (ready.editOpsMemory && ready.sessionId) await ready.editOpsMemory.remember(ready.userId, ready.sessionId, state);
+  };
   const system = playbook === "v2"
     ? scoutPromptParts({
       context: promptContextForScout,
@@ -736,7 +798,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       draft: storedDraft ?? ready.draft,
       callRequest: ready.callRequest,
       shortlist,
-      pipelineContext: pipelineText,
+      pipelineContext: pipelineForPrompt,
+      pipelineAsBuilt,
+      pendingChanges,
+      editTurnNote,
       openChangeNote: continuation?.note ? guardClientText(continuation.note).text : "",
     })
     : `${buildSystemPrompt({ preRead, memory, callRequest: ready.callRequest })}${historyOn ? `\n\n${HISTORY_DATA_NOTE}` : ""}`;
@@ -766,6 +831,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       draft: liveDraft,
       playbook,
     };
+    ready.historyWritten = true;
     if (ready.settleReply) {
       await ready.settleReply({ content, suggestions: split.suggestions, job });
       return;
@@ -833,6 +899,14 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const savedBox: { current: { saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; duplicate: boolean } | null } = { current: null };
   let toolFailed = false;
   let blocking: string | null = null;
+  let saveRefused: string | null = null;
+  const refuseEditSave = (tag: string) => {
+    console.error(tag);
+    saveRefused = EDIT_SAVE_REFUSED_LINE;
+    blocking = EDIT_SAVE_REFUSED_LINE;
+    toolFailed = false;
+    return { ok: false as const, error: EDIT_SAVE_REFUSED_LINE };
+  };
   const withEngine = (body: ScoutTurnResult["body"]): ScoutTurnResult["body"] => ({
     ...(liveDraft ? { ...body, draft: liveDraft } : body),
     ...(blocking ? { blocking } : {}),
@@ -853,14 +927,19 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
         deadlineAt,
         signal: ready.signal,
         jobLogId: hashJobId(ready.jobId || ""),
-        requireTool: playbook === "v2" && clientWantsDraft(ready.latestUser) && !storedDraft && !lastDefinition ? "update_draft" : undefined,
+        requireTool: playbook === "v2" && !editing && clientWantsDraft(ready.latestUser) && !storedDraft && !lastDefinition ? "update_draft" : undefined,
         cancelled: ready.cancelled,
-        tools: vocabulary ? buildV2Tools(vocabulary) : undefined,
+        tools: vocabulary ? toolsForScoutChat(vocabulary, editing && playbook === "v2") : undefined,
         onText: hooks?.onText,
         onHeartbeat: hooks?.onHeartbeat,
         onTool: async (tool, signal) => {
           const supabase = supabaseWithSignal(ready.supabase, signal);
           const salesCallNow = { ...salesCall, supabase };
+          if (editing && (tool.name === "update_draft" || tool.name === "submit_sequences")) {
+            if (playbook !== "v2") return refuseEditSave(EDIT_V1_SAVE_TAG);
+            console.error(EDIT_FULL_SAVE_TAG);
+            return { ok: false, issues: [FULL_SAVE_ISSUE] };
+          }
           if (playbook === "v2" && tool.name === "search_signals") {
             const row = asRecord(tool.input);
             const outcome = await searchSignals({
@@ -997,9 +1076,63 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             if (/cap reached/i.test(String(research.forModel.note || ""))) researchCapped = true;
             return research.forModel;
           }
+          if (editing && playbook === "v2" && (tool.name === "propose_edits" || tool.name === "submit_edits")) {
+            const state = editState ?? emptyEditState(sequenceId);
+            const rpc = (name: string, args: Record<string, unknown>) => Promise.resolve(supabase.schema("sales").rpc(name, args));
+            if (tool.name === "propose_edits") {
+              const proposed = await proposeSequenceEdits({
+                rpc,
+                state,
+                toolInput: tool.input,
+                actAs,
+                vocabulary: vocabulary ?? undefined,
+                sourceNames: editNames,
+                lookup: async (ids) => resolveSignalIds(salesCallNow, ids),
+              });
+              await keepEdit(proposed.state);
+              if (proposed.draft) {
+                liveDraft = proposed.draft;
+                hooks?.onDraft?.(proposed.draft);
+              }
+              if (Date.now() <= deadlineAt) {
+                await Promise.race([
+                  recordDraftTool(supabase, ready.sessionId, actAs, { shown: Boolean(proposed.draft), issue_count: proposed.issueCount, blocking_count: 0 }, "log.propose_edits"),
+                  new Promise((resolve) => setTimeout(resolve, 4000)),
+                ]);
+              }
+              console.info(JSON.stringify({ event: "scout_tool", kind: "log.propose_edits", op_count: proposed.opCount, ok: proposed.forModel.ok === true, issue_count: proposed.issueCount }));
+              return proposed.forModel;
+            }
+            const submitted = await submitSequenceEdits({
+              rpc,
+              state,
+              actAs,
+              summary: typeof asRecord(tool.input)?.change_summary === "string" ? String(asRecord(tool.input)?.change_summary) : "",
+              beforeSubmit: async () => {
+                await rememberReply([{ ref: "", label: "Lead pipeline", steps: [] }]);
+              },
+              reload: async () => {
+                const started = await supabase.schema("sales").rpc("start_sequence_edit", { p_sequence_id: sequenceId, p_act_as_session: actAs });
+                if (started.error) return null;
+                const materials = await loadEditMaterials({
+                  supabase, sequenceId, actAs, context: promptContextForScout, start: started.data, startFailed: false,
+                });
+                if (materials.blocked || !materials.versionId || !materials.contentHash) return null;
+                pipelineAsBuilt = materials.text;
+                return { versionId: materials.versionId, contentHash: materials.contentHash };
+              },
+            });
+            await keepEdit(submitted.state);
+            if (submitted.saved) {
+              savedBox.current = { saved: [{ ref: "", label: "Lead pipeline", steps: [] }], submitted: true, duplicate: false };
+              blocking = null;
+            }
+            return submitted.forModel;
+          }
           if (playbook === "v2" && tool.name !== "submit_sequences") {
             return { ok: false, note: "That action is not available on this database yet." };
           }
+          if (playbook !== "v2" && editing) return refuseEditSave(EDIT_V1_SAVE_TAG);
           hooks?.onPhase?.("building");
           const sequences = sequencesFromTool(tool.input);
           let savePreview: StepRunnabilityPreview = { available: false, issues: [], result: null };
@@ -1034,6 +1167,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
             prepared = keepExistingName(prepared);
             sequences[0] = prepared;
             savePreview = await loadStepRunnability(supabase, sequences[0], actAs);
+          }
+          if (editing && sequences.length > 0) {
+            const dropped = droppedStepKeys(storedDraftStepKeys(promptContextForScout), sequences[0]);
+            if (dropped.length) return refuseEditSave(`${EDIT_STEP_DROP_TAG} keys=${dropped.join(",")}`.slice(0, 500));
           }
           if (sequences.length === 0) {
             toolFailed = true;
@@ -1121,6 +1258,9 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       });
   } catch {
     await closeResearch(industryState.key, industryState.set);
+    if (saveRefused) {
+      return { status: 200, body: withEngine(withSuggestions(saveRefused, { handoff: false, manual: true })) };
+    }
     if (blocking) {
       return { status: 200, body: withEngine(withSuggestions("", { handoff: false, manual: true })) };
     }
@@ -1139,6 +1279,10 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   }
   await closeResearch(industryState.key, industryState.set);
 
+  if (saveRefused) {
+    return { status: 200, body: withEngine(withSuggestions(saveRefused, { handoff: false, manual: true })) };
+  }
+
   if (!llm.stub) {
     const done = savedBox.current;
     const saved = done !== null && done.saved.length > 0;
@@ -1146,6 +1290,11 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
     let reply = withoutUnsavedClaims(stripForClient(completion), saved, liveDraft !== null).trim();
     const textAfterClaims = reply.length;
     if (playbook === "v2") reply = guardClientText(reply).text;
+    if (playbook === "v2" && editNames.length) {
+      const redacted = redactSourceNames(reply, editNames);
+      if (redacted.hit) console.error(EDIT_SOURCE_REDACT_TAG);
+      reply = redacted.text;
+    }
     const textAfter = reply.trim().length;
     console.info(JSON.stringify({
       event: "scout_turn",
@@ -1154,6 +1303,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
       text_after_claims: textAfterClaims,
       text_after: textAfter,
       draft: liveDraft !== null,
+      playbook,
       exit: textAfter > 0 ? "model_text" : (liveDraft ? "empty_with_draft" : "empty"),
     }));
     const withDraft = (body: ScoutTurnResult["body"]): ScoutTurnResult["body"] => withEngine(body);
@@ -1182,6 +1332,14 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   const extracted = extractHandoff(completion);
   if (extracted.sequences.length === 0) {
     return { status: 200, body: withSuggestions(replyAfterDraft(stripForClient(extracted.visible), false), { handoff: false, manual: false }) };
+  }
+  if (playbook !== "v2" && editing) {
+    console.error(EDIT_V1_SAVE_TAG);
+    return { status: 200, body: withSuggestions(EDIT_SAVE_REFUSED_LINE, { handoff: false, manual: true }) };
+  }
+  if (editing) {
+    console.error(EDIT_FULL_SAVE_TAG);
+    return { status: 200, body: withSuggestions(FULL_SAVE_ISSUE, { handoff: false, manual: true }) };
   }
   try {
     const saved = await saveHandoff(supabase, clientId, actAs, extracted.sequences, attachSession, rememberReply);
@@ -1222,6 +1380,7 @@ export async function runScoutTurn(input: {
   hooks?: ScoutHooks;
   saveMemory?: SaveMemory;
   homeworkMemory?: HomeworkMemory;
+  editOpsMemory?: EditOpsMemory;
   skipRateLimit?: boolean;
 }): Promise<ScoutTurnResult> {
   const opened = await openScoutTurn(input);
