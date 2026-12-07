@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { AuthenticatorPicker } from "@/components/auth/authenticator-picker";
 import { Button, Field, Notice } from "@/components/ui";
 import { BRAND_NAME } from "@/lib/brand";
+import { challengeSelection, unverifiedTotpIds, type AuthenticatorFactor } from "@/lib/auth/authenticators";
 
 type EnrollState = { factorId: string; qr: string; secret: string };
 
@@ -22,6 +24,7 @@ export function AuthenticatorPanel({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(mode === "challenge");
+  const [choices, setChoices] = useState<AuthenticatorFactor[]>([]);
 
   useEffect(() => {
     if (mode !== "enroll") return;
@@ -32,10 +35,8 @@ export function AuthenticatorPanel({
         if (!cancelled) setError(factorError.message);
         return;
       }
-      for (const factor of factors?.all ?? []) {
-        if (factor.status !== "verified" && factor.factor_type === "totp") {
-          await supabase.auth.mfa.unenroll({ factorId: factor.id });
-        }
+      for (const staleId of unverifiedTotpIds(factors?.all)) {
+        await supabase.auth.mfa.unenroll({ factorId: staleId });
       }
       const { data, error: enrollError } = await supabase.auth.mfa.enroll({
         factorType: "totp",
@@ -64,12 +65,13 @@ export function AuthenticatorPanel({
         setError(factorError.message);
         return;
       }
-      const verified = data?.totp?.[0];
-      if (!verified) {
+      const choice = challengeSelection(data?.totp);
+      if (!choice.factor) {
         setError("No authenticator is set up on this account.");
         return;
       }
-      setFactorId(verified.id);
+      setChoices(choice.pick ? data?.totp ?? [] : []);
+      setFactorId(choice.factor.id);
       setReady(true);
     });
     return () => {
@@ -113,6 +115,7 @@ export function AuthenticatorPanel({
       ) : null}
       {ready ? (
         <form onSubmit={(event) => void verify(event)} className="mt-4 grid gap-3">
+          <AuthenticatorPicker factors={choices} value={factorId ?? ""} onChange={setFactorId} />
           <Field label="Six-digit code">
             <input
               className="input"
