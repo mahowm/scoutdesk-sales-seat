@@ -6,16 +6,25 @@ export function scoutPlaybook(env: Record<string, string | undefined> = process.
 }
 
 /**
- * The flag chooses a new chat. A chat that already has Scout's replies stays
- * on the edition it started with. Flag off never opens v2.
+ * The session row wins over the transcript. An edit chat, and any chat stamped
+ * playbook version 2, stays on v2 even when the replies skip the opening.
+ * Transcript inference is only for a legacy session with no stamp.
+ * The flag still chooses a new chat. Flag off does not open v2 unless the row says so.
  */
 export function resolvePlaybook(input: {
   flag: "v1" | "v2";
   sticky: "v1" | "v2" | null;
   hasPriorAssistant: boolean;
-  /** Set from stored replies. v1 replies are never promoted. */
+  /** Set from stored replies. Used only when the session row has no stamp. */
   transcript?: "v1" | "v2" | null;
+  /** Present when the session row was loaded. Null when this chat has no row. */
+  session?: { purpose?: string | null; playbookVersion?: number | null } | null;
 }): "v1" | "v2" {
+  const purpose = (input.session?.purpose || "").trim();
+  const version = input.session?.playbookVersion;
+  if (purpose === "edit_sequence") return "v2";
+  if (version === 2) return "v2";
+  if (typeof version === "number" && Number.isFinite(version)) return "v1";
   if (input.flag !== "v2") return "v1";
   if (input.transcript === "v1") return "v1";
   if (input.transcript === "v2") return "v2";

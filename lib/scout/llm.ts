@@ -616,6 +616,13 @@ function listLength(value: unknown): number {
   return Array.isArray(value) ? value.length : 0;
 }
 
+/** A successful submit is finished. Warnings on that result are not another round. */
+export function submitSucceeded(name: string, result: unknown): boolean {
+  if (name !== "submit_sequences") return false;
+  const row = record(result);
+  return row?.ok === true && row.submitted === true;
+}
+
 /** A bare runnability object is not a reason to continue. Info notes are not either. An error, a fix, or a warning is. */
 export function toolNeedsAnotherTurn(result: unknown): boolean {
   const row = record(result);
@@ -883,8 +890,8 @@ export async function completeScout(input: {
         const toolStarted = Date.now();
         const result = await runBoundedTool(input.onTool, tool, deadlineAt, now, input.signal, input.onHeartbeat);
         toolMs.push({ name: tool.name, ms: Date.now() - toolStarted });
-        if (tool.name === "submit_sequences" && result && typeof result === "object" && (result as { ok?: boolean }).ok === true && !toolNeedsAnotherTurn(result)) saved = true;
-        if (resultMustFix(result)) mustFix = true;
+        if (submitSucceeded(tool.name, result)) saved = true;
+        else if (resultMustFix(result)) mustFix = true;
         else if (toolNeedsAnotherTurn(result)) needsWords = true;
         results.push({
           type: "tool_result",
@@ -897,7 +904,7 @@ export async function completeScout(input: {
       const drafted = turn.tools.some((tool) => tool.name === "update_draft" || tool.name === "submit_sequences");
       const stopForTool = turn.meta.stopReason === "tool_use" || turn.tools.length > 0;
       if (!saved && drafted && !lastText.trim()) oweDraftSpeech = true;
-      if (saved && !needsWords && !mustFix) {
+      if (saved) {
         finish = "saved";
         break;
       }

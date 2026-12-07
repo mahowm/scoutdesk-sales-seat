@@ -576,7 +576,7 @@ export async function executeScoutJob(input: {
     );
     const stored = loaded.error ? null : parseMessagePage(loaded.data).messages;
     const mayStore = stored ? shouldPersistAssistantReply(stored, storedReply) : true;
-    if (mayStore) {
+    if (mayStore && !opened.historyWritten) {
       record = () => recordAssistantTurn({
         supabase,
         sessionId: opened.sessionId,
