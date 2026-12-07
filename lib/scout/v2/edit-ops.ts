@@ -41,6 +41,13 @@ export type Rpc = (name: string, args: Record<string, unknown>) => Promise<{ dat
 
 export type SignalLookup = ResolvedSignals;
 
+/** Live returns {} or { key: ... }. A string list is still accepted. */
+function settingsChangedKeys(value: unknown): string[] {
+  if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
+  const row = value && typeof value === "object" ? value as Record<string, unknown> : null;
+  return row ? Object.keys(row) : [];
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
@@ -315,7 +322,7 @@ export function modelViewFromEngine(data: unknown, pending: number): { forModel:
       pending,
       actions,
       steps,
-      settings_changed: Array.isArray(row.settings_changed) ? row.settings_changed.filter((item): item is string => typeof item === "string") : [],
+      settings_changed: settingsChangedKeys(row.settings_changed),
       unexplained_removals: unexplained,
       issues,
       ...(notes ? { notes } : {}),

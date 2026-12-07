@@ -401,6 +401,32 @@ test("a template update sends every field", () => {
     open_occurrence_id: null,
   } satisfies StaffActionTemplate);
   assert.equal(templateSaveArgs(roundTrip).p_every, "7 days");
+  assert.equal(roundTrip.firstDue, "");
+  const prefilled = templateFromRow({
+    id: "tpl-1",
+    code: "weekly_check",
+    title: "Weekly check",
+    note: "Look at the queue",
+    schedule_kind: "interval",
+    every: "7 days",
+    cron_expr: null,
+    tz: "Europe/London",
+    spawn_mode: "after_completion",
+    first_due_at: null,
+    priority: "high",
+    assignee_user_id: SELF,
+    assignee_name: "Ada",
+    required_permission: "connectors.keys",
+    link_path: "/admin/actions",
+    entity_type: "connector",
+    entity_id: "adzuna_api",
+    extra: { kept: true },
+    is_active: true,
+    next_due_at: "2026-12-20T17:00:00.000Z",
+    last_spawned_at: null,
+    open_occurrence_id: null,
+  } satisfies StaffActionTemplate);
+  assert.equal(prefilled.firstDue, "2026-12-20");
 });
 
 test("recurring controls follow staff_actions.manage, not a role name", () => {

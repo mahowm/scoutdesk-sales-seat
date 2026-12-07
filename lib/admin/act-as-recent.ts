@@ -1,5 +1,11 @@
 import type { RecentActAs } from "@/lib/act-as";
+import { STAFF_ROLES } from "@/lib/admin/preregister";
 import { isActAsHistoryRefused } from "@/lib/sales/routing";
+
+/** Staff are not client users. list_act_as_sessions answers them with 42501. */
+export function staffSkipsActAsHistory(role: string | null | undefined): boolean {
+  return (STAFF_ROLES as readonly string[]).includes((role || "").trim().toLowerCase());
+}
 
 /** Server rows win. A refusal or an empty list falls back to this browser. */
 export function recentActAsView<T>(

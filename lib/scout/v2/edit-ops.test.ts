@@ -7,6 +7,7 @@ import {
   applyLabelReplace,
   contentHashFromConflict,
   emptyEditState,
+  modelViewFromEngine,
   normaliseOutgoingOp,
   proposeSequenceEdits,
   submitSequenceEdits,
@@ -18,6 +19,20 @@ import { scoutPromptParts } from "@/lib/scout/v2/prompt";
 import { toolsForScoutChat } from "@/lib/scout/v2/tools";
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
+
+test("a settings-only change is an object, and its keys reach Scout", () => {
+  const empty = modelViewFromEngine({ ok: true, settings_changed: {}, actions: [], steps: [] }, 1);
+  assert.deepEqual(empty.forModel.settings_changed, []);
+  const changed = modelViewFromEngine({
+    ok: true,
+    settings_changed: { daily_intake_limit: { from: 50, to: 20 } },
+    actions: [],
+    steps: [],
+  }, 1);
+  assert.deepEqual(changed.forModel.settings_changed, ["daily_intake_limit"]);
+  const listed = modelViewFromEngine({ ok: true, settings_changed: ["tone"], actions: [], steps: [] }, 0);
+  assert.deepEqual(listed.forModel.settings_changed, ["tone"]);
+});
 
 test("edit tools replace the full-save tools, and a new chat keeps them", () => {
   const editing = toolsForScoutChat(undefined, true).map((tool) => tool.name);

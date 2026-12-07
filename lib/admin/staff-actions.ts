@@ -828,7 +828,7 @@ export function templateFromRow(template: StaffActionTemplate): StaffActionTempl
     cronExpr: template.cron_expr ?? "",
     tz: template.tz || "Europe/London",
     spawnMode: template.spawn_mode === "at_next_due" ? "at_next_due" : "after_completion",
-    firstDue: londonDateInput(template.first_due_at),
+    firstDue: londonDateInput(template.next_due_at),
     priority: template.priority || "normal",
     assignee: template.assignee_user_id ?? "",
     requiredPermission: template.required_permission ?? "",

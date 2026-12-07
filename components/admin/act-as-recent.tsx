@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { recentActAsView, sessionsAfterHistoryError } from "@/lib/admin/act-as-recent";
+import { recentActAsView, sessionsAfterHistoryError, staffSkipsActAsHistory } from "@/lib/admin/act-as-recent";
 import { readRecentActAs, type RecentActAs } from "@/lib/act-as";
 import { ActAsNow } from "@/components/admin/act-as-now";
 import { useAdmin } from "@/components/admin/context";
@@ -10,7 +10,7 @@ import { createSalesClient } from "@/lib/sales/rpc";
 import type { ActAsSessionRow } from "@/lib/sales/types";
 
 export function ActAsRecent() {
-  const { supabase } = useAdmin();
+  const { supabase, whoami } = useAdmin();
   const sales = useMemo(() => createSalesClient(supabase, null), [supabase]);
   const [local, setLocal] = useState<RecentActAs[]>([]);
   const [sessions, setSessions] = useState<ActAsSessionRow[] | null>(null);
@@ -20,6 +20,7 @@ export function ActAsRecent() {
   }, []);
 
   useEffect(() => {
+    if (staffSkipsActAsHistory(whoami.role)) return;
     let cancelled = false;
     void sales
       .listActAsSessions()
@@ -35,7 +36,7 @@ export function ActAsRecent() {
     return () => {
       cancelled = true;
     };
-  }, [sales]);
+  }, [sales, whoami.role]);
 
   return <RecentActAsList sessions={sessions} local={local} />;
 }

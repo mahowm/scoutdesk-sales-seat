@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { RecentActAsList } from "@/components/admin/act-as-recent";
 import { AdminProvider } from "@/components/admin/context";
-import { recentActAsView, sessionsAfterHistoryError } from "@/lib/admin/act-as-recent";
+import { recentActAsView, sessionsAfterHistoryError, staffSkipsActAsHistory } from "@/lib/admin/act-as-recent";
 import type { AdminCan } from "@/lib/admin/access";
 import type { ActAsSessionRow } from "@/lib/sales/types";
 
@@ -45,6 +45,15 @@ function html(sessions: ActAsSessionRow[] | null, local: { userId: string; name:
     </AdminProvider>,
   );
 }
+
+test("staff do not call list_act_as_sessions", () => {
+  assert.equal(staffSkipsActAsHistory("admin"), true);
+  assert.equal(staffSkipsActAsHistory("operator"), true);
+  assert.equal(staffSkipsActAsHistory("qa"), true);
+  assert.equal(staffSkipsActAsHistory("QA"), true);
+  assert.equal(staffSkipsActAsHistory("member"), false);
+  assert.equal(staffSkipsActAsHistory(null), false);
+});
 
 test("recent sessions prefer the server list and fall back after a refusal", () => {
   const server = [session(), session({ session_id: "s2", target_email: "bee@client.example" })];
