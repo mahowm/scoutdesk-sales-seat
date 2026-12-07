@@ -618,7 +618,7 @@ function listLength(value: unknown): number {
 
 /** A successful submit is finished. Warnings on that result are not another round. */
 export function submitSucceeded(name: string, result: unknown): boolean {
-  if (name !== "submit_sequences") return false;
+  if (name !== "submit_sequences" && name !== "submit_edits") return false;
   const row = record(result);
   return row?.ok === true && row.submitted === true;
 }

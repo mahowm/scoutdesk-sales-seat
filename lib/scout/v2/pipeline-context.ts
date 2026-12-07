@@ -105,6 +105,25 @@ function dropBulk(root: Record<string, unknown>) {
 }
 
 /**
+ * Edit chats already have PIPELINE AS BUILT. Drop the duplicate step dump,
+ * the live copy, settings, the build plan and the edit contract.
+ */
+export function editPipelineContext(value: unknown, max = PIPELINE_CONTEXT_MAX): string {
+  const root = asRecord(clone(value));
+  if (!root) return trimPipelineContext(value, max);
+  delete root.edit_contract;
+  const structure = asRecord(root.structure);
+  if (structure) {
+    delete structure.live;
+    delete structure.settings;
+    delete structure.build_plan;
+    const latest = asRecord(structure.latest);
+    if (latest) delete latest.steps;
+  }
+  return trimPipelineContext(root, max);
+}
+
+/**
  * Safety net. The server already caps pipeline_context at 12,000 characters.
  * change_requests, others_editing, and the latest step key, lane, type, label,
  * required, state and reason stay.

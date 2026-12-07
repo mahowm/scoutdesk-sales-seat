@@ -213,7 +213,7 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.match(prompt, /direct answer to the question|answer to that question/);
   assert.match(prompt, /I'll add more/);
   assert.match(prompt, /client's own words/);
-  assert.match(prompt, /Change either one only when the client asks to rename the lead pipeline and says the new name/);
+  assert.match(prompt, /Change them \(`set_meta`\) only when the client asks to rename the lead pipeline and says the new name/);
   assert.match(prompt, /UK B2B firms/);
   assert.equal(prompt.includes("Tell me more"), false);
   assert.match(prompt, /ScoutDesk/);
@@ -421,24 +421,7 @@ test("an edit keeps the lead pipeline name unless the client says the new one", 
     env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
     body: { messages: [], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
   };
-  let drafts = 0;
-  const shown = await runScoutTurn({
-    ...shared,
-    fetchImpl: async () => {
-      drafts += 1;
-      if (drafts > 1) return new Response(JSON.stringify({ content: [{ type: "text", text: "Here is the draft." }] }), { headers: { "content-type": "application/json" } });
-      return new Response(JSON.stringify({
-        content: [{
-          type: "tool_use",
-          id: "toolu_draft",
-          name: "update_draft",
-          input: { ...renamed, audience_summary: "Care homes", steps: [{ key: "s1", lane: "buying_moments", type: "signal", client_label: "Poor inspection" }] },
-        }],
-      }), { headers: { "content-type": "application/json" } });
-    },
-  });
-  assert.equal(shown.body.draft?.name, stored.clientLabel);
-  const saved = await runScoutTurn({
+  await runScoutTurn({
     ...shared,
     fetchImpl: async () => new Response(JSON.stringify({
       content: [{
@@ -456,13 +439,11 @@ test("an edit keeps the lead pipeline name unless the client says the new one", 
       }],
     }), { headers: { "content-type": "application/json" } }),
   });
-  const draft = calls.find((item) => item.name === "save_sequence_draft");
-  assert.equal(draft?.args.p_client_label, stored.clientLabel);
-  assert.equal(draft?.args.p_name, stored.name);
-  assert.equal(saved.body.handoff, true);
+  assert.equal(calls.some((item) => item.name === "save_sequence_draft"), false);
+  assert.equal(calls.some((item) => item.name === "scout_create_sequence"), false);
 });
 
-test("an edit submit sends the coerced note and a 22023 shape error stays fixable", async () => {
+test("a new chat submit sends the coerced note and a 22023 shape error stays fixable", async () => {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   let tools = 0;
   const result = await runScoutTurn({
@@ -475,13 +456,13 @@ test("an edit submit sends the coerced note and a 22023 shape error stays fixabl
             return {
               data: {
                 client: { website: null },
-                purpose: "edit_sequence",
+                purpose: "new_sequence",
                 pipeline_context: { sequence: { sequence_id: "seq-1" }, structure: { latest: { version: 2, version_id: "ver-2" } } },
               },
               error: null,
             };
           }
-          if (name === "save_sequence_draft") {
+          if (name === "scout_create_sequence") {
             return { data: null, error: { code: "22023", message: "internal_settings.source_notes must be a JSON object or array" } };
           }
           return { data: null, error: null };
@@ -516,8 +497,8 @@ test("an edit submit sends the coerced note and a 22023 shape error stays fixabl
     },
     body: { messages: [{ role: "user", content: "Please submit this change." }], clientId: "c1" },
   });
-  const draft = calls.find((item) => item.name === "save_sequence_draft");
-  const notes = (draft?.args.p_definition as { internal_settings?: { source_notes?: { note?: string }; readiness?: { note?: string } } } | undefined)?.internal_settings;
+  const draft = calls.find((item) => item.name === "scout_create_sequence");
+  const notes = ((draft?.args.p_handoff as { sequences?: Array<{ internal_settings?: { source_notes?: { note?: string }; readiness?: { note?: string } } }> } | undefined)?.sequences?.[0])?.internal_settings;
   assert.deepEqual(notes?.source_notes, { note: "424242" });
   assert.deepEqual(notes?.readiness, { note: "true" });
   assert.equal(result.body.blocking, undefined);
@@ -1216,21 +1197,15 @@ test("an edit save refuses a dropped step and allows an added one", async () => 
 
   const refused = await run(["n1", "n2", "n3"]);
   assert.equal(refused.calls.some((item) => item.name === "save_sequence_draft"), false);
+  assert.equal(refused.calls.some((item) => item.name === "scout_create_sequence"), false);
   assert.equal(refused.calls.some((item) => item.name === "submit_sequence_for_approval"), false);
-  assert.equal(refused.result.body.reply, EDIT_SAVE_REFUSED_LINE);
-  const dropLog = refused.logs.find((line) => line.startsWith("scout_edit_step_drop_refused"));
-  assert.ok(dropLog);
-  for (const key of stored.map((step) => step.key)) assert.match(dropLog || "", new RegExp(`\\b${key}\\b`));
+  assert.notEqual(refused.result.body.handoff, true);
+  assert.equal(refused.logs.some((line) => line.startsWith("scout_edit_full_save_rejected")), true);
 
-  const allowed = await run(["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11"]);
-  const draft = allowed.calls.find((item) => item.name === "save_sequence_draft");
-  assert.ok(draft);
-  const savedKeys = ((draft?.args.p_definition as { steps?: Array<{ key?: string }> }).steps || []).map((step) => step.key);
-  for (const key of ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11"]) {
-    assert.equal(savedKeys.includes(key), true, `saved definition lost ${key}`);
-  }
-  assert.equal(allowed.logs.some((line) => line.startsWith("scout_edit_step_drop_refused")), false);
-  assert.equal(allowed.result.body.handoff, true);
+  const alsoRefused = await run(["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11"]);
+  assert.equal(alsoRefused.calls.some((item) => item.name === "save_sequence_draft"), false);
+  assert.equal(alsoRefused.calls.some((item) => item.name === "scout_create_sequence"), false);
+  assert.notEqual(alsoRefused.result.body.handoff, true);
 });
 
 const SAVE_JOB = "22222222-2222-4222-8222-222222222222";
