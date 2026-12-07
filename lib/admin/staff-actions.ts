@@ -163,10 +163,10 @@ export class StaffActionsError extends Error {
 }
 
 const HINTS: Record<string, string> = {
-  already_closed: "This action is already closed.",
-  system_item: "A system action cannot be edited.",
-  system_item_auto_clears: "This action clears itself when the problem is fixed. You can dismiss it with a reason.",
-  not_snoozed: "This action is not snoozed.",
+  already_closed: "This task is already closed.",
+  system_item: "A system task cannot be edited.",
+  system_item_auto_clears: "This task clears itself when the problem is fixed. You can dismiss it with a reason.",
+  not_snoozed: "This task is not snoozed.",
 };
 
 const LABELS: Record<string, string> = {
@@ -242,6 +242,53 @@ export function connectorKeysQuery(tab: string | null | undefined, connector: st
   if (raw === "requests" || raw === "build requests") return { tab: "Build requests", connector: null };
   const keys = raw === "keys";
   return { tab: keys ? "Keys" : null, connector: keys && safe ? safe : null };
+}
+
+/**
+ * Connection-key tasks. The list call has no kind argument, so the page
+ * filters after it has loaded every row. Live only raises connector_key_missing.
+ * A later connector_key_ kind, such as an expiring key, is included too.
+ */
+export function isConnectionKeyTask(kind: string): boolean {
+  return kind.startsWith("connector_key_");
+}
+
+export function connectionKeyList(list: StaffActionList): StaffActionList {
+  const items = list.items.filter((item) => isConnectionKeyTask(item.kind));
+  return { ...list, items, total: items.length, offset: 0 };
+}
+
+/** Read every page. The engine returns at most 500 rows at a time. */
+export async function gatherStaffActions(
+  loadPage: (offset: number, limit: number) => Promise<StaffActionList>,
+): Promise<StaffActionList> {
+  const first = await loadPage(0, 500);
+  const items = [...first.items];
+  let offset = items.length;
+  while (offset < first.total) {
+    const page = await loadPage(offset, 500);
+    if (page.items.length === 0) break;
+    items.push(...page.items);
+    const next = offset + page.items.length;
+    if (next <= offset) break;
+    offset = next;
+  }
+  return { ...first, items, offset: 0 };
+}
+
+/** `?type=keys` is the connection-key filter. Other query values stay put. */
+export function tasksPageHref(search: string, keys: boolean): string {
+  const params = new URLSearchParams(search.replace(/^\?/, ""));
+  if (keys) params.set("type", "keys");
+  else params.delete("type");
+  const text = params.toString();
+  return text ? `/admin/tasks?${text}` : "/admin/tasks";
+}
+
+/** Old /admin/actions links, including the query string. */
+export function actionsRedirectHref(search: string): string {
+  const text = new URLSearchParams(search.replace(/^\?/, "")).toString();
+  return text ? `/admin/tasks?${text}` : "/admin/tasks";
 }
 
 export function cardsInView<T extends { connector_code: string }>(visible: T[], all: T[], focus: string | null): T[] {
@@ -721,7 +768,7 @@ export function templateIssue(input: StaffActionTemplateInput, creating: boolean
   const code = input.code.trim();
   if (creating && !code) return "Add a code of lower-case letters, numbers and underscores.";
   if (code && !/^[a-z][a-z0-9_]*$/.test(code)) return "Use a code of lower-case letters, numbers and underscores.";
-  if (!creating && !input.id) return "That recurring action could not be found.";
+  if (!creating && !input.id) return "That recurring task could not be found.";
   if (!STAFF_ACTION_PRIORITIES.includes(input.priority as StaffActionPriority)) return "Choose a priority.";
   if (input.scheduleKind === "interval") {
     const issue = intervalIssue(input.every);
@@ -835,13 +882,13 @@ export function staffActionErrorMessage(error: { code?: string | null; message?:
     if (/mfa|aal2/i.test(message)) return "Confirm your authenticator, then try again.";
     return "You don't have permission to do that.";
   }
-  if (code === "P0002") return "That action has just been cleared, or you can no longer see it.";
+  if (code === "P0002") return "That task has just been cleared, or you can no longer see it.";
   if (code === "55000") {
     if (HINTS[hint]) return HINTS[hint];
     for (const [key, sentence] of Object.entries(HINTS)) {
       if (hint.includes(key) || message.includes(key)) return sentence;
     }
-    return "That action is not in the right state.";
+    return "That task is not in the right state.";
   }
   if (code === "22023") {
     if (/future/i.test(message)) return "Choose a time in the future.";

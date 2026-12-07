@@ -20,7 +20,7 @@ export type AdminMenuItem = {
 /** The console menu, in contract order. */
 export const ADMIN_MENU: AdminMenuItem[] = [
   { href: "/admin", label: "Overview" },
-  { href: "/admin/actions", label: "Actions" },
+  { href: "/admin/tasks", label: "Tasks" },
   { href: "/admin/review", label: "Review queue" },
   { href: "/admin/leads", label: "Leads" },
   { href: "/admin/company-checks", label: "Company checks" },
@@ -33,7 +33,7 @@ export const ADMIN_MENU: AdminMenuItem[] = [
   { href: "/admin/connectors", label: "Connector queue" },
   { href: "/admin/settings", label: "Settings" },
   { href: "/admin/audit", label: "Activity" },
-  { href: "/admin/tasks", label: "Tasks" },
+  { href: "/admin/bdm-tasks", label: "BDM tasks" },
 ];
 
 export function normalizeCan(value: unknown): AdminCan {

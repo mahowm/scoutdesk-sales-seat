@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { useAdmin } from "@/components/admin/context";
@@ -24,10 +25,12 @@ import {
 import {
   actionKeySourceView,
   blankTemplate,
+  connectionKeyList,
   createActionIssue,
   defaultStaffActionQuery,
   dismissIssue,
   editActionArgs,
+  gatherStaffActions,
   heldLeadsDetail,
   linkIssue,
   londonCivilTimestamp,
@@ -48,6 +51,7 @@ import {
   snoozeUntilIssue,
   staffOptions,
   templateFromRow,
+  tasksPageHref,
   templateIssue,
   StaffActionsError,
   type StaffAction,
@@ -76,7 +80,8 @@ type Handlers = {
 };
 
 export function StaffActionsPage() {
-  return <StaffActionBoard mode="page" />;
+  const search = useSearchParams();
+  return <StaffActionBoard mode="page" keysOnly={search.get("type") === "keys"} search={search.toString()} />;
 }
 
 export function StaffActionsPanel({ entityType, entityId }: { entityType: string; entityId: string }) {
@@ -88,12 +93,17 @@ function StaffActionBoard({
   mode,
   entityType = null,
   entityId = null,
+  keysOnly = false,
+  search = "",
 }: {
   mode: "page" | "panel";
   entityType?: string | null;
   entityId?: string | null;
+  keysOnly?: boolean;
+  search?: string;
 }) {
   const { supabase, whoami } = useAdmin();
+  const router = useRouter();
   const [query, setQuery] = useState<StaffActionQuery>(defaultStaffActionQuery());
   const [list, setList] = useState<StaffActionList | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -115,15 +125,17 @@ function StaffActionBoard({
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const next = await adminListStaffActions(supabase, request);
+      const next = keysOnly
+        ? connectionKeyList(await gatherStaffActions((offset, limit) => adminListStaffActions(supabase, { ...request, limit, offset })))
+        : await adminListStaffActions(supabase, request);
       setList(next);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Actions could not be loaded.");
+      setError(err instanceof Error ? err.message : "Tasks could not be loaded.");
     } finally {
       setLoading(false);
     }
-  }, [supabase, request]);
+  }, [supabase, request, keysOnly]);
 
   useEffect(() => {
     void load();
@@ -175,7 +187,7 @@ function StaffActionBoard({
       setTemplates(next);
       setTemplateNote(null);
     } catch (err) {
-      setTemplateNote(err instanceof Error ? err.message : "Recurring actions could not be loaded.");
+      setTemplateNote(err instanceof Error ? err.message : "Recurring tasks could not be loaded.");
     }
   }, [supabase, manage]);
 
@@ -222,6 +234,11 @@ function StaffActionBoard({
       {mode === "page" ? (
         <StaffActionFilters
           query={query}
+          keysOnly={keysOnly}
+          onKeys={(on) => {
+            setLimit(100);
+            router.replace(tasksPageHref(search, on), { scroll: false });
+          }}
           onChange={(next) => {
             setLimit(100);
             setQuery(next);
@@ -229,14 +246,14 @@ function StaffActionBoard({
         />
       ) : (
         <p className="text-sm text-muted">
-          Open actions for this record. <Link className="text-copper underline" href="/admin/actions">All actions</Link>
+          Open tasks for this record. <Link className="text-copper underline" href="/admin/tasks">All tasks</Link>
         </p>
       )}
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {staffNote ? <Notice>{staffNote}</Notice> : null}
-      {loading && !list ? <p className="text-sm text-muted">Loading actions…</p> : null}
+      {loading && !list ? <p className="text-sm text-muted">Loading tasks…</p> : null}
       {!loading && items.length === 0 && !error ? (
-        <p className="text-sm text-muted">{mode === "panel" ? "No open actions." : "No actions to show."}</p>
+        <p className="text-sm text-muted">{mode === "panel" ? "No open tasks." : keysOnly ? "No connection key tasks." : "No tasks to show."}</p>
       ) : null}
       <ul className="grid min-w-0 gap-3">
         {items.map((action) => (
@@ -245,7 +262,10 @@ function StaffActionBoard({
           </li>
         ))}
       </ul>
-      {mode === "page" && list && list.total > items.length && limit < 500 ? (
+      {mode === "page" && keysOnly && list && items.length > 0 ? (
+        <p className="text-sm text-muted">{items.length === 1 ? "1 connection key task." : `${items.length} connection key tasks.`}</p>
+      ) : null}
+      {mode === "page" && !keysOnly && list && list.total > items.length && limit < 500 ? (
         <div className="flex flex-wrap items-center gap-3">
           <p className="text-sm text-muted">Showing {items.length} of {list.total}.</p>
           <Button type="button" variant="secondary" onClick={() => setLimit(500)}>Show more</Button>
@@ -280,15 +300,15 @@ function StaffActionBoard({
 
   if (mode === "panel") {
     return (
-      <section className="card grid min-w-0 gap-3 p-4" aria-label="Actions">
-        <h2 className="font-serif text-2xl">Actions</h2>
+      <section className="card grid min-w-0 gap-3 p-4" aria-label="Tasks">
+        <h2 className="font-serif text-2xl">Tasks</h2>
         {body}
       </section>
     );
   }
 
   return (
-    <AdminPage title="Actions" description="Open work for ScoutDesk staff.">
+    <AdminPage title="Tasks" description="Open tasks for ScoutDesk staff.">
       {body}
     </AdminPage>
   );
@@ -297,9 +317,13 @@ function StaffActionBoard({
 export function StaffActionFilters({
   query,
   onChange,
+  keysOnly = false,
+  onKeys = () => undefined,
 }: {
   query: StaffActionQuery;
   onChange: (next: StaffActionQuery) => void;
+  keysOnly?: boolean;
+  onKeys?: (on: boolean) => void;
 }) {
   function setScope(scope: StaffActionQuery["scope"]) {
     onChange({ ...query, scope });
@@ -309,7 +333,7 @@ export function StaffActionFilters({
   }
   return (
     <div className="grid min-w-0 gap-3">
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Whose actions">
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Whose tasks">
         <FilterButton pressed={query.scope === "mine"} onClick={() => setScope("mine")}>Mine</FilterButton>
         <FilterButton pressed={query.scope === "visible"} onClick={() => setScope("visible")}>All</FilterButton>
       </div>
@@ -319,6 +343,9 @@ export function StaffActionFilters({
         <FilterButton pressed={query.status === "closed"} onClick={() => setStatus("closed")}>Done</FilterButton>
       </div>
       {query.status === "closed" ? <p className="text-sm text-muted">Completed and dismissed.</p> : null}
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Kind">
+        <FilterButton pressed={keysOnly} onClick={() => onKeys(!keysOnly)}>Connection keys</FilterButton>
+      </div>
       <Field label="Source">
         <select
           className="select"
@@ -682,18 +709,18 @@ function CreateActionForm({
       setNote("");
       setDue("");
       setLink("");
-      setMessage("Action added.");
+      setMessage("Task added.");
     } catch (err) {
       setMessage(null);
-      setError(err instanceof Error ? err.message : "That action was not saved.");
+      setError(err instanceof Error ? err.message : "That task was not saved.");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <form className="card grid min-w-0 gap-3 p-4" onSubmit={(event) => void submit(event)} aria-label="New action">
-      <h2 className="font-serif text-2xl">New action</h2>
+    <form className="card grid min-w-0 gap-3 p-4" onSubmit={(event) => void submit(event)} aria-label="New task">
+      <h2 className="font-serif text-2xl">New task</h2>
       <Field label="Title">
         <input className="input" value={title} onChange={(event) => setTitle(event.target.value)} aria-label="Title" />
       </Field>
@@ -717,7 +744,7 @@ function CreateActionForm({
       </Field>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {message ? <Notice tone="good">{message}</Notice> : null}
-      <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Create action"}</Button>
+      <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Create task"}</Button>
     </form>
   );
 }
@@ -739,9 +766,9 @@ function RecurringSection({
   return (
     <section className="grid min-w-0 gap-3" aria-label="Recurring">
       <h2 className="font-serif text-2xl">Recurring</h2>
-      <p className="text-sm text-muted">A repeating action. Switching one off stops new occurrences. An open one stays until someone closes it.</p>
+      <p className="text-sm text-muted">A repeating task. Switching one off stops new occurrences. An open one stays until someone closes it.</p>
       {note ? <Notice tone="danger">{note}</Notice> : null}
-      {templates.length === 0 ? <p className="text-sm text-muted">No recurring actions yet.</p> : null}
+      {templates.length === 0 ? <p className="text-sm text-muted">No recurring tasks yet.</p> : null}
       <ul className="grid min-w-0 gap-2">
         {templates.map((template) => (
           <li key={template.id} className="card grid min-w-0 gap-1 p-3">
@@ -765,7 +792,7 @@ function RecurringSection({
           }}
         />
       ) : (
-        <Button type="button" variant="secondary" onClick={() => setEditing(blankTemplate())}>New recurring action</Button>
+        <Button type="button" variant="secondary" onClick={() => setEditing(blankTemplate())}>New recurring task</Button>
       )}
     </section>
   );
@@ -807,15 +834,15 @@ function TemplateForm({
     try {
       await onSave(input);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "That recurring action was not saved.");
+      setError(err instanceof Error ? err.message : "That recurring task was not saved.");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <form className="card grid min-w-0 gap-3 p-4" onSubmit={(event) => void submit(event)} aria-label={creating ? "New recurring action" : "Edit recurring action"}>
-      <h3 className="font-serif text-xl">{creating ? "New recurring action" : "Edit recurring action"}</h3>
+    <form className="card grid min-w-0 gap-3 p-4" onSubmit={(event) => void submit(event)} aria-label={creating ? "New recurring task" : "Edit recurring task"}>
+      <h3 className="font-serif text-xl">{creating ? "New recurring task" : "Edit recurring task"}</h3>
       <Field label="Code" hint="Lower case, with underscores.">
         <input className="input" value={input.code} onChange={(event) => patch({ code: event.target.value })} aria-label="Code" spellCheck={false} autoCapitalize="none" />
       </Field>
@@ -889,7 +916,7 @@ function TemplateForm({
       </label>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save recurring action"}</Button>
+        <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save recurring task"}</Button>
         <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
       </div>
     </form>

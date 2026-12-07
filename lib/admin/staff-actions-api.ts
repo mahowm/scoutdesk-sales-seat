@@ -53,7 +53,7 @@ export function adminMyStaffPermissions(supabase: SupabaseClient): Promise<Staff
 export function adminCreateStaffAction(supabase: SupabaseClient, draft: StaffActionDraft): Promise<StaffAction> {
   return call(supabase, "admin_create_staff_action", createActionArgs(draft), (value) => {
     const action = parseStaffAction(actionOf(value));
-    if (!action) throw new StaffActionsError("That action was not saved.");
+    if (!action) throw new StaffActionsError("That task was not saved.");
     return action;
   });
 }
@@ -61,7 +61,7 @@ export function adminCreateStaffAction(supabase: SupabaseClient, draft: StaffAct
 export function adminUpdateStaffAction(supabase: SupabaseClient, args: Record<string, unknown>): Promise<StaffAction> {
   return call(supabase, "admin_update_staff_action", args, (value) => {
     const action = parseStaffAction(actionOf(value));
-    if (!action) throw new StaffActionsError("That action was not saved.");
+    if (!action) throw new StaffActionsError("That task was not saved.");
     return action;
   });
 }
@@ -69,7 +69,7 @@ export function adminUpdateStaffAction(supabase: SupabaseClient, args: Record<st
 export function adminAssignStaffAction(supabase: SupabaseClient, actionId: string, userId: string | null): Promise<StaffAction> {
   return call(supabase, "admin_assign_staff_action", assignArgs(actionId, userId), (value) => {
     const action = parseStaffAction(actionOf(value));
-    if (!action) throw new StaffActionsError("That action was not saved.");
+    if (!action) throw new StaffActionsError("That task was not saved.");
     return action;
   });
 }
@@ -77,7 +77,7 @@ export function adminAssignStaffAction(supabase: SupabaseClient, actionId: strin
 export function adminSnoozeStaffAction(supabase: SupabaseClient, actionId: string, choice: { for?: string; until?: string }): Promise<StaffAction> {
   return call(supabase, "admin_snooze_staff_action", snoozeArgs(actionId, choice), (value) => {
     const action = parseStaffAction(actionOf(value));
-    if (!action) throw new StaffActionsError("That action was not saved.");
+    if (!action) throw new StaffActionsError("That task was not saved.");
     return action;
   });
 }
@@ -85,7 +85,7 @@ export function adminSnoozeStaffAction(supabase: SupabaseClient, actionId: strin
 export function adminUnsnoozeStaffAction(supabase: SupabaseClient, actionId: string): Promise<StaffAction> {
   return call(supabase, "admin_unsnooze_staff_action", { p_id: actionId }, (value) => {
     const action = parseStaffAction(actionOf(value));
-    if (!action) throw new StaffActionsError("That action was not saved.");
+    if (!action) throw new StaffActionsError("That task was not saved.");
     return action;
   });
 }
@@ -93,7 +93,7 @@ export function adminUnsnoozeStaffAction(supabase: SupabaseClient, actionId: str
 export function adminRescheduleStaffAction(supabase: SupabaseClient, args: Record<string, unknown>): Promise<StaffAction> {
   return call(supabase, "admin_reschedule_staff_action", args, (value) => {
     const action = parseStaffAction(actionOf(value));
-    if (!action) throw new StaffActionsError("That action was not saved.");
+    if (!action) throw new StaffActionsError("That task was not saved.");
     return action;
   });
 }
@@ -101,7 +101,7 @@ export function adminRescheduleStaffAction(supabase: SupabaseClient, args: Recor
 export function adminCompleteStaffAction(supabase: SupabaseClient, actionId: string): Promise<StaffAction> {
   return call(supabase, "admin_complete_staff_action", { p_id: actionId }, (value) => {
     const action = parseStaffAction(actionOf(value));
-    if (!action) throw new StaffActionsError("That action was not saved.");
+    if (!action) throw new StaffActionsError("That task was not saved.");
     return action;
   });
 }
@@ -109,7 +109,7 @@ export function adminCompleteStaffAction(supabase: SupabaseClient, actionId: str
 export function adminDismissStaffAction(supabase: SupabaseClient, actionId: string, reason: string): Promise<StaffAction> {
   return call(supabase, "admin_dismiss_staff_action", { p_id: actionId, p_reason: reason.trim() }, (value) => {
     const action = parseStaffAction(actionOf(value));
-    if (!action) throw new StaffActionsError("That action was not saved.");
+    if (!action) throw new StaffActionsError("That task was not saved.");
     return action;
   });
 }
@@ -123,7 +123,7 @@ export function adminSaveStaffActionTemplate(supabase: SupabaseClient, input: St
     const row = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>).template ?? value : value;
     const templates = parseStaffActionTemplates({ templates: [row] });
     const template = templates[0];
-    if (!template) throw new StaffActionsError("That recurring action was not saved.");
+    if (!template) throw new StaffActionsError("That recurring task was not saved.");
     return template;
   });
 }

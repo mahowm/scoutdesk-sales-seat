@@ -7,6 +7,7 @@ export const LEGACY_REDIRECTS = [
   { source: "/admin/sequences", destination: "/admin/lead-pipelines", permanent: true },
   { source: "/admin/sequences/:path*", destination: "/admin/lead-pipelines/:path*", permanent: true },
   { source: "/admin/act-as", destination: "/admin/users", permanent: true },
+  { source: "/admin/actions", destination: "/admin/tasks", permanent: true },
 ] as const;
 
 /** The lead-pipeline address for an old /sequences path, or null when it is already current. */

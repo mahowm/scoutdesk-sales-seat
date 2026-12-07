@@ -53,7 +53,7 @@ test("the menu follows the contract and has no Act as item", () => {
   const labels = (can: AdminCan, role: string) => menuFor(can, role).map((item) => item.label);
   assert.deepEqual(labels(admin, "admin"), [
     "Overview",
-    "Actions",
+    "Tasks",
     "Review queue",
     "Leads",
     "Company checks",
@@ -66,7 +66,7 @@ test("the menu follows the contract and has no Act as item", () => {
     "Connector queue",
     "Settings",
     "Activity",
-    "Tasks",
+    "BDM tasks",
   ]);
   assert.equal(labels(admin, "admin").includes("Act as"), false);
   assert.equal(labels(operator, "operator").includes("Act as"), false);

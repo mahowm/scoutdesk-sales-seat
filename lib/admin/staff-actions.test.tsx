@@ -23,6 +23,8 @@ import {
   blankTemplate,
   cardsInView,
   connectorCardId,
+  actionsRedirectHref,
+  connectionKeyList,
   connectorKeysQuery,
   createActionArgs,
   createActionIssue,
@@ -30,7 +32,9 @@ import {
   defaultStaffActionQuery,
   dismissIssue,
   editActionArgs,
+  gatherStaffActions,
   heldLeadsDetail,
+  isConnectionKeyTask,
   intervalIssue,
   londonCivilTimestamp,
   parseStaffAction,
@@ -48,6 +52,7 @@ import {
   staffOptions,
   templateFromRow,
   templateIssue,
+  tasksPageHref,
   templateSaveArgs,
   type StaffAction,
   type StaffActionTemplate,
@@ -105,13 +110,16 @@ function html(item: StaffAction) {
   return renderToStaticMarkup(<StaffActionCard action={item} staff={[{ id: SELF, label: "Ada (you)" }]} handlers={handlers} />);
 }
 
-test("the menu shows Actions and the badge refreshes every minute", () => {
-  assert.equal(menuFor(admin, "admin").some((item) => item.href === "/admin/actions" && item.label === "Actions"), true);
+test("the menu shows Tasks and the badge refreshes every minute", () => {
+  assert.equal(menuFor(admin, "admin").some((item) => item.href === "/admin/tasks" && item.label === "Tasks"), true);
+  assert.equal(menuFor(admin, "admin").some((item) => item.href === "/admin/bdm-tasks" && item.label === "BDM tasks"), true);
   assert.equal(STAFF_ACTION_BADGE_MS, 60_000);
   const shell = readFileSync(join(root, "components/admin/shell.tsx"), "utf8");
   assert.match(shell, /STAFF_ACTION_BADGE_MS/);
   assert.match(shell, /STAFF_ACTIONS_CHANGED/);
   assert.match(shell, /adminStaffActionCount/);
+  assert.match(shell, /open tasks/);
+  assert.equal(shell.includes('href === "/admin/actions"'), false);
 });
 
 test("filters map to scope and status, with an optional source", () => {
@@ -148,6 +156,62 @@ test("filters map to scope and status, with an optional source", () => {
   assert.match(filters, /Done/);
   assert.match(filters, /Completed and dismissed/);
   assert.match(filters, /System/);
+  assert.match(filters, /Connection keys/);
+  assert.equal(filters.includes('aria-pressed="true">Connection keys'), false);
+  const keys = renderToStaticMarkup(
+    <StaffActionFilters query={defaultStaffActionQuery()} keysOnly onChange={() => undefined} />,
+  );
+  assert.match(keys, /aria-pressed="true">Connection keys/);
+});
+
+test("connection keys are the connector_key kinds, and the count is that list", async () => {
+  assert.equal(isConnectionKeyTask("connector_key_missing"), true);
+  assert.equal(isConnectionKeyTask("connector_key_expiring"), true);
+  assert.equal(isConnectionKeyTask("company_check_grey"), false);
+  assert.equal(isConnectionKeyTask("manual"), false);
+  const pages = [
+    {
+      items: [
+        action({ kind: "company_check_grey", action_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01", title: "Check" }),
+        action({ kind: "connector_key_missing", action_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02", title: "Missing key" }),
+      ],
+      total: 3,
+      status: "open",
+      scope: "visible",
+      limit: 2,
+      offset: 0,
+      checked_at: null,
+    },
+    {
+      items: [action({ kind: "connector_key_missing", action_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03", title: "Another key" })],
+      total: 3,
+      status: "open",
+      scope: "visible",
+      limit: 2,
+      offset: 2,
+      checked_at: null,
+    },
+  ];
+  const all = await gatherStaffActions(async (offset) => pages[offset === 0 ? 0 : 1]);
+  assert.equal(all.items.length, 3);
+  assert.equal(all.total, 3);
+  const keys = connectionKeyList(all);
+  assert.equal(keys.total, 2);
+  assert.deepEqual(keys.items.map((item) => item.action_id), [
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02",
+    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03",
+  ]);
+  assert.equal(tasksPageHref("", false), "/admin/tasks");
+  assert.equal(tasksPageHref("scope=mine", true), "/admin/tasks?scope=mine&type=keys");
+  assert.equal(tasksPageHref("?type=keys&scope=mine", false), "/admin/tasks?scope=mine");
+  assert.equal(actionsRedirectHref(""), "/admin/tasks");
+  assert.equal(actionsRedirectHref("type=keys"), "/admin/tasks?type=keys");
+  const page = readFileSync(join(root, "components/admin/staff-actions.tsx"), "utf8");
+  assert.match(page, /All tasks/);
+  assert.match(page, /href="\/admin\/tasks"/);
+  assert.equal(page.includes("All actions"), false);
+  assert.equal(page.includes(">New action<"), false);
+  assert.match(page, />New task</);
 });
 
 test("a row is plain text, with the priority, the due date and the waiting count", () => {
@@ -361,11 +425,11 @@ test("recurring controls follow staff_actions.manage, not a role name", () => {
 test("database errors use the hint and do not invent a success", () => {
   assert.equal(staffActionErrorMessage({ code: "42501", message: "aal2 required" }), "Confirm your authenticator, then try again.");
   assert.equal(staffActionErrorMessage({ code: "42501", message: "permission denied for staff_actions" }), "You don't have permission to do that.");
-  assert.equal(staffActionErrorMessage({ code: "P0002", message: "action not found" }), "That action has just been cleared, or you can no longer see it.");
-  assert.equal(staffActionErrorMessage({ code: "55000", message: "no", hint: "already_closed" }), "This action is already closed.");
-  assert.equal(staffActionErrorMessage({ code: "55000", message: "no", hint: "system_item" }), "A system action cannot be edited.");
+  assert.equal(staffActionErrorMessage({ code: "P0002", message: "action not found" }), "That task has just been cleared, or you can no longer see it.");
+  assert.equal(staffActionErrorMessage({ code: "55000", message: "no", hint: "already_closed" }), "This task is already closed.");
+  assert.equal(staffActionErrorMessage({ code: "55000", message: "no", hint: "system_item" }), "A system task cannot be edited.");
   assert.match(staffActionErrorMessage({ code: "55000", message: "no", hint: "system_item_auto_clears" }), /clears itself/);
-  assert.equal(staffActionErrorMessage({ code: "55000", message: "no", hint: "not_snoozed" }), "This action is not snoozed.");
+  assert.equal(staffActionErrorMessage({ code: "55000", message: "no", hint: "not_snoozed" }), "This task is not snoozed.");
   assert.equal(staffActionErrorMessage({ code: "23505", message: "duplicate" }), "That code is already in use. Choose another.");
   assert.equal(staffActionErrorMessage({ code: "PGRST202", message: "Could not find the function sales.admin_list_staff_actions" }), "This is not on this database yet.");
   assert.equal(parseStaffActionCount({ badge: 4, open: 6, mine: 1, unassigned: 3, overdue: 2, snoozed: 1 }).badge, 4);

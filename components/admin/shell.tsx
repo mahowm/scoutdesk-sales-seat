@@ -193,8 +193,8 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
                 )}
               >
                 {item.label}
-                {item.href === "/admin/actions" && actionBadge > 0 ? (
-                  <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white" aria-label={`${actionBadge} open actions`}>{actionBadge}</span>
+                {item.href === "/admin/tasks" && actionBadge > 0 ? (
+                  <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white" aria-label={`${actionBadge} open tasks`}>{actionBadge}</span>
                 ) : null}
                 {item.href === "/admin/lead-pipelines" && sequenceBadge > 0 ? (
                   <span className="ml-2 rounded-full bg-copper px-1.5 py-0.5 text-xs text-white">{sequenceBadge}</span>

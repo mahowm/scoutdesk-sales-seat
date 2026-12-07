@@ -150,6 +150,7 @@ test("old linkedin and support addresses land on the gated pages", () => {
     ["/admin/sequences", "/admin/lead-pipelines", true],
     ["/admin/sequences/:path*", "/admin/lead-pipelines/:path*", true],
     ["/admin/act-as", "/admin/users", true],
+    ["/admin/actions", "/admin/tasks", true],
   ]);
   assert.equal(authRedirect({ path: "/queue", aal: null }), "/login");
   assert.equal(authRedirect({ path: "/act-as/history", aal: null }), "/login");
