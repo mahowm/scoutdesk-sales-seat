@@ -41,8 +41,8 @@ export function ConfirmDialog({
 export function useActionConfirm() {
   const [pending, setPending] = useState<null | { message: string; run: () => void }>(null);
 
-  function ask(kind: ConfirmKind, run: () => void) {
-    setPending({ message: actionConfirm(kind), run });
+  function ask(kind: ConfirmKind, run: () => void, clientName?: string | null) {
+    setPending({ message: actionConfirm(kind, clientName), run });
   }
 
   const dialog = pending ? (

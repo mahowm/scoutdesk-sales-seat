@@ -1,10 +1,21 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { canPublish, canSignoff } from "@/lib/admin/access";
 import { isHeldLead } from "@/lib/admin/held-research";
-import { reviewQueueParam, reviewRowMatches } from "@/lib/admin/review-filter";
+import {
+  emptyReviewFilters,
+  reviewClientOptions,
+  reviewFiltersActive,
+  reviewFiltersFromSearch,
+  reviewRowVisible,
+  reviewSearchFromFilters,
+  reviewVerdictOptions,
+  sortReviewRows,
+  type ReviewFilters,
+} from "@/lib/admin/review-filter";
 import { adminPublishLead, adminReviewQueue, adminSignoffLead } from "@/lib/admin/api";
 import { cardContract, glanceFromRow } from "@/lib/admin/bdm-lead";
 import { signoffNoteError, signoffResultLabel, type SignoffDecision } from "@/lib/admin/signoff";
@@ -51,8 +62,8 @@ export function ReviewBoard() {
   const [tick, setTick] = useState(0);
   const [toast, setToast] = useState<{ tone: "good" | "danger"; text: string } | null>(null);
   const [heldRpcMissing, setHeldRpcMissing] = useState(false);
-  const [state, setState] = useState("");
-  const [stateReady, setStateReady] = useState(false);
+  const [filters, setFilters] = useState<ReviewFilters>(emptyReviewFilters);
+  const [filtersReady, setFiltersReady] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -69,21 +80,17 @@ export function ReviewBoard() {
   }, [supabase, tick]);
 
   useEffect(() => {
-    const read = () => setState(reviewQueueParam(new URLSearchParams(window.location.search).get("state")));
+    const read = () => setFilters(reviewFiltersFromSearch(new URLSearchParams(window.location.search)));
     read();
-    setStateReady(true);
+    setFiltersReady(true);
     window.addEventListener("popstate", read);
     return () => window.removeEventListener("popstate", read);
   }, []);
 
-  function chooseState(next: string) {
-    const value = reviewQueueParam(next);
-    setState(value);
+  function applyFilters(next: ReviewFilters) {
+    setFilters(next);
     setSelected([]);
-    const params = new URLSearchParams(window.location.search);
-    if (value) params.set("state", value);
-    else params.delete("state");
-    const query = params.toString();
+    const query = reviewSearchFromFilters(next);
     router.replace(query ? `${pathname}?${query}` : pathname);
   }
 
@@ -103,8 +110,8 @@ export function ReviewBoard() {
   }, [openId]);
 
   const visible = useMemo(
-    () => (rows ?? []).filter((row) => reviewRowMatches(asText(row.queue), state)),
-    [rows, state],
+    () => sortReviewRows((rows ?? []).filter((row) => reviewRowVisible(row, filters)), filters.sort),
+    [rows, filters],
   );
   const ids = useMemo(() => visible.map((row) => String(row.lead_id ?? "")).filter(Boolean), [visible]);
   const fit = useLeadFit(supabase, ids, null);
@@ -160,6 +167,15 @@ export function ReviewBoard() {
     setPrompt({ decision, ids: leadIds });
   }
 
+  function clientNameFor(leadIds: string[]): string | null {
+    const names = [...new Set(leadIds.flatMap((id) => {
+      const row = rows?.find((item) => String(item.lead_id) === id);
+      const name = asText(row?.client_name);
+      return name ? [name] : [];
+    }))];
+    return names.length === 1 ? names[0] : null;
+  }
+
   function askPublish(leadIds: string[]) {
     if (!leadIds.length) return;
     ask("publish", () => {
@@ -180,7 +196,7 @@ export function ReviewBoard() {
         setSelected([]);
         setTick((value) => value + 1);
       })();
-    });
+    }, clientNameFor(leadIds));
   }
 
   const openRow = rows?.find((row) => String(row.lead_id) === openId) ?? null;
@@ -205,13 +221,15 @@ export function ReviewBoard() {
           ))}
         </ul>
       ) : null}
-      <Field label="Status">
-        <select className="select max-w-xs" value={state} onChange={(event) => chooseState(event.target.value)}>
-          {REVIEW_FILTERS.map((item) => <option key={item.id || "all"} value={item.id}>{item.label}</option>)}
-        </select>
-      </Field>
-      {stateReady && rows && visible.length === 0 ? <p className="text-sm text-muted">Nothing is waiting.</p> : null}
-      {stateReady && visible.length > 0 ? (
+      <ReviewFiltersBar
+        rows={rows ?? []}
+        filters={filters}
+        shown={visible.length}
+        onChange={applyFilters}
+        clearHref={pathname}
+      />
+      {filtersReady && rows && visible.length === 0 ? <p className="text-sm text-muted">Nothing is waiting.</p> : null}
+      {filtersReady && visible.length > 0 ? (
         <div className="sticky top-0 z-10 -mx-4 border-b border-line bg-paper/95 px-4 py-3 backdrop-blur md:-mx-8 md:px-8">
           <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
             <input
@@ -225,21 +243,21 @@ export function ReviewBoard() {
           <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
             {signoff ? (
               <>
-                {isHeldLead({ queue: state }) ? null : (
+                {isHeldLead({ queue: filters.state }) ? null : (
                   <Button disabled={busy || selected.length === 0} onClick={() => askSignoff("approve", selected)}>Approve selected ({selected.length})</Button>
                 )}
                 <Button variant="secondary" disabled={busy || selected.length === 0} onClick={() => askSignoff("revise", selected)}>Send back selected ({selected.length})</Button>
                 <Button variant="danger" disabled={busy || selected.length === 0} onClick={() => askSignoff("reject", selected)}>Reject selected ({selected.length})</Button>
               </>
             ) : null}
-            {publish && !isHeldLead({ queue: state }) ? (
+            {publish && !isHeldLead({ queue: filters.state }) ? (
               <Button variant="secondary" disabled={busy || selected.length === 0} onClick={() => askPublish(selected)}>Publish selected ({selected.length})</Button>
             ) : null}
           </div>
         </div>
       ) : null}
       <div className="grid gap-3">
-        {(stateReady ? visible : []).map((row) => {
+        {(filtersReady ? visible : []).map((row) => {
           const leadId = String(row.lead_id ?? "");
           const held = isHeldLead({ queue: asText(row.queue), state: asText(row.state) });
           const counts = glanceFromRow(row).counts;
@@ -471,6 +489,75 @@ function BdmSheet({
         </div>
       </footer>
       )}
+    </div>
+  );
+}
+
+function ReviewFiltersBar({
+  rows,
+  filters,
+  shown,
+  onChange,
+  clearHref,
+}: {
+  rows: Record<string, unknown>[];
+  filters: ReviewFilters;
+  shown: number;
+  onChange: (next: ReviewFilters) => void;
+  clearHref: string;
+}) {
+  const clients = reviewClientOptions(rows);
+  const verdicts = reviewVerdictOptions(rows.filter((row) => !filters.client || String(row.client_id ?? "") === filters.client));
+  const statusCounts = REVIEW_FILTERS.map((item) => ({
+    ...item,
+    count: rows.filter((row) => reviewRowVisible(row, { ...emptyReviewFilters(), state: item.id })).length,
+  }));
+  return (
+    <div className="grid gap-3">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        <Field label="Client">
+          <select className="select" aria-label="Client" value={filters.client} onChange={(event) => onChange({ ...filters, client: event.target.value })}>
+            <option value="">All clients ({rows.length})</option>
+            {clients.map((client) => <option key={client.id} value={client.id}>{client.name} ({client.count})</option>)}
+          </select>
+        </Field>
+        <Field label="Status">
+          <select className="select" aria-label="Status" value={filters.state} onChange={(event) => onChange({ ...filters, state: event.target.value })}>
+            {statusCounts.map((item) => <option key={item.id || "all"} value={item.id}>{item.label} ({item.count})</option>)}
+          </select>
+        </Field>
+        {verdicts.length > 0 ? (
+          <Field label="Match">
+            <select className="select" aria-label="Match" value={filters.verdict} onChange={(event) => onChange({ ...filters, verdict: event.target.value })}>
+              <option value="">Any match</option>
+              {verdicts.map((item) => <option key={item.verdict} value={item.verdict}>{item.verdict} ({item.count})</option>)}
+            </select>
+          </Field>
+        ) : null}
+        <Field label="Company">
+          <input className="input" aria-label="Company" value={filters.search} placeholder="Search by company name" onChange={(event) => onChange({ ...filters, search: event.target.value })} />
+        </Field>
+        <Field label="Older than" hint="Days since the lead entered this status. Leave blank for any age.">
+          <input
+            className="input"
+            type="number"
+            min={1}
+            aria-label="Older than"
+            value={filters.olderThan ?? ""}
+            onChange={(event) => onChange({ ...filters, olderThan: event.target.value ? Number(event.target.value) : null })}
+          />
+        </Field>
+        <Field label="Age">
+          <select className="select" aria-label="Age" value={filters.sort} onChange={(event) => onChange({ ...filters, sort: event.target.value === "newest" ? "newest" : "oldest" })}>
+            <option value="oldest">Oldest first</option>
+            <option value="newest">Newest first</option>
+          </select>
+        </Field>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 text-sm text-muted">
+        <p>Showing {shown} of {rows.length}.</p>
+        {reviewFiltersActive(filters) ? <Link className="text-copper underline" href={clearHref}>Clear filters</Link> : null}
+      </div>
     </div>
   );
 }

@@ -29,3 +29,106 @@ export function reviewRowMatches(queue: string | null | undefined, state: string
 export function reviewFilterHref(state: typeof REVIEW_STATE_AWAITING | typeof REVIEW_STATE_APPROVED): string {
   return `/admin/review?state=${state}`;
 }
+
+export type ReviewSort = "oldest" | "newest";
+
+/** Filters the review page can apply from the columns admin_review_queue already returns. */
+export type ReviewFilters = {
+  state: string;
+  client: string;
+  search: string;
+  olderThan: number | null;
+  sort: ReviewSort;
+  verdict: string;
+};
+
+export function emptyReviewFilters(): ReviewFilters {
+  return { state: "", client: "", search: "", olderThan: null, sort: "oldest", verdict: "" };
+}
+
+export function reviewFiltersFromSearch(params: URLSearchParams): ReviewFilters {
+  const older = Number(params.get("older"));
+  return {
+    state: reviewQueueParam(params.get("state")),
+    client: (params.get("client") || "").trim(),
+    search: (params.get("q") || "").trim().slice(0, 80),
+    olderThan: Number.isFinite(older) && older > 0 ? Math.min(3650, Math.floor(older)) : null,
+    sort: params.get("sort") === "newest" ? "newest" : "oldest",
+    verdict: (params.get("verdict") || "").trim(),
+  };
+}
+
+export function reviewSearchFromFilters(filters: ReviewFilters): string {
+  const params = new URLSearchParams();
+  if (filters.state) params.set("state", filters.state);
+  if (filters.client) params.set("client", filters.client);
+  if (filters.search) params.set("q", filters.search);
+  if (filters.olderThan) params.set("older", String(filters.olderThan));
+  if (filters.sort === "newest") params.set("sort", "newest");
+  if (filters.verdict) params.set("verdict", filters.verdict);
+  return params.toString();
+}
+
+export function reviewFiltersActive(filters: ReviewFilters): boolean {
+  return Boolean(filters.state || filters.client || filters.search || filters.olderThan || filters.verdict || filters.sort === "newest");
+}
+
+export type ReviewListRow = {
+  client_id?: unknown;
+  client_name?: unknown;
+  company_name?: unknown;
+  queue?: unknown;
+  qa_verdict?: unknown;
+  ready_since?: unknown;
+};
+
+function textOf(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+export function reviewRowVisible(row: ReviewListRow, filters: ReviewFilters, now = Date.now()): boolean {
+  if (!reviewRowMatches(textOf(row.queue), filters.state)) return false;
+  if (filters.client && textOf(row.client_id) !== filters.client) return false;
+  if (filters.verdict && textOf(row.qa_verdict) !== filters.verdict) return false;
+  if (filters.search && !textOf(row.company_name).toLowerCase().includes(filters.search.toLowerCase())) return false;
+  if (filters.olderThan != null) {
+    const since = Date.parse(textOf(row.ready_since));
+    if (!Number.isFinite(since)) return false;
+    if ((now - since) / 86_400_000 < filters.olderThan) return false;
+  }
+  return true;
+}
+
+export function sortReviewRows<T extends ReviewListRow>(rows: T[], sort: ReviewSort): T[] {
+  return [...rows].sort((left, right) => {
+    const a = Date.parse(textOf(left.ready_since));
+    const b = Date.parse(textOf(right.ready_since));
+    const at = Number.isFinite(a) ? a : 0;
+    const bt = Number.isFinite(b) ? b : 0;
+    return sort === "newest" ? bt - at : at - bt;
+  });
+}
+
+export function reviewClientOptions(rows: ReviewListRow[]): Array<{ id: string; name: string; count: number }> {
+  const map = new Map<string, { id: string; name: string; count: number }>();
+  for (const row of rows) {
+    const id = textOf(row.client_id);
+    if (!id) continue;
+    const current = map.get(id);
+    if (current) current.count += 1;
+    else map.set(id, { id, name: textOf(row.client_name) || "Client", count: 1 });
+  }
+  return [...map.values()].sort((left, right) => left.name.localeCompare(right.name, "en-GB"));
+}
+
+export function reviewVerdictOptions(rows: ReviewListRow[]): Array<{ verdict: string; count: number }> {
+  const map = new Map<string, number>();
+  for (const row of rows) {
+    const verdict = textOf(row.qa_verdict);
+    if (!verdict) continue;
+    map.set(verdict, (map.get(verdict) ?? 0) + 1);
+  }
+  return [...map.entries()]
+    .sort((left, right) => left[0].localeCompare(right[0], "en-GB"))
+    .map(([verdict, count]) => ({ verdict, count }));
+}

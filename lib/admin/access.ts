@@ -88,10 +88,17 @@ export function canEditClient(can: AdminCan): boolean {
 
 export type ConfirmKind = "publish" | "requeue_phones" | "revoke";
 
-export function actionConfirm(kind: ConfirmKind): string {
+/** Who sees a published lead. A missing name stays generic. */
+export function publishConfirm(clientName?: string | null): string {
+  const name = clientName?.trim();
+  if (!name) return "Publishing makes this lead visible to the client's users immediately.";
+  return `Publishing makes this lead visible to ${name} users immediately.`;
+}
+
+export function actionConfirm(kind: ConfirmKind, clientName?: string | null): string {
   switch (kind) {
     case "publish":
-      return "Publishing makes this lead visible to Dawsongroup BDMs immediately.";
+      return publishConfirm(clientName);
     case "requeue_phones":
       return "This spends FullEnrich credits.";
     case "revoke":

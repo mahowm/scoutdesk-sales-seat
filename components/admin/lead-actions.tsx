@@ -9,12 +9,14 @@ import { Button, Field, Notice } from "@/components/ui";
 
 export function LeadActions({
   leadId,
+  clientName = null,
   onDone,
   includeSignoff = true,
   includePublish = true,
   held = false,
 }: {
   leadId: string;
+  clientName?: string | null;
   onDone?: () => void;
   includeSignoff?: boolean;
   includePublish?: boolean;
@@ -100,7 +102,7 @@ export function LeadActions({
       {includePublish && canPublish(can) && !held ? (
         <Button
           disabled={busy}
-          onClick={() => ask("publish", () => void run(() => adminPublishLead(supabase, leadId), "Published."))}
+          onClick={() => ask("publish", () => void run(() => adminPublishLead(supabase, leadId), "Published."), clientName)}
         >
           Publish
         </Button>

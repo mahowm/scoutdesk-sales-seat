@@ -164,6 +164,22 @@ test("filters map to scope and status, with an optional source", () => {
   assert.match(keys, /aria-pressed="true">Connection keys/);
 });
 
+test("a company with no Companies House record shows a plain reason", () => {
+  const rendered = html(action({
+    kind: "company_no_ch_record",
+    title: "No Companies House record: North Care",
+    extra: { reason: "gp_partnership" },
+  }));
+  assert.match(rendered, /Reason: GP practice or partnership/);
+  assert.equal(rendered.includes("gp_partnership"), false);
+  const unknown = html(action({
+    kind: "company_no_ch_record",
+    title: "No Companies House record: Somewhere",
+    extra: { reason: "made_up" },
+  }));
+  assert.match(unknown, /Reason: No Companies House record/);
+});
+
 test("connection keys are the connector_key kinds, and the count is that list", async () => {
   assert.equal(isConnectionKeyTask("connector_key_missing"), true);
   assert.equal(isConnectionKeyTask("connector_key_expiring"), true);

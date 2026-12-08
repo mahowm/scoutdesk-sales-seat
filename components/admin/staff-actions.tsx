@@ -66,6 +66,7 @@ import {
   type StaffPermissions,
 } from "@/lib/admin/staff-actions";
 import { formatDay, formatWhen } from "@/lib/format";
+import { noChReasonLabel } from "@/lib/admin/staff-wording";
 
 const ENTITY_TYPES = ["client", "lead", "pipeline", "connector"];
 
@@ -422,6 +423,9 @@ export function StaffActionCard({
       <p className="text-sm">Assignee: {action.assignee_name || "Unassigned"}</p>
       {resolved ? <p className="min-w-0 text-sm [overflow-wrap:anywhere]">{resolved}</p> : null}
       <ActionKeySource action={action} source={source} />
+      {action.kind === "company_no_ch_record" ? (
+        <p className="text-sm">Reason: {noChReasonLabel(action.extra.ch_reason)}</p>
+      ) : null}
       {open ? (
         <div className="flex min-w-0 flex-wrap gap-2">
           <SnoozeControl busy={busy} onSnooze={(choice) => run(() => handlers.onSnooze(action.action_id, choice))} />

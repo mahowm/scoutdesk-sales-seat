@@ -43,6 +43,7 @@ export type StaffActionExtra = {
   connectors: StaffActionConnector[];
   key_source: StaffActionKeySource | null;
   key_source_missing: boolean;
+  ch_reason: string | null;
 };
 
 export type StaffAction = {
@@ -182,6 +183,7 @@ const LABELS: Record<string, string> = {
   done: "Done",
   dismissed: "Dismissed",
   connector_key_missing: "Key missing",
+  company_no_ch_record: "No Companies House record",
 };
 
 export function notifyStaffActionsChanged(): void {
@@ -389,6 +391,7 @@ export function parseStaffActionExtra(value: unknown): StaffActionExtra {
     connectors: parseConnectors(row?.connectors),
     key_source: parseKeySource(row?.key_source),
     key_source_missing: flag(row?.key_source_missing),
+    ch_reason: optionalText(row?.reason),
   };
 }
 

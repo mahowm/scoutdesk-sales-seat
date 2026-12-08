@@ -33,7 +33,7 @@ import {
   type StaffMatchStatus,
 } from "@/lib/admin/match-strictness";
 import { INSOLVENCY_INACTIVE_LINE, INSOLVENCY_STEP_KEY } from "@/lib/scout/v2/pipeline-settings";
-import { plainQueueRequest, plainSecretLine } from "@/lib/admin/staff-wording";
+import { plainAwardBlock, plainQueueRequest, plainSecretLine } from "@/lib/admin/staff-wording";
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { BuildPlanList, RunnabilityStatusChip } from "@/components/admin/runnability-notice";
 import { RemovalTicks, SequenceDiffList } from "@/components/admin/sequence-diff";
@@ -479,8 +479,9 @@ function StepColumn({
               <p className="text-sm font-semibold">{step.client_label}{status ? <> <RunnabilityStatusChip status={status.status} team={status.team} /></> : null}</p>
               {dormant ? <p className="text-xs text-warn">Not yet active. Not connected.</p> : null}
               {dormant ? null : queues.map((badge, index) => {
+                const award = badge.queueRequest ? plainAwardBlock(badge.queueRequest) : null;
                 const queue = badge.queueRequest ? plainQueueRequest(badge.queueRequest) : null;
-                const queueText = queue || (badge.queueRequest && !/custom:|\|/.test(badge.queueRequest) ? `queue ${badge.queueRequest}` : badge.queueId && !/custom:|\|/.test(badge.queueId) ? `queue ${badge.queueId}` : "");
+                const queueText = award || queue || (badge.queueRequest && !/custom:|\|/.test(badge.queueRequest) ? `queue ${badge.queueRequest}` : badge.queueId && !/custom:|\|/.test(badge.queueId) ? `queue ${badge.queueId}` : "");
                 const key = plainSecretLine(staffKeyLine(badge) || "");
                 return (
                 <p key={`${badge.queueId || badge.queueRequest || "queue"}-${index}`} className="text-xs text-warn">

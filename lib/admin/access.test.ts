@@ -81,7 +81,9 @@ test("the menu follows the contract and has no Act as item", () => {
 });
 
 test("publish and phone re-check require the contract confirm text", () => {
-  assert.match(actionConfirm("publish"), /visible to Dawsongroup BDMs immediately/);
+  assert.equal(actionConfirm("publish", "Qualintro"), "Publishing makes this lead visible to Qualintro users immediately.");
+  assert.equal(actionConfirm("publish"), "Publishing makes this lead visible to the client's users immediately.");
+  assert.equal(actionConfirm("publish", "  "), "Publishing makes this lead visible to the client's users immediately.");
   assert.match(actionConfirm("requeue_phones"), /spends FullEnrich credits/);
   assert.match(actionConfirm("revoke"), /Revoke this user's access/);
 });
