@@ -19,7 +19,7 @@ import {
 } from "@/lib/admin/review-filter";
 import { adminPublishLead, adminReviewQueue, adminSignoffLead } from "@/lib/admin/api";
 import { cardContract, glanceFromRow } from "@/lib/admin/bdm-lead";
-import { signoffNoteError, signoffResultLabel, type SignoffDecision } from "@/lib/admin/signoff";
+import { signoffNoteError, signoffResultLabel, type ReworkStage, type SignoffDecision } from "@/lib/admin/signoff";
 import { useAdmin } from "@/components/admin/context";
 import { FitGlance } from "@/components/contact-held";
 import { CareerMark } from "@/components/linkedin-background";
@@ -30,6 +30,7 @@ import { BdmPreview } from "@/components/admin/bdm-preview";
 import { HeldLeadPanel } from "@/components/admin/held-research";
 import { HeldDrawerActions } from "@/components/admin/held-decisions";
 import { LeadActions } from "@/components/admin/lead-actions";
+import { ReworkStageChoice } from "@/components/admin/rework-stage";
 import { useActionConfirm } from "@/components/admin/confirm";
 import { Button, Field, Notice } from "@/components/ui";
 import { asText } from "@/lib/sales/present";
@@ -56,6 +57,7 @@ export function ReviewBoard() {
   const [actionsId, setActionsId] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [prompt, setPrompt] = useState<{ decision: "reject" | "revise"; ids: string[] } | null>(null);
+  const [reworkStage, setReworkStage] = useState<ReworkStage>("draft_card");
   const [reason, setReason] = useState("");
   const [reasonError, setReasonError] = useState<string | null>(null);
   const [results, setResults] = useState<Result[]>([]);
@@ -143,7 +145,12 @@ export function ReviewBoard() {
     const next: Result[] = [];
     for (const id of leadIds) {
       try {
-        await adminSignoffLead(supabase, { leadId: id, decision, note: note.trim() || undefined });
+        await adminSignoffLead(supabase, {
+          leadId: id,
+          decision,
+          note: note.trim() || undefined,
+          reworkStage: decision === "revise" ? reworkStage : undefined,
+        });
         next.push({ id, company: companyOf(id), ok: true, message: signoffResultLabel(decision) });
       } catch (err) {
         const message = err instanceof Error ? err.message : "Not saved.";
@@ -165,6 +172,7 @@ export function ReviewBoard() {
     }
     setReason("");
     setReasonError(null);
+    setReworkStage("draft_card");
     setPrompt({ decision, ids: leadIds });
   }
 
@@ -389,6 +397,11 @@ export function ReviewBoard() {
             <p className="mt-2 text-sm text-muted">
               This reason is saved on {prompt.ids.length === 1 ? "this lead" : `all ${prompt.ids.length} leads`}.
             </p>
+            {prompt.decision === "revise" ? (
+              <div className="mt-3">
+                <ReworkStageChoice value={reworkStage} onChange={setReworkStage} />
+              </div>
+            ) : null}
             <div className="mt-3">
               <Field label="Reason" hint="At least 5 characters." error={reasonError}>
                 <textarea className="textarea" value={reason} onChange={(event) => setReason(event.target.value)} />

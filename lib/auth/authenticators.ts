@@ -1,3 +1,5 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+
 /** Verified TOTP factors, plus the fields the authenticator screens need. */
 export type AuthenticatorFactor = {
   id: string;
@@ -23,13 +25,13 @@ export function unverifiedTotpIds(factors: readonly AuthenticatorFactor[] | null
   return ids;
 }
 
-/** An abandoned enrol with this exact name. Verified factors are left alone. */
+/** An abandoned enrol with this name, ignoring letter case. Verified factors are left alone. */
 export function abandonedTotpIds(factors: readonly AuthenticatorFactor[] | null | undefined, name: string): string[] {
-  const key = name.trim();
+  const key = name.trim().toLowerCase();
   if (!key || !factors) return [];
   const ids: string[] = [];
   for (const factor of factors) {
-    if (factor.factor_type === "totp" && factor.status === "unverified" && (factor.friendly_name ?? "").trim() === key) {
+    if (factor.factor_type === "totp" && factor.status === "unverified" && (factor.friendly_name ?? "").trim().toLowerCase() === key.toLowerCase()) {
       ids.push(factor.id);
     }
   }
@@ -55,12 +57,102 @@ export function factorLabel(factor: { friendly_name?: string | null }): string {
   return name || "Authenticator";
 }
 
-/** ScoutDesk 2, then ScoutDesk 3, skipping any name already stored. */
-export function nextAuthenticatorName(names: readonly (string | null | undefined)[]): string {
-  const taken = new Set(names.map((name) => (name ?? "").trim().toLowerCase()).filter((name) => name.length > 0));
+function storedName(name: string | null | undefined): string {
+  return (name ?? "").trim().toLowerCase();
+}
+
+function londonStamp(now: Date): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/London",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(now);
+}
+
+/** ScoutDesk 2, then ScoutDesk 3. When every number is taken, a London date and time. */
+export function nextAuthenticatorName(names: readonly (string | null | undefined)[], now = new Date()): string {
+  const taken = new Set(names.map(storedName).filter((name) => name.length > 0));
   let number = 2;
   while (taken.has(`scoutdesk ${number}`) && number < 1000) number += 1;
-  return `ScoutDesk ${number}`;
+  if (!taken.has(`scoutdesk ${number}`)) return `ScoutDesk ${number}`;
+  const dated = `ScoutDesk ${londonStamp(now)}`;
+  if (!taken.has(dated.toLowerCase())) return dated;
+  return `${dated}:${String(now.getUTCSeconds()).padStart(2, "0")}`;
+}
+
+/**
+ * A friendly name that does not match a factor we are keeping.
+ * Unverified authenticators are dropped before enrol, so they do not count unless `includeUnverified` is set.
+ */
+export function enrolFriendlyName(
+  factors: readonly AuthenticatorFactor[] | null | undefined,
+  preferred = "",
+  blocked: readonly string[] = [],
+  includeUnverified = false,
+): string {
+  const source = (factors ?? []).filter((factor) => includeUnverified || !(factor.factor_type === "totp" && factor.status === "unverified"));
+  const names = [...source.map((factor) => factor.friendly_name), ...blocked];
+  const taken = new Set(names.map(storedName).filter((name) => name.length > 0));
+  const trimmed = preferred.trim();
+  if (trimmed && !taken.has(trimmed.toLowerCase())) return trimmed;
+  return nextAuthenticatorName(names);
+}
+
+export function friendlyNameConflict(message: string | null | undefined): boolean {
+  return /friendly name|already exists/i.test(message ?? "");
+}
+
+type TotpEnrolApi = Pick<SupabaseClient["auth"]["mfa"], "listFactors" | "unenroll" | "enroll">;
+
+export type TotpEnrolResult =
+  | { ok: true; factorId: string; qr: string; secret: string; name: string }
+  | { ok: false; error: string };
+
+async function dropUnverifiedTotp(mfa: TotpEnrolApi, factors: readonly AuthenticatorFactor[]) {
+  for (const id of unverifiedTotpIds(factors)) {
+    await mfa.unenroll({ factorId: id });
+  }
+}
+
+/**
+ * Enrol a TOTP factor under a name no existing factor is using, including unverified ones.
+ * Unverified leftovers are removed first. A name clash is tried once more under a new name.
+ * A verified factor is never removed. When `renameIfTaken` is off, a name already kept is refused.
+ */
+export async function enrolTotpFactor(
+  mfa: TotpEnrolApi,
+  options: { preferred?: string; renameIfTaken?: boolean } = {},
+): Promise<TotpEnrolResult> {
+  const preferred = options.preferred?.trim() ?? "";
+  const listed = await mfa.listFactors();
+  if (listed.error) return { ok: false, error: authenticatorActionError(listed.error.message) };
+  const factors = listed.data?.all ?? [];
+  if (preferred && !options.renameIfTaken) {
+    const issue = deviceNameIssue(preferred, factors);
+    if (issue) return { ok: false, error: issue };
+  }
+  const name = enrolFriendlyName(factors, preferred);
+  await dropUnverifiedTotp(mfa, factors);
+  const enrolled = await mfa.enroll({ factorType: "totp", friendlyName: name });
+  if (!enrolled.error && enrolled.data?.type === "totp") {
+    return { ok: true, factorId: enrolled.data.id, qr: enrolled.data.totp.qr_code, secret: enrolled.data.totp.secret, name };
+  }
+  const failure = enrolled.error?.message ?? "Could not start authenticator setup.";
+  if (!friendlyNameConflict(failure)) return { ok: false, error: authenticatorActionError(failure) };
+  const again = await mfa.listFactors();
+  if (again.error) return { ok: false, error: authenticatorActionError(again.error.message) };
+  const fresh = again.data?.all ?? [];
+  await dropUnverifiedTotp(mfa, fresh);
+  const retryName = enrolFriendlyName(fresh, "", [name], true);
+  const retried = await mfa.enroll({ factorType: "totp", friendlyName: retryName });
+  if (!retried.error && retried.data?.type === "totp") {
+    return { ok: true, factorId: retried.data.id, qr: retried.data.totp.qr_code, secret: retried.data.totp.secret, name: retryName };
+  }
+  return { ok: false, error: authenticatorActionError(retried.error?.message ?? failure) };
 }
 
 /**

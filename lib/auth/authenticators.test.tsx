@@ -12,6 +12,8 @@ import {
   authenticatorActionError,
   challengeSelection,
   deviceNameIssue,
+  enrolFriendlyName,
+  enrolTotpFactor,
   factorToDropOnCancel,
   LAST_AUTHENTICATOR_REASON,
   mayUnenroll,
@@ -22,6 +24,8 @@ import {
 } from "./authenticators";
 
 const panel = readFileSync(new URL("../../components/auth/authenticator-panel.tsx", import.meta.url), "utf8");
+const addAnother = readFileSync(new URL("../../components/auth/your-authenticators.tsx", import.meta.url), "utf8");
+const helpers = readFileSync(new URL("./authenticators.ts", import.meta.url), "utf8");
 const signIn = readFileSync(new URL("../../app/mfa/page.tsx", import.meta.url), "utf8");
 
 function factor(partial: Partial<AuthenticatorFactor> & { id: string }): AuthenticatorFactor {
@@ -38,14 +42,18 @@ test("setup cleanup unenrolls only unverified authenticator factors", () => {
   ];
   assert.deepEqual(unverifiedTotpIds(factors), ["draft"]);
   assert.deepEqual(abandonedTotpIds(factors, "ScoutDesk 2"), ["draft"]);
+  assert.deepEqual(abandonedTotpIds(factors, "scoutdesk 2"), ["draft"]);
   assert.deepEqual(abandonedTotpIds(factors, "ScoutDesk"), []);
   assert.equal(factorToDropOnCancel("live", factors), null);
   assert.equal(factorToDropOnCancel("draft", factors), "draft");
   assert.equal(factorToDropOnCancel("phone", factors), null);
   assert.equal(factorToDropOnCancel("missing", factors), null);
   assert.equal(factorToDropOnCancel(null, factors), null);
-  assert.equal(panel.includes("unverifiedTotpIds(factors?.all)"), true);
+  assert.match(helpers, /unverifiedTotpIds\(factors\)/);
+  assert.match(panel, /enrolTotpFactor/);
+  assert.match(addAnother, /enrolTotpFactor/);
   assert.equal(panel.includes('status !== "verified"'), false);
+  assert.equal(helpers.includes('status !== "verified"'), false);
 });
 
 test("one verified factor keeps today's sign-in challenge, with no picker", () => {
@@ -154,6 +162,14 @@ test("the next device name skips names already in use", () => {
   assert.equal(nextAuthenticatorName(["ScoutDesk"]), "ScoutDesk 2");
   assert.equal(nextAuthenticatorName(["ScoutDesk", "ScoutDesk 2"]), "ScoutDesk 3");
   assert.equal(nextAuthenticatorName(["scoutdesk 2", "ScoutDesk 3"]), "ScoutDesk 4");
+  const full = ["ScoutDesk", ...Array.from({ length: 999 }, (_, index) => `ScoutDesk ${index + 2}`)];
+  assert.match(nextAuthenticatorName(full, new Date("2026-12-08T11:04:00Z")), /ScoutDesk 8 Dec 2026, 11:04/);
+  const live = factor({ id: "live", friendly_name: "ScoutDesk" });
+  const leftover = factor({ id: "left", status: "unverified", friendly_name: "ScoutDesk 2" });
+  assert.equal(enrolFriendlyName([live]), "ScoutDesk 2");
+  assert.equal(enrolFriendlyName([live], "ScoutDesk"), "ScoutDesk 2");
+  assert.equal(enrolFriendlyName([live], "Work phone"), "Work phone");
+  assert.equal(enrolFriendlyName([live, leftover], "", [], true), "ScoutDesk 3");
   assert.equal(deviceNameIssue("  ", []), "Give this authenticator a name.");
   assert.equal(deviceNameIssue("Work phone", [factor({ id: "a" })]), null);
   assert.equal(
@@ -170,4 +186,68 @@ test("the next device name skips names already in use", () => {
     "That name is already in use. Try another.",
   );
   assert.match(authenticatorActionError("Maximum number of verified factors reached"), /as many authenticators/);
+});
+
+test("a second authenticator is enrolled under a name that is not already in use", async () => {
+  const live = factor({ id: "live", friendly_name: "ScoutDesk" });
+  const leftover = factor({ id: "left", status: "unverified", friendly_name: "scoutdesk 2" });
+  const phone = factor({ id: "phone", status: "unverified", factor_type: "phone", friendly_name: "Mobile" });
+  const stored = [live, leftover, phone];
+  const dropped: string[] = [];
+  const enrolled: string[] = [];
+  let block = true;
+  const mfa = {
+    async listFactors() {
+      return { data: { all: stored.map((item) => ({ ...item })) }, error: null };
+    },
+    async unenroll({ factorId }: { factorId: string }) {
+      dropped.push(factorId);
+      return { error: null };
+    },
+    async enroll({ friendlyName }: { factorType: "totp"; friendlyName: string }) {
+      enrolled.push(friendlyName);
+      if (block && friendlyName.toLowerCase() === "scoutdesk 2") {
+        block = false;
+        return { data: null, error: { message: 'A factor with the friendly name "ScoutDesk 2" for this user already exists' } };
+      }
+      return { data: { id: "new", type: "totp" as const, totp: { qr_code: "qr", secret: "secret" } }, error: null };
+    },
+  };
+
+  const second = await enrolTotpFactor(mfa as never, { preferred: "ScoutDesk 2" });
+  assert.equal(second.ok, true);
+  if (second.ok) assert.equal(second.name, "ScoutDesk 3");
+  assert.deepEqual(enrolled, ["ScoutDesk 2", "ScoutDesk 3"]);
+  assert.deepEqual(dropped, ["left", "left"]);
+  assert.equal(dropped.includes("live"), false);
+  assert.equal(dropped.includes("phone"), false);
+
+  const refused = await enrolTotpFactor(
+    {
+      ...mfa,
+      async enroll() {
+        return { data: null, error: { message: "should not enrol" } };
+      },
+    } as never,
+    { preferred: "ScoutDesk" },
+  );
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.equal(refused.error, "That name is already in use. Try another.");
+
+  const renamed = await enrolTotpFactor(
+    {
+      async listFactors() {
+        return { data: { all: [live] }, error: null };
+      },
+      async unenroll() {
+        return { error: null };
+      },
+      async enroll() {
+        return { data: { id: "new", type: "totp" as const, totp: { qr_code: "qr", secret: "secret", uri: "otpauth://x" } }, error: null };
+      },
+    } as never,
+    { preferred: "ScoutDesk", renameIfTaken: true },
+  );
+  assert.equal(renamed.ok, true);
+  if (renamed.ok) assert.equal(renamed.name, "ScoutDesk 2");
 });

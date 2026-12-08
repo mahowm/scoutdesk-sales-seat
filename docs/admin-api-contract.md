@@ -149,7 +149,7 @@ Each row also has: `lead_id, client_id, client_name, company_name, state, headli
 ### `admin_signoff_lead({ p_lead_id, p_decision, p_note?, p_rework_stage? = 'draft_card' })` → jsonb
 This wraps `core.signoff_lead`. `p_decision` is one of three values:
 - `approve`: the lead must be ready_to_publish and have a draft.
-- `revise`: sends the lead back to `p_rework_stage`. Needs a note of at least 5 characters.
+- `revise`: sends the lead back to `p_rework_stage`. Needs a note of at least 5 characters. The review screen offers Rewrite the message (`draft_card`, the default) or Find contacts again (`contact_find`).
 - `reject`: stops the lead and releases its allocation. Needs a note of at least 5 characters.
 
 The reviewer is always the signed-in staff member; the portal can't supply it. Returns `{ ok, signoff_id, lead_state, requeued_work_item_id }`. **Approving does not publish.**

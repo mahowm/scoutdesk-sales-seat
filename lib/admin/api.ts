@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { friendlyAdminMessage, type AdminCan } from "@/lib/admin/access";
 import { heldDecisionArgs } from "@/lib/admin/held-decisions";
 import { preregisterRpcArgs } from "@/lib/admin/preregister";
+import { signoffRpcArgs } from "@/lib/admin/signoff";
 
 /**
  * Staff admin calls. Every name is from docs/admin-api-contract.md.
@@ -240,16 +241,7 @@ export function adminSignoffLead(
   supabase: SupabaseClient,
   input: { leadId: string; decision: "approve" | "revise" | "reject"; note?: string; reworkStage?: string },
 ) {
-  return call<Record<string, unknown>>(
-    supabase,
-    "admin_signoff_lead",
-    defined({
-      p_lead_id: input.leadId,
-      p_decision: input.decision,
-      p_note: input.note || undefined,
-      p_rework_stage: input.decision === "revise" ? input.reworkStage || "draft_card" : undefined,
-    }),
-  );
+  return call<Record<string, unknown>>(supabase, "admin_signoff_lead", signoffRpcArgs(input));
 }
 
 /** p_act_as_session is null when staff are not acting as someone. The server text is translated in the UI. */

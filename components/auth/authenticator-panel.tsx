@@ -5,7 +5,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { AuthenticatorPicker } from "@/components/auth/authenticator-picker";
 import { Button, Field, Notice } from "@/components/ui";
 import { BRAND_NAME } from "@/lib/brand";
-import { challengeSelection, unverifiedTotpIds, type AuthenticatorFactor } from "@/lib/auth/authenticators";
+import { challengeSelection, enrolTotpFactor, type AuthenticatorFactor } from "@/lib/auth/authenticators";
 
 type EnrollState = { factorId: string; qr: string; secret: string };
 
@@ -30,25 +30,14 @@ export function AuthenticatorPanel({
     if (mode !== "enroll") return;
     let cancelled = false;
     void (async () => {
-      const { data: factors, error: factorError } = await supabase.auth.mfa.listFactors();
-      if (factorError) {
-        if (!cancelled) setError(factorError.message);
-        return;
-      }
-      for (const staleId of unverifiedTotpIds(factors?.all)) {
-        await supabase.auth.mfa.unenroll({ factorId: staleId });
-      }
-      const { data, error: enrollError } = await supabase.auth.mfa.enroll({
-        factorType: "totp",
-        friendlyName: BRAND_NAME,
-      });
+      const enrolled = await enrolTotpFactor(supabase.auth.mfa, { preferred: BRAND_NAME, renameIfTaken: true });
       if (cancelled) return;
-      if (enrollError || !data || data.type !== "totp") {
-        setError(enrollError?.message ?? "Could not start authenticator setup.");
+      if (!enrolled.ok) {
+        setError(enrolled.error);
         return;
       }
-      setEnroll({ factorId: data.id, qr: data.totp.qr_code, secret: data.totp.secret });
-      setFactorId(data.id);
+      setEnroll({ factorId: enrolled.factorId, qr: enrolled.qr, secret: enrolled.secret });
+      setFactorId(enrolled.factorId);
       setReady(true);
     })();
     return () => {

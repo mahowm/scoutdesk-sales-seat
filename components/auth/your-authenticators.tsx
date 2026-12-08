@@ -6,15 +6,15 @@ import { AuthenticatorPicker } from "@/components/auth/authenticator-picker";
 import { Button, Field, Notice } from "@/components/ui";
 import { formatDay } from "@/lib/format";
 import {
-  abandonedTotpIds,
   authenticatorActionError,
   challengeSelection,
   deviceNameIssue,
+  enrolFriendlyName,
+  enrolTotpFactor,
   factorLabel,
   factorToDropOnCancel,
   LAST_AUTHENTICATOR_REASON,
   mayUnenroll,
-  nextAuthenticatorName,
   removeBlockedReason,
   type AuthenticatorFactor,
 } from "@/lib/auth/authenticators";
@@ -150,7 +150,7 @@ export function YourAuthenticators({
   }
 
   function openAdd() {
-    setDeviceName(nextAuthenticatorName(allFactors.map((factor) => factor.friendly_name)));
+    setDeviceName(enrolFriendlyName(allFactors, "", [], true));
     setError(null);
     setCode("");
     setMode("name");
@@ -206,40 +206,27 @@ export function YourAuthenticators({
       showStepUp("add");
       return;
     }
-    const listed = await supabase.auth.mfa.listFactors();
-    if (!mounted.current) return;
-    if (listed.error) {
-      setBusy(false);
-      setError(authenticatorActionError(listed.error.message));
-      setMode("name");
-      return;
-    }
-    for (const id of abandonedTotpIds(listed.data?.all, name)) {
-      await supabase.auth.mfa.unenroll({ factorId: id });
-    }
-    if (!mounted.current) return;
-    const enrolled = await supabase.auth.mfa.enroll({ factorType: "totp", friendlyName: name });
+    const enrolled = await enrolTotpFactor(supabase.auth.mfa, { preferred: name });
     if (!mounted.current) {
-      const created = enrolled.data?.type === "totp" ? enrolled.data.id : null;
-      if (created) {
+      if (enrolled.ok) {
         const again = await supabase.auth.mfa.listFactors();
-        const drop = factorToDropOnCancel(created, again.data?.all);
+        const drop = factorToDropOnCancel(enrolled.factorId, again.data?.all);
         if (drop) await supabase.auth.mfa.unenroll({ factorId: drop });
       }
       return;
     }
-    if (enrolled.error || !enrolled.data || enrolled.data.type !== "totp") {
+    if (!enrolled.ok) {
       setBusy(false);
-      setError(authenticatorActionError(enrolled.error?.message ?? "Could not start authenticator setup."));
-      if (enrolled.error && /aal2|insufficient_aal/i.test(enrolled.error.message)) {
+      setError(enrolled.error);
+      if (enrolled.error === "Confirm your authenticator, then try again.") {
         showStepUp("add");
         return;
       }
       setMode("name");
       return;
     }
-    pendingRef.current = enrolled.data.id;
-    setEnroll({ factorId: enrolled.data.id, qr: enrolled.data.totp.qr_code, secret: enrolled.data.totp.secret });
+    pendingRef.current = enrolled.factorId;
+    setEnroll({ factorId: enrolled.factorId, qr: enrolled.qr, secret: enrolled.secret });
     setCode("");
     setMode("qr");
     setBusy(false);

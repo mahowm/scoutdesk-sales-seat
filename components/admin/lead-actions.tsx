@@ -3,8 +3,10 @@
 import { useState } from "react";
 import { canLeadActions, canPublish, canSignoff, type AdminCan } from "@/lib/admin/access";
 import { adminLeadAction, adminPublishLead, adminSignoffLead } from "@/lib/admin/api";
+import type { ReworkStage } from "@/lib/admin/signoff";
 import { useAdmin } from "@/components/admin/context";
 import { useActionConfirm } from "@/components/admin/confirm";
+import { ReworkStageChoice } from "@/components/admin/rework-stage";
 import { Button, Field, Notice } from "@/components/ui";
 
 export function LeadActions({
@@ -27,6 +29,7 @@ export function LeadActions({
   const can: AdminCan = whoami.can;
   const { ask, dialog } = useActionConfirm();
   const [note, setNote] = useState("");
+  const [reworkStage, setReworkStage] = useState<ReworkStage>("draft_card");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -53,7 +56,12 @@ export function LeadActions({
       return;
     }
     void run(
-      () => adminSignoffLead(supabase, { leadId, decision, note: note.trim() || undefined }),
+      () => adminSignoffLead(supabase, {
+        leadId,
+        decision,
+        note: note.trim() || undefined,
+        reworkStage: decision === "revise" ? reworkStage : undefined,
+      }),
       decision === "approve" ? "Approved. This does not publish the lead." : "Sign-off recorded.",
     );
   }
@@ -80,6 +88,7 @@ export function LeadActions({
       <Field label="Note">
         <textarea className="textarea" value={note} onChange={(event) => setNote(event.target.value)} />
       </Field>
+      {includeSignoff && canSignoff(can) ? <ReworkStageChoice value={reworkStage} onChange={setReworkStage} /> : null}
       {includeSignoff ? (
         canSignoff(can) ? (
           <div className="flex flex-wrap gap-2">
