@@ -5,6 +5,7 @@ import {
   sequenceErrorText,
   type SequenceCard,
 } from "@/lib/sequences/model";
+import { stepSaveErrorFromResult } from "@/lib/sequences/save-error";
 
 /** Every sequence RPC name lives here. Client calls add p_act_as_session last. Staff calls omit it. */
 export const SEQUENCE_RPC = {
@@ -156,7 +157,11 @@ export function saveSequenceDraft(
   if (input.name != null) args.p_name = input.name;
   if (input.clientLabel != null) args.p_client_label = input.clientLabel;
   if (input.audience != null) args.p_audience_summary = input.audience;
-  return clientCall(supabase, SEQUENCE_RPC.saveDraft, args, session);
+  return clientCall(supabase, SEQUENCE_RPC.saveDraft, args, session).then((data) => {
+    const refused = stepSaveErrorFromResult(data);
+    if (refused) throw refused;
+    return data;
+  });
 }
 
 export function submitSequence(supabase: SupabaseClient, session: string | null, versionId: string, note: string) {

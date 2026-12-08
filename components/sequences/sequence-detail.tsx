@@ -12,6 +12,7 @@ import { StepEditor } from "@/components/sequences/step-editor";
 import { Button, Field, Notice } from "@/components/ui";
 import { formatWhen } from "@/lib/format";
 import { clientDefinition, removalReasonIssue } from "@/lib/sequences/edit-guard";
+import { presentStepSaveFailure, STEP_SAVE_FAILED } from "@/lib/sequences/save-error";
 import {
   archiveSequence,
   commentSequence,
@@ -30,7 +31,6 @@ import {
 import {
   APPROVAL_GOES_LIVE,
   LIVE_KEEPS_RUNNING,
-  SAVE_CONFLICT,
   archiveAllowed,
   clientMayWrite,
   diffLines,
@@ -92,6 +92,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
   const [pauseReason, setPauseReason] = useState("");
   const [comment, setComment] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [stepSaveError, setStepSaveError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -174,6 +175,7 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
     if (!card || !writable) return;
     setBusy(true);
     setError(null);
+    setStepSaveError(null);
     try {
       let version = expectedVersion;
       if (needsLiveEditFirst(versionStatus, card.status)) {
@@ -190,21 +192,27 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
         settingReasons,
       });
       if ("error" in built) {
-        setError(built.error);
+        setStepSaveError(built.error);
         setBusy(false);
         return;
       }
-      await saveSequenceDraft(supabase, actAsSession, {
+      const saved = await saveSequenceDraft(supabase, actAsSession, {
         sequenceId: card.sequence_id,
         expectedVersion: version,
         definition: built.definition,
       });
+      const failure = presentStepSaveFailure({ data: saved, steps });
+      if (failure) {
+        setStepSaveError(failure.text);
+        if (failure.reload) load();
+        return;
+      }
       setNotice("Steps saved. Submit them when you want this version reviewed.");
       load();
     } catch (err) {
-      const message = err instanceof Error ? err.message : "The steps were not saved.";
-      setError(message);
-      if (message === SAVE_CONFLICT) load();
+      const failure = presentStepSaveFailure({ thrown: err, steps });
+      setStepSaveError(failure?.text || STEP_SAVE_FAILED);
+      if (failure?.reload) load();
     } finally {
       setBusy(false);
     }
@@ -464,7 +472,10 @@ export function SequenceDetail({ sequenceRef }: { sequenceRef: string }) {
           </div>
         ) : null}
         {editable ? (
-          <Button type="button" disabled={busy || !dirty} onClick={() => void saveSteps()}>{busy ? "Saving…" : "Save steps"}</Button>
+          <div className="grid gap-2">
+            {stepSaveError ? <Notice tone="danger">{stepSaveError}</Notice> : null}
+            <Button type="button" disabled={busy || !dirty} onClick={() => void saveSteps()}>{busy ? "Saving…" : "Save steps"}</Button>
+          </div>
         ) : null}
       </section>
 
