@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { collectDrafts, staffVerifiedEmail } from "../sales/present";
 import { labelledHandsets } from "../sales/phones";
-import { ADMIN_LEAD_GAPS, glanceFromRow, projectAdminLead, readClientView } from "./bdm-lead";
+import { ADMIN_LEAD_GAPS, glanceFromRow, projectAdminLead, readClientView, viewerVisibilityLine } from "./bdm-lead";
 
 const payload = {
   lead: {
@@ -102,6 +102,10 @@ test("a client_view is the seat payload and an error is not mapped", () => {
   assert.equal(view.lead.email_permitted, true);
   assert.equal(view.preview.viewer?.email, "andybrevo@icloud.com");
   assert.deepEqual(readClientView({ error: "no branch", sqlstate: "22023" }), { error: "no branch" });
+  assert.equal(viewerVisibilityLine(true), "Visible to this viewer.");
+  assert.equal(viewerVisibilityLine(false), "Not visible to this viewer.");
+  assert.equal(viewerVisibilityLine(undefined), null);
+  assert.equal(viewerVisibilityLine(null), null);
 });
 
 test("glance icons use decision_makers and ignore contacts, emails and callable_phones", () => {

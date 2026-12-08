@@ -23,7 +23,7 @@ import { signoffNoteError, signoffResultLabel, type ReworkStage, type SignoffDec
 import { useAdmin } from "@/components/admin/context";
 import { FitGlance } from "@/components/contact-held";
 import { CareerMark } from "@/components/linkedin-background";
-import { contactState } from "@/lib/sales/fit";
+import { contactState, type ContactState } from "@/lib/sales/fit";
 import { hasCareerHistory } from "@/lib/sales/list-glance";
 import { useLeadFit } from "@/lib/sales/use-fit";
 import { BdmPreview } from "@/components/admin/bdm-preview";
@@ -31,6 +31,7 @@ import { HeldLeadPanel } from "@/components/admin/held-research";
 import { HeldDrawerActions } from "@/components/admin/held-decisions";
 import { LeadActions } from "@/components/admin/lead-actions";
 import { ReworkStageChoice } from "@/components/admin/rework-stage";
+import { PageScrollLock } from "@/components/admin/scroll-lock";
 import { useActionConfirm } from "@/components/admin/confirm";
 import { Button, Field, Notice } from "@/components/ui";
 import { asText } from "@/lib/sales/present";
@@ -104,13 +105,9 @@ export function ReviewBoard() {
   }, [toast]);
 
   useEffect(() => {
-    if (!openId) return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = previous;
-    };
-  }, [openId]);
+    if (!openId || !rows) return;
+    if (!rows.some((row) => String(row.lead_id ?? "") === openId)) setOpenId(null);
+  }, [openId, rows]);
 
   const visible = useMemo(
     () => sortReviewRows((rows ?? []).filter((row) => reviewRowVisible(row, filters)), filters.sort),
@@ -161,6 +158,7 @@ export function ReviewBoard() {
     setResults(next);
     setBusy(false);
     setSelected([]);
+    if (openId && leadIds.includes(openId)) setOpenId(null);
     setTick((value) => value + 1);
   }
 
@@ -239,28 +237,28 @@ export function ReviewBoard() {
       />
       {filtersReady && rows && visible.length === 0 ? <p className="text-sm text-muted">Nothing is waiting.</p> : null}
       {filtersReady && visible.length > 0 ? (
-        <div className="sticky top-0 z-10 -mx-4 border-b border-line bg-paper/95 px-4 py-3 backdrop-blur md:-mx-8 md:px-8">
-          <label className="flex min-h-11 items-center gap-2 text-sm font-semibold">
-            <input
-              type="checkbox"
-              className="h-5 w-5"
-              checked={allSelected}
-              onChange={() => setSelected(allSelected ? [] : ids)}
-            />
-            Select all
-          </label>
-          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div className="sticky top-0 z-10 -mx-4 border-b border-line bg-paper px-4 py-2 touch-pan-y md:-mx-8 md:px-8" aria-label="Bulk actions">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <label className="flex h-9 items-center gap-2 pr-1 text-sm font-semibold">
+              <input
+                type="checkbox"
+                className="h-4 w-4"
+                checked={allSelected}
+                onChange={() => setSelected(allSelected ? [] : ids)}
+              />
+              Select all
+            </label>
             {signoff ? (
               <>
                 {isHeldLead({ queue: filters.state }) ? null : (
-                  <Button disabled={busy || selected.length === 0} onClick={() => askSignoff("approve", selected)}>Approve selected ({selected.length})</Button>
+                  <Button className="min-h-9 px-2.5 py-1 text-xs" disabled={busy || selected.length === 0} onClick={() => askSignoff("approve", selected)}>Approve ({selected.length})</Button>
                 )}
-                <Button variant="secondary" disabled={busy || selected.length === 0} onClick={() => askSignoff("revise", selected)}>Send back selected ({selected.length})</Button>
-                <Button variant="danger" disabled={busy || selected.length === 0} onClick={() => askSignoff("reject", selected)}>Reject selected ({selected.length})</Button>
+                <Button className="min-h-9 px-2.5 py-1 text-xs" variant="secondary" disabled={busy || selected.length === 0} onClick={() => askSignoff("revise", selected)}>Send back ({selected.length})</Button>
+                <Button className="min-h-9 px-2.5 py-1 text-xs" variant="danger" disabled={busy || selected.length === 0} onClick={() => askSignoff("reject", selected)}>Reject ({selected.length})</Button>
               </>
             ) : null}
             {publish && !isHeldLead({ queue: filters.state }) ? (
-              <Button variant="secondary" disabled={busy || selected.length === 0} onClick={() => askPublish(selected)}>Publish selected ({selected.length})</Button>
+              <Button className="min-h-9 px-2.5 py-1 text-xs" variant="secondary" disabled={busy || selected.length === 0} onClick={() => askPublish(selected)}>Publish ({selected.length})</Button>
             ) : null}
           </div>
         </div>
@@ -306,19 +304,16 @@ export function ReviewBoard() {
                       {asText(row.sequence_ref) ? <span className="text-muted"> · {asText(row.sequence_ref)}</span> : null}
                     </p>
                   ) : null}
-                  {held ? (
-                    <HeldLeadPanel leadId={leadId} />
-                  ) : (
-                    <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
-                      <Fact label="Buyer" value={contract.buyer} />
-                      <Fact label="Contract" value={contract.contract} />
-                      <Fact label="Value" value={contract.value} />
-                      <Fact label="Start date" value={contract.startDate} />
-                      <Fact label="Duration" value={contract.duration} />
-                      <Fact label="Location" value={contract.location} />
-                      <Fact label="Matched" value={matched(row)} />
-                    </dl>
-                  )}
+                  {held && asText(row.hold_reason) ? <p className="mt-3 text-sm">{asText(row.hold_reason)}</p> : null}
+                  <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+                    <Fact label="Buyer" value={contract.buyer} />
+                    <Fact label="Contract" value={contract.contract} />
+                    <Fact label="Value" value={contract.value} />
+                    <Fact label="Start date" value={contract.startDate} />
+                    <Fact label="Duration" value={contract.duration} />
+                    <Fact label="Location" value={contract.location} />
+                    <Fact label="Matched" value={matched(row)} />
+                  </dl>
                   <div className="mt-3">
                     <FitGlance state={contactState(fit, leadId)} counts={counts} />
                   </div>
@@ -372,6 +367,9 @@ export function ReviewBoard() {
           onRevise={() => askSignoff("revise", [openId])}
           onReject={() => askSignoff("reject", [openId])}
           onPublish={() => askPublish([openId])}
+          headline={asText(openRow.headline)}
+          prefetchIds={[ids[openIndex - 1] ?? "", ids[openIndex + 1] ?? ""].filter(Boolean)}
+          contacts={contactState(fit, openId)}
           held={isHeldLead({ queue: asText(openRow.queue), state: asText(openRow.state) })}
           heldRpcMissing={heldRpcMissing}
           onHeldRpcMissing={() => setHeldRpcMissing(true)}
@@ -383,9 +381,11 @@ export function ReviewBoard() {
         />
       ) : null}
       {prompt ? (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-ink/40 p-4" role="presentation">
+        <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto overscroll-none bg-ink/40 p-4 touch-pan-y" role="presentation">
+          <PageScrollLock />
           <form
             role="dialog"
+            aria-modal="true"
             aria-labelledby="signoff-reason-title"
             className="card w-full max-w-md p-5"
             onSubmit={(event) => {
@@ -434,6 +434,9 @@ function BdmSheet({
   onRevise,
   onReject,
   onPublish,
+  headline,
+  prefetchIds,
+  contacts,
   held,
   heldRpcMissing,
   onHeldRpcMissing,
@@ -455,6 +458,9 @@ function BdmSheet({
   onRevise: () => void;
   onReject: () => void;
   onPublish: () => void;
+  headline: string | null;
+  prefetchIds: string[];
+  contacts: ContactState;
   held: boolean;
   heldRpcMissing: boolean;
   onHeldRpcMissing: () => void;
@@ -463,6 +469,7 @@ function BdmSheet({
 }) {
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-paper">
+      <PageScrollLock />
       <header className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
         <button type="button" className="btn btn-secondary" onClick={onClose}>Close</button>
         <p className="min-w-0 truncate font-semibold">{title}</p>
@@ -493,7 +500,14 @@ function BdmSheet({
             )}
           />
         ) : null}
-        <BdmPreview leadId={leadId} clientId={clientId} />
+        <BdmPreview
+          key={leadId}
+          leadId={leadId}
+          clientId={clientId}
+          seed={{ company: title, headline }}
+          prefetchIds={prefetchIds}
+          contacts={contacts}
+        />
       </div>
       {held ? null : (
       <footer className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-card px-4 py-3">

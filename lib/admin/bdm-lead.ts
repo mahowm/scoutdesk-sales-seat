@@ -481,6 +481,13 @@ export type LeadPreview = {
   note?: string | null;
 };
 
+/** Unknown stays blank. A loaded preview says yes or no, never an ellipsis. */
+export function viewerVisibilityLine(visible: boolean | null | undefined): string | null {
+  if (visible === true) return "Visible to this viewer.";
+  if (visible === false) return "Not visible to this viewer.";
+  return null;
+}
+
 /** The client_view or admin_preview_lead_as payload. An error object is not mapped. */
 export function readClientView(value: unknown): { lead: LeadDetail; preview: LeadPreview } | { error: string } | null {
   const row = record(value);
