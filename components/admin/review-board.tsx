@@ -8,6 +8,7 @@ import { isHeldLead } from "@/lib/admin/held-research";
 import {
   emptyReviewFilters,
   reviewClientOptions,
+  reviewPipelineOptions,
   reviewFiltersActive,
   reviewFiltersFromSearch,
   reviewRowVisible,
@@ -291,6 +292,12 @@ export function ReviewBoard() {
                   <p className="text-sm text-muted">
                     {asText(row.client_name) ?? "Client"} · {queueLabel(asText(row.queue))}
                   </p>
+                  {asText(row.sequence_name) ? (
+                    <p className="text-sm">
+                      {asText(row.sequence_name)}
+                      {asText(row.sequence_ref) ? <span className="text-muted"> · {asText(row.sequence_ref)}</span> : null}
+                    </p>
+                  ) : null}
                   {held ? (
                     <HeldLeadPanel leadId={leadId} />
                   ) : (
@@ -507,7 +514,9 @@ function ReviewFiltersBar({
   clearHref: string;
 }) {
   const clients = reviewClientOptions(rows);
-  const verdicts = reviewVerdictOptions(rows.filter((row) => !filters.client || String(row.client_id ?? "") === filters.client));
+  const forClient = rows.filter((row) => !filters.client || String(row.client_id ?? "") === filters.client);
+  const pipelines = reviewPipelineOptions(forClient);
+  const verdicts = reviewVerdictOptions(forClient);
   const statusCounts = REVIEW_FILTERS.map((item) => ({
     ...item,
     count: rows.filter((row) => reviewRowVisible(row, { ...emptyReviewFilters(), state: item.id })).length,
@@ -519,6 +528,16 @@ function ReviewFiltersBar({
           <select className="select" aria-label="Client" value={filters.client} onChange={(event) => onChange({ ...filters, client: event.target.value })}>
             <option value="">All clients ({rows.length})</option>
             {clients.map((client) => <option key={client.id} value={client.id}>{client.name} ({client.count})</option>)}
+          </select>
+        </Field>
+        <Field label="Lead pipeline">
+          <select className="select" aria-label="Lead pipeline" value={filters.pipeline} onChange={(event) => onChange({ ...filters, pipeline: event.target.value })}>
+            <option value="">All lead pipelines ({forClient.length})</option>
+            {pipelines.map((pipeline) => (
+              <option key={pipeline.id} value={pipeline.id}>
+                {pipeline.name}{pipeline.ref ? ` · ${pipeline.ref}` : ""} ({pipeline.count})
+              </option>
+            ))}
           </select>
         </Field>
         <Field label="Status">

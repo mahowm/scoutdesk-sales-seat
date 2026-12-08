@@ -33,9 +33,12 @@ export function reviewFilterHref(state: typeof REVIEW_STATE_AWAITING | typeof RE
 export type ReviewSort = "oldest" | "newest";
 
 /** Filters the review page can apply from the columns admin_review_queue already returns. */
+export const REVIEW_PIPELINE_NONE = "none";
+
 export type ReviewFilters = {
   state: string;
   client: string;
+  pipeline: string;
   search: string;
   olderThan: number | null;
   sort: ReviewSort;
@@ -43,7 +46,7 @@ export type ReviewFilters = {
 };
 
 export function emptyReviewFilters(): ReviewFilters {
-  return { state: "", client: "", search: "", olderThan: null, sort: "oldest", verdict: "" };
+  return { state: "", client: "", pipeline: "", search: "", olderThan: null, sort: "oldest", verdict: "" };
 }
 
 export function reviewFiltersFromSearch(params: URLSearchParams): ReviewFilters {
@@ -51,6 +54,7 @@ export function reviewFiltersFromSearch(params: URLSearchParams): ReviewFilters 
   return {
     state: reviewQueueParam(params.get("state")),
     client: (params.get("client") || "").trim(),
+    pipeline: reviewPipelineParam(params.get("pipeline")),
     search: (params.get("q") || "").trim().slice(0, 80),
     olderThan: Number.isFinite(older) && older > 0 ? Math.min(3650, Math.floor(older)) : null,
     sort: params.get("sort") === "newest" ? "newest" : "oldest",
@@ -62,6 +66,7 @@ export function reviewSearchFromFilters(filters: ReviewFilters): string {
   const params = new URLSearchParams();
   if (filters.state) params.set("state", filters.state);
   if (filters.client) params.set("client", filters.client);
+  if (filters.pipeline) params.set("pipeline", filters.pipeline);
   if (filters.search) params.set("q", filters.search);
   if (filters.olderThan) params.set("older", String(filters.olderThan));
   if (filters.sort === "newest") params.set("sort", "newest");
@@ -70,13 +75,25 @@ export function reviewSearchFromFilters(filters: ReviewFilters): string {
 }
 
 export function reviewFiltersActive(filters: ReviewFilters): boolean {
-  return Boolean(filters.state || filters.client || filters.search || filters.olderThan || filters.verdict || filters.sort === "newest");
+  return Boolean(filters.state || filters.client || filters.pipeline || filters.search || filters.olderThan || filters.verdict || filters.sort === "newest");
+}
+
+const PIPELINE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** `none` is the rows with no lead pipeline. Anything else must be a sequence id. */
+export function reviewPipelineParam(value: string | null | undefined): string {
+  const raw = (value || "").trim();
+  if (raw === REVIEW_PIPELINE_NONE) return REVIEW_PIPELINE_NONE;
+  return PIPELINE_ID.test(raw) ? raw : "";
 }
 
 export type ReviewListRow = {
   client_id?: unknown;
   client_name?: unknown;
   company_name?: unknown;
+  sequence_id?: unknown;
+  sequence_ref?: unknown;
+  sequence_name?: unknown;
   queue?: unknown;
   qa_verdict?: unknown;
   ready_since?: unknown;
@@ -89,6 +106,8 @@ function textOf(value: unknown): string {
 export function reviewRowVisible(row: ReviewListRow, filters: ReviewFilters, now = Date.now()): boolean {
   if (!reviewRowMatches(textOf(row.queue), filters.state)) return false;
   if (filters.client && textOf(row.client_id) !== filters.client) return false;
+  if (filters.pipeline === REVIEW_PIPELINE_NONE && textOf(row.sequence_id)) return false;
+  if (filters.pipeline && filters.pipeline !== REVIEW_PIPELINE_NONE && textOf(row.sequence_id) !== filters.pipeline) return false;
   if (filters.verdict && textOf(row.qa_verdict) !== filters.verdict) return false;
   if (filters.search && !textOf(row.company_name).toLowerCase().includes(filters.search.toLowerCase())) return false;
   if (filters.olderThan != null) {
@@ -119,6 +138,24 @@ export function reviewClientOptions(rows: ReviewListRow[]): Array<{ id: string; 
     else map.set(id, { id, name: textOf(row.client_name) || "Client", count: 1 });
   }
   return [...map.values()].sort((left, right) => left.name.localeCompare(right.name, "en-GB"));
+}
+
+export function reviewPipelineOptions(rows: ReviewListRow[]): Array<{ id: string; name: string; ref: string; count: number }> {
+  const map = new Map<string, { id: string; name: string; ref: string; count: number }>();
+  let none = 0;
+  for (const row of rows) {
+    const id = textOf(row.sequence_id);
+    if (!id) {
+      none += 1;
+      continue;
+    }
+    const current = map.get(id);
+    if (current) current.count += 1;
+    else map.set(id, { id, name: textOf(row.sequence_name) || "Lead pipeline", ref: textOf(row.sequence_ref), count: 1 });
+  }
+  const named = [...map.values()].sort((left, right) => left.name.localeCompare(right.name, "en-GB") || left.ref.localeCompare(right.ref, "en-GB"));
+  if (none > 0) named.push({ id: REVIEW_PIPELINE_NONE, name: "No lead pipeline", ref: "", count: none });
+  return named;
 }
 
 export function reviewVerdictOptions(rows: ReviewListRow[]): Array<{ verdict: string; count: number }> {

@@ -140,10 +140,11 @@ Returns everything about one lead: `{ lead (row incl. attributes.research / cont
 - Switchboards have `is_switchboard: true`. Label them "Office switchboard".
 
 ## 6. Review queue and actions
-### `admin_review_queue({ p_client_id? })` → rows
-Lists every `ready_to_publish` and `on_hold` lead, oldest first, with on_hold leads last.
+### `admin_review_queue({ p_client_id?, p_sequence_id? })` → rows
+Lists every `ready_to_publish` and `on_hold` lead, oldest first, with on_hold leads last. `p_sequence_id` limits the list to one lead pipeline. Omit it for every pipeline, including leads that did not come from one.
 `queue` is `awaiting_signoff`, `approved_awaiting_publish` or `on_hold`.
 Each row also has: `lead_id, client_id, client_name, company_name, state, headline, qa_verdict, qa_confidence, draft_version, layer_a_warnings[], signoff_decision, signed_off_by, signed_off_at, hold_reason, contacts, callable_phones, emails, cost_to_date_gbp, nearest_branch, ready_since, linkedin_profiles, verified_emails, callable_mobiles, office_switchboard, withheld_phones`. The counts are defined in [Contact counts](#contact-counts-0054).
+**0170** adds three columns at the end: `sequence_id`, `sequence_ref` (for example `SEQ-CLI1-0002`) and `sequence_name`. All three are null when the lead did not come from a lead pipeline.
 
 ### `admin_signoff_lead({ p_lead_id, p_decision, p_note?, p_rework_stage? = 'draft_card' })` → jsonb
 This wraps `core.signoff_lead`. `p_decision` is one of three values:

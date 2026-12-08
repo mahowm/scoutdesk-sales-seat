@@ -225,11 +225,14 @@ export function adminPreviewLeadAs(supabase: SupabaseClient, leadId: string, use
   );
 }
 
-export function adminReviewQueue(supabase: SupabaseClient, clientId?: string | null) {
+export function adminReviewQueue(supabase: SupabaseClient, clientId?: string | null, sequenceId?: string | null) {
   return call<Record<string, unknown>[]>(
     supabase,
     "admin_review_queue",
-    defined({ p_client_id: clientId || undefined }),
+    defined({
+      p_client_id: clientId || undefined,
+      p_sequence_id: sequenceId || undefined,
+    }),
   );
 }
 
