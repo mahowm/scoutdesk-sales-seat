@@ -7,6 +7,7 @@ import { ScoutCallTimeout, SCOUT_TIMEOUT_LINE } from "@/lib/scout/statement-retr
 import { TURN_BUDGET_MS } from "@/lib/scout/deadline";
 import { completeScout, readScoutLlm, TIME_CAP_REPLY, type FetchImpl } from "@/lib/scout/llm";
 import { hashJobId } from "@/lib/scout/log-id";
+import { logScoutToolCall, type ToolLogDetail } from "@/lib/scout/tool-log";
 import { EMPTY_REPLY } from "@/lib/scout/recover";
 import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMessage } from "@/lib/scout/limiter";
 import { buildSystemPrompt } from "@/lib/scout/prompt";
@@ -519,16 +520,6 @@ export async function openScoutTurn(input: {
   };
 }
 
-type ToolLogDetail = {
-  shown: boolean;
-  issue_count: number;
-  blocking_count: number;
-  ops?: Array<{ kind: string; reason: boolean }>;
-  outcome?: "applied" | "conflict_replayed";
-  batch_id?: string | null;
-  version_id?: string | null;
-};
-
 /** Metadata only. The database stores the name as log.<tool>, so the caller passes the bare name. */
 async function recordDraftTool(
   supabase: SupabaseClient,
@@ -538,28 +529,10 @@ async function recordDraftTool(
   tool = "update_draft",
 ) {
   if (!isScoutSessionId(sessionId)) return;
-  const meta: Record<string, unknown> = {
-    shown: detail.shown === true,
-    issue_count: Number.isFinite(detail.issue_count) ? detail.issue_count : 0,
-    blocking_count: Number.isFinite(detail.blocking_count) ? detail.blocking_count : 0,
-  };
-  if (detail.ops?.length) meta.ops = detail.ops.slice(0, 40);
-  if (detail.outcome) meta.outcome = detail.outcome;
-  if (detail.batch_id) meta.batch_id = detail.batch_id;
-  if (detail.version_id) meta.version_id = detail.version_id;
-  if (JSON.stringify(meta).length > 2048) return;
-  try {
-    const { error } = await supabase.schema("sales").rpc("scout_log_tool_call", {
-      p_session_id: sessionId,
-      p_tool: tool.replace(/^log\./, ""),
-      p_meta: meta,
-      p_act_as_session: actAs,
-    });
-    if (error) console.error(`scout_log_tool_call failed: ${String(error.code || "unknown").slice(0, 40)}`);
-  } catch (err) {
-    const code = err && typeof err === "object" && "code" in err ? String((err as { code?: unknown }).code || "unknown") : "unknown";
-    console.error(`scout_log_tool_call failed: ${code.slice(0, 40)}`);
-  }
+  await logScoutToolCall(
+    (name, args) => Promise.resolve(supabase.schema("sales").rpc(name, args)),
+    { sessionId, tool, detail, actAs },
+  );
 }
 
 export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Promise<ScoutTurnResult> {

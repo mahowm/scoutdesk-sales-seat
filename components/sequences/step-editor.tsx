@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -18,6 +18,7 @@ import {
 import { Button } from "@/components/ui";
 import { LANES, STEP_TYPES, laneLabel, newStepKey, placeStep, stepTypeLabel, type SequenceStep, type StepTypeId } from "@/lib/sequences/model";
 import { clientSetupLine } from "@/lib/scout/v2/setup";
+import { STEP_SCREEN_READER_INSTRUCTIONS, stepAnnouncements } from "@/lib/sequences/step-announcements";
 import { cx } from "@/components/ui";
 
 export function StepEditor({
@@ -42,6 +43,10 @@ export function StepEditor({
     useSensor(KeyboardSensor),
   );
   const active = steps.find((step) => step.key === activeKey) ?? null;
+  const accessibility = useMemo(
+    () => ({ announcements: stepAnnouncements(steps, startMode), screenReaderInstructions: STEP_SCREEN_READER_INSTRUCTIONS }),
+    [steps, startMode],
+  );
 
   function onDragEnd(event: DragEndEvent) {
     setActiveKey(null);
@@ -74,6 +79,7 @@ export function StepEditor({
       <DndContext
         sensors={sensors}
         collisionDetection={closestCorners}
+        accessibility={accessibility}
         onDragStart={(event: DragStartEvent) => setActiveKey(String(event.active.id))}
         onDragEnd={onDragEnd}
         onDragCancel={() => setActiveKey(null)}

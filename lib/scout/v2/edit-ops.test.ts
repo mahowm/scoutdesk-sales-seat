@@ -469,7 +469,7 @@ test("an edit chat sends one op through apply_sequence_edits and never a full de
   const applied = calls.filter((item) => item.name === "apply_sequence_edits");
   const logged = calls.find((item) => item.name === "scout_log_tool_call");
   assert.equal(logged?.args.p_tool, "propose_edits");
-  assert.deepEqual((logged?.args.p_meta as { ops?: unknown }).ops, [{ kind: "replace", reason: false }]);
+  assert.deepEqual(Object.keys(logged?.args.p_meta as object).sort(), ["blocking_count", "issue_count", "shown"]);
   assert.equal(applied.length, 1);
   assert.equal(applied[0].args.p_dry_run, true);
   assert.equal(applied[0].args.p_expected_hash, "hash-1");

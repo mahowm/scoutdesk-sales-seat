@@ -51,7 +51,7 @@ export function gettingStartedCards(input: { profileDone: boolean; toldScout: bo
     },
     {
       id: "leads",
-      title: "Your first 10 leads",
+      title: "Your first 5 leads",
       detail: "We'll email you when they're ready.",
       href: "/leads",
       action: "View leads",
