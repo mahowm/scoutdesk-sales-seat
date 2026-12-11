@@ -78,6 +78,7 @@ import {
 } from "@/lib/scout/v2/coverage";
 import {
   APPROVAL_GOES_LIVE,
+  contactOrderIssue,
   diffLines,
   displayTitle,
   parseCard,
@@ -227,7 +228,7 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
     || JSON.stringify(rawSettings) !== JSON.stringify(savedSettings)
     || Object.keys(editedInternal).length > 0
     || removals.length > 0;
-  const saveIssue = gateIssue ?? signalChainIssue(rawSettings);
+  const saveIssue = gateIssue ?? signalChainIssue(rawSettings) ?? (mayEdit ? contactOrderIssue(steps) : null);
   const staffCalls: StaffDraftCalls = {
     withdraw: (id, withdrawNote) => staffWithdrawVersion(supabase, id, withdrawNote),
     save: (input) => staffSaveDraft(supabase, input),
