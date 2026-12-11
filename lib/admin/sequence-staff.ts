@@ -143,13 +143,24 @@ export function staffResumeSequence(supabase: SupabaseClient, sequenceId: string
 
 export async function staffSaveDraft(
   supabase: SupabaseClient,
-  input: { sequenceId: string; expectedVersion: number; definition: Record<string, unknown> },
+  input: { sequenceId: string; expectedVersion: number; definition: Record<string, unknown>; changeSummary?: string | null },
 ) {
   const { data, error } = await supabase.schema("sales").rpc("save_sequence_draft", {
     p_sequence_id: input.sequenceId,
     p_definition: input.definition,
     p_expected_version: input.expectedVersion,
+    ...(input.changeSummary ? { p_change_summary: input.changeSummary } : {}),
   });
   if (error) throw new SequenceError(draftMatchSaveError(error), error.code);
   return data;
+}
+
+/** Sends a draft for approval. An admin can then approve it straight away. */
+export function staffSubmitForApproval(supabase: SupabaseClient, versionId: string, note?: string | null) {
+  return salesStaffCall(supabase, "submit_sequence_for_approval", { p_version_id: versionId, p_note: note || null });
+}
+
+/** Pulls a draft or awaiting version back. Any open Scout chat on it is closed by the engine. */
+export function staffWithdrawVersion(supabase: SupabaseClient, versionId: string, note: string) {
+  return salesStaffCall(supabase, "withdraw_sequence_version", { p_version_id: versionId, p_note: note });
 }

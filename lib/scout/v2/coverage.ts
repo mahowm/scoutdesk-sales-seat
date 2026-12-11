@@ -240,7 +240,8 @@ export function withCoverageSnapshot<T extends { internal_settings?: unknown; se
 
 export function readStoredCoverage(version: unknown): ThinCoverage | null {
   const row = record(version);
-  const internal = record(row?.internal_settings);
+  // review_version nests it at internal.internal_settings; the top-level field is an older shape.
+  const internal = record(record(row?.internal)?.internal_settings) ?? record(row?.internal_settings);
   const snap = record(internal?.thin_coverage) ?? record(row?.thin_coverage);
   if (!snap) return null;
   if (snap.level !== "good" && snap.level !== "thin" && snap.level !== "none") return null;

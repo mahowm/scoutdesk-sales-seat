@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { adminListClients } from "@/lib/admin/api";
+import { adminListClients, adminSequences } from "@/lib/admin/api";
+import { PIPELINE_VIEWS, pipelineCardCounts, pipelineCardItems, pipelineCardVersion, withPipelineTabs } from "@/lib/admin/staff-pipeline";
 import { pipelineListHref, pipelineListFilters, pipelineReviewHref } from "@/lib/admin/pipeline-list";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
@@ -64,6 +65,24 @@ function parseItems(value: unknown): { items: QueueItem[]; counts: unknown } {
   return { items, counts: row.counts };
 }
 
+/** Paused and All come from admin_sequences: one card per lead pipeline. */
+function parsePipelineItems(value: unknown, view: "paused" | "all", clientId: string): QueueItem[] {
+  return pipelineCardItems(value, view, clientId).flatMap((entry) => {
+    const card = parseCard(entry.raw);
+    if (!card) return [];
+    return [{
+      id: `${entry.sequenceId || card.ref}-${entry.versionId}`,
+      card,
+      versionId: entry.versionId,
+      version: pipelineCardVersion(entry) ?? card.latest_version,
+      summary: "",
+      own: false,
+      coverage: null,
+      buildPlan: [],
+    }];
+  });
+}
+
 export function SequenceQueue() {
   const { supabase } = useAdmin();
   const router = useRouter();
@@ -72,7 +91,9 @@ export function SequenceQueue() {
   const { status, clientId } = filters;
   const [clients, setClients] = useState<Array<{ id: string; name: string }>>([]);
   const [items, setItems] = useState<QueueItem[]>([]);
-  const [tabs, setTabs] = useState(queueTabs(null));
+  const [baseTabs, setBaseTabs] = useState(queueTabs(null));
+  const [pipelineCounts, setPipelineCounts] = useState<{ paused: number; all: number } | null>(null);
+  const [pausedIds, setPausedIds] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reloadToken, setReloadToken] = useState(0);
@@ -92,10 +113,18 @@ export function SequenceQueue() {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    void adminSequenceQueue(supabase, status, clientId || null)
-      .then((result) => {
+    const pipelines = adminSequences(supabase).catch(() => null);
+    const view = PIPELINE_VIEWS.has(status) ? (status as "paused" | "all") : null;
+    void (view ? pipelines.then((result) => {
+      if (result === null) throw new Error("The lead pipelines could not be loaded.");
+      return { items: parsePipelineItems(result, view, clientId), counts: undefined as unknown, all: result };
+    }) : Promise.all([adminSequenceQueue(supabase, status, clientId || null), pipelines]).then(([result, all]) => ({ ...parseItems(result), all })))
+      .then((parsed) => {
         if (cancelled) return;
-        const parsed = parseItems(result);
+        if (parsed.all) {
+          setPipelineCounts(pipelineCardCounts(parsed.all, clientId));
+          setPausedIds(new Set(pipelineCardItems(parsed.all, "paused").map((item) => item.sequenceId)));
+        }
         setItems(parsed.items.map((item) => {
           const saved = savedLimits.current[item.card.sequence_id];
           if (!saved || !item.card.intake) return item;
@@ -105,7 +134,7 @@ export function SequenceQueue() {
           }
           return { ...item, card: { ...item.card, intake: intakeFromStaffSave(item.card.intake, saved.limit, saved.reason, null) } };
         }));
-        setTabs(queueTabs(parsed.counts));
+        if (!view) setBaseTabs(queueTabs(parsed.counts));
         setError(null);
       })
       .catch((err: unknown) => {
@@ -121,8 +150,9 @@ export function SequenceQueue() {
     };
   }, [clientId, reloadToken, status, supabase]);
 
+  const tabs = withPipelineTabs(baseTabs, pipelineCounts);
   return (
-    <AdminPage title="Lead pipelines" description="Versions waiting for a decision. Approving puts that version live.">
+    <AdminPage title="Lead pipelines" description="Versions waiting for a decision, plus every lead pipeline under All. Approving puts that version live.">
       <div className="flex flex-wrap items-center gap-2">
         <label className="text-sm text-muted" htmlFor="sequence-client">Client</label>
         <select
@@ -151,12 +181,14 @@ export function SequenceQueue() {
       </div>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {loading ? <p className="text-sm text-muted">Loading the queue…</p> : null}
-      {!loading && !error && items.length === 0 ? <EmptyState title="Nothing in this tab" body="No lead pipeline versions have this status." /> : null}
+      {!loading && !error && items.length === 0 ? <EmptyState title="Nothing in this tab" body={status === "all" ? "No lead pipelines yet." : status === "paused" ? "No lead pipelines are paused." : "No lead pipeline versions have this status."} /> : null}
       <ul className="grid gap-3">
         {items.map((item) => (
           <PipelineQueueCard
             key={item.id}
             item={item}
+            paused={pausedIds.has(item.card.sequence_id) || item.card.status === "paused"}
+            showStatus={status === "all"}
             href={pipelineReviewHref(item.versionId, filters)}
             disabled={loading}
             onSaveLimit={async (limit, reason) => {
@@ -178,9 +210,13 @@ export function PipelineQueueCard({
   item,
   href,
   disabled,
+  paused = false,
+  showStatus = false,
   onSaveLimit,
 }: {
   item: QueueItem;
+  paused?: boolean;
+  showStatus?: boolean;
   href: string;
   disabled?: boolean;
   onSaveLimit: (limit: number, reason: string) => Promise<void>;
@@ -193,6 +229,13 @@ export function PipelineQueueCard({
           <h2 className="font-serif text-2xl">{displayTitle(item.card)}</h2>
           <span className="text-xs text-muted">{item.card.client_name}</span>
         </div>
+        {paused || showStatus ? (
+          <p className="mt-1 flex flex-wrap gap-2 text-xs">
+            {paused ? <span className="rounded-full bg-sky px-2 py-0.5 font-semibold">Paused</span> : null}
+            {showStatus && !paused ? <span className="rounded-full border border-line px-2 py-0.5">{item.card.status_label || item.card.status}</span> : null}
+            {showStatus && item.card.latest_status && item.card.latest_status !== item.card.status ? <span className="rounded-full border border-line px-2 py-0.5">Latest version: {item.card.latest_status.replaceAll("_", " ")}</span> : null}
+          </p>
+        ) : null}
         <p className="mt-1 text-xs text-muted">{refVersion({ ...item.card, latest_version: item.version })}</p>
         {item.coverage ? <p className="mt-2 text-xs text-warn">{item.coverage}</p> : null}
         {item.summary ? <p className="mt-2 text-sm">{item.summary}</p> : null}
