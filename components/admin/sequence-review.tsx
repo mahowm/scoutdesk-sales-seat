@@ -35,6 +35,9 @@ import {
   openDraftForEdit,
   parseStaffSteps,
   removalReasonIssue,
+  signalChainIssue,
+  withConfirmingGate,
+  withTriggerEdit,
   reviewInternalSettings,
   reviewRawSettings,
   staffEditMode,
@@ -110,6 +113,8 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
   const [removing, setRemoving] = useState<{ key: string; reason: string } | null>(null);
   const [sequenceRaw, setSequenceRaw] = useState<Record<string, unknown>>({});
   const [confirmPull, setConfirmPull] = useState(false);
+  const [gateIssue, setGateIssue] = useState<string | null>(null);
+  const [savedSettings, setSavedSettings] = useState<Record<string, unknown>>({});
   const [settings, setSettings] = useState<Record<string, unknown>>({});
   const [internal, setInternal] = useState<Record<string, unknown>>({});
   const [liveCoverage, setLiveCoverage] = useState<ThinCoverage | "unknown" | null>(null);
@@ -165,11 +170,13 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
         setInternal(hidden);
         setSavedInternal(hidden);
         setRawSettings(reviewRawSettings(reviewVersion));
+        setSavedSettings(reviewRawSettings(reviewVersion));
         setSequenceRaw(sequence);
         setEditedInternal({});
         setRemovals([]);
         setRemoving(null);
         setConfirmPull(false);
+        setGateIssue(null);
         setSnapshot(readStoredCoverage(reviewVersion));
         setLiveCoverage(null);
         void loadVersionSourceCoverage(supabase, versionId).then((next) => setLiveCoverage(next));
@@ -212,8 +219,10 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
   const editMode = staffEditMode({ canEdit: gates.edit, versionStatus, sequenceStatus: status });
   const dirty = JSON.stringify(steps) !== JSON.stringify(savedSteps)
     || JSON.stringify(internal) !== JSON.stringify(savedInternal)
+    || JSON.stringify(rawSettings) !== JSON.stringify(savedSettings)
     || Object.keys(editedInternal).length > 0
     || removals.length > 0;
+  const saveIssue = gateIssue ?? signalChainIssue(rawSettings);
   const staffCalls: StaffDraftCalls = {
     withdraw: (id, withdrawNote) => staffWithdrawVersion(supabase, id, withdrawNote),
     save: (input) => staffSaveDraft(supabase, input),
@@ -449,10 +458,17 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
         onApply={(next) => setInternal(next)}
       />
       <StaffSetupDetail
+        key={versionId}
         steps={steps}
+        settings={rawSettings}
         editable={mayEdit}
         disabled={busy}
+        onGateChange={(change) => setRawSettings((current) => withConfirmingGate(current, change))}
+        onGateIssue={setGateIssue}
         onApply={(key, next) => {
+          if (next.role !== undefined || next.angle !== undefined) {
+            setRawSettings((current) => withTriggerEdit(current, key, { role: next.role, angle: next.angle }));
+          }
           setSteps((current) => current.map((step) => step.key === key
             ? {
               ...step,
@@ -544,11 +560,12 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
               })}
             </ul>
           ) : null}
+          {saveIssue ? <Notice tone="danger">{saveIssue}</Notice> : null}
           <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="secondary" disabled={busy || !dirty || !sequenceId} onClick={() => void saveDraft(false)}>
+            <Button type="button" variant="secondary" disabled={busy || !dirty || !sequenceId || saveIssue !== null} onClick={() => void saveDraft(false)}>
               Save draft
             </Button>
-            <Button type="button" disabled={busy || !sequenceId || steps.length === 0} onClick={() => void saveDraft(true)}>
+            <Button type="button" disabled={busy || !sequenceId || steps.length === 0 || saveIssue !== null} onClick={() => void saveDraft(true)}>
               Save and send for approval
             </Button>
           </div>

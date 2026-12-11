@@ -27,6 +27,17 @@ import {
   withAudienceSize,
   withPipelineTabs,
   WITHDRAW_NOTE,
+  chainTriggers,
+  confirmingWindowDays,
+  groupSetupSteps,
+  parseWindowDays,
+  requireConfirming,
+  signalChainIssue,
+  startModeOf,
+  stepAngle,
+  stepRole,
+  withConfirmingGate,
+  withTriggerEdit,
   type StaffDraftCalls,
 } from "@/lib/admin/staff-pipeline";
 
@@ -281,6 +292,207 @@ test("admin list: Paused and All views from admin_sequences", () => {
 test("client screens do not import the Admin setup view", () => {
   for (const file of ["components/sequences/sequence-detail.tsx", "components/sequences/sequence-list.tsx", "components/sequences/step-editor.tsx"]) {
     const source = readFileSync(path.join(root, file), "utf8");
+    assert.equal(source.includes("staff-pipeline"), false, file);
+    assert.equal(source.includes("staff-setup"), false, file);
+  }
+});
+
+function sig(key: string, extra: Record<string, unknown> = {}, lane = "buying_moments", type = "signal") {
+  return { key, lane, type, client_label: key, client_settings: {}, ...extra };
+}
+
+const eventSteps = parseStaffSteps([
+  sig("s_move", { internal: { role: "main" } }),
+  sig("s_award"),
+  sig("s_epc", { client_settings: { role: "confirming" } }),
+  sig("s_planning"),
+  sig("x_insolvency", { internal: { role: "suppressor" } }),
+  sig("research", {}, "get_to_know_them", "research"),
+  sig("contacts", {}, "get_to_know_them", "find_contacts"),
+  sig("fit", {}, "good_fit", "qualify"),
+  sig("email", {}, "reach_out", "email_draft"),
+]);
+const eventSettings = (extra: Record<string, unknown> = {}) => ({
+  start_mode: "event_led",
+  signal_chain: {
+    window_days: 60,
+    require_confirming: false,
+    triggers: [
+      { step_key: "s_move", role: "main", why_now: { angle: "New premises" } },
+      { step_key: "s_planning", role: "confirming" },
+    ],
+    ...extra,
+  },
+});
+
+function groupIds(result: ReturnType<typeof groupSetupSteps>) {
+  return result.groups.map((group) => [group.id, group.items.map((entry) => entry.step.key)]);
+}
+
+test("signal role resolves from internal, then client_settings, then triggers, then main", () => {
+  const settings = eventSettings();
+  const byKey = (key: string) => eventSteps.find((step) => step.key === key)!;
+  assert.equal(stepRole(byKey("s_move"), settings), "main");
+  assert.equal(stepRole(byKey("x_insolvency"), settings), "suppressor");
+  assert.equal(stepRole(byKey("s_epc"), settings), "confirming");
+  assert.equal(stepRole(byKey("s_planning"), settings), "confirming");
+  assert.equal(stepRole(byKey("s_award"), settings), "main");
+  const both = { key: "k", internal: { role: "suppressor" }, client_settings: { role: "confirming" } };
+  assert.equal(stepRole(both, { signal_chain: { triggers: [{ step_key: "k", role: "main" }] } }), "suppressor");
+  assert.equal(stepRole({ key: "k", internal: null, client_settings: { role: "monitor" } }, {}), "monitor");
+  assert.equal(stepRole({ key: "k", internal: { role: "nonsense" }, client_settings: {} }, { signal_chain: [{ step_key: "k", role: "confirming" }] }), "confirming");
+  assert.equal(stepAngle(settings, "s_move"), "New premises");
+  assert.equal(stepAngle(settings, "s_award"), null);
+  assert.equal(chainTriggers({ signal_chain: [{ step_key: "a" }, "bad"] }).length, 1);
+  assert.equal(startModeOf({}), "event_led");
+  assert.equal(startModeOf({ start_mode: "audience_led" }), "audience_led");
+});
+
+test("event-led grouping: OR entry triggers, confirming gate off, exclusions, sequential steps", () => {
+  const result = groupSetupSteps(eventSteps, eventSettings());
+  assert.equal(result.startMode, "event_led");
+  assert.deepEqual(groupIds(result), [
+    ["main", ["s_move", "s_award"]],
+    ["confirming", ["s_epc", "s_planning"]],
+    ["suppressor", ["x_insolvency"]],
+    ["sequence", ["research", "contacts", "fit", "email"]],
+  ]);
+  const [main, confirming, suppressor, sequence] = result.groups;
+  assert.equal(main.badge, "OR");
+  assert.equal(main.title, "Entry triggers (OR — any match creates a lead)");
+  assert.equal(main.items[0].angle, "New premises");
+  assert.equal(confirming.title, "Confirming signals (AND gate OFF — informational only)");
+  assert.equal(confirming.badge, null);
+  assert.equal(suppressor.badge, "NOT");
+  assert.equal(sequence.title, "Sequential steps (run in order)");
+  assert.deepEqual(sequence.items.map((entry) => entry.order), [1, 2, 3, 4]);
+});
+
+test("event-led grouping: AND gate on names the window and the 90 day cap", () => {
+  const on = groupSetupSteps(eventSteps, eventSettings({ require_confirming: true }));
+  const confirming = on.groups.find((group) => group.id === "confirming")!;
+  assert.equal(confirming.title, "Confirming signals (AND gate ON — requires one within 60 days)");
+  assert.equal(confirming.badge, "AND");
+  assert.equal(confirming.note, "An entry trigger AND any one of these.");
+  const long = groupSetupSteps(eventSteps, eventSettings({ require_confirming: true, window_days: 120 }));
+  assert.match(long.groups.find((group) => group.id === "confirming")!.note ?? "", /capped at 90 days/);
+  const short = groupSetupSteps(eventSteps, eventSettings({ require_confirming: true, window_days: 14 }));
+  assert.equal(short.groups.find((group) => group.id === "confirming")!.title, "Confirming signals (AND gate ON — requires one within 14 days)");
+  const defaulted = groupSetupSteps(eventSteps, { start_mode: "event_led", signal_chain: { require_confirming: true } });
+  assert.match(defaulted.groups.find((group) => group.id === "confirming")!.title, /within 30 days/);
+  const noConfirming = groupSetupSteps(eventSteps.filter((step) => step.key !== "s_epc" && step.key !== "s_planning"), eventSettings({ require_confirming: true }));
+  assert.equal(noConfirming.groups.some((group) => group.id === "confirming"), false);
+  assert.match(noConfirming.groups[0].note ?? "", /no confirming steps/);
+  const legacy = groupSetupSteps(eventSteps, { signal_chain: [{ step_key: "s_epc", role: "confirming" }] });
+  assert.match(legacy.groups.find((group) => group.id === "confirming")!.title, /AND gate OFF/);
+});
+
+test("audience-led grouping: watchlist, monitoring signals (OR), exclusions (NOT), sequential", () => {
+  const steps = parseStaffSteps([
+    sig("watch", {}, "buying_moments", "watchlist"),
+    sig("m1", { internal: { role: "monitor" } }),
+    sig("m2", { internal: { role: "monitor" } }),
+    sig("x_insolvency", { internal: { role: "suppressor" } }),
+    sig("fit", {}, "good_fit", "qualify"),
+    sig("email", {}, "reach_out", "email_draft"),
+  ]);
+  const result = groupSetupSteps(steps, { start_mode: "audience_led", signal_chain: { require_confirming: true } });
+  assert.equal(result.startMode, "audience_led");
+  assert.deepEqual(groupIds(result), [
+    ["watchlist", ["watch"]],
+    ["monitor", ["m1", "m2"]],
+    ["suppressor", ["x_insolvency"]],
+    ["sequence", ["fit", "email"]],
+  ]);
+  assert.equal(result.groups[0].title, "Watchlist");
+  assert.equal(result.groups[1].title, "Monitoring signals (OR — any hit promotes a watching firm)");
+  assert.equal(result.groups[1].badge, "OR");
+  assert.equal(result.groups[2].title, "Exclusions (NOT — suppressor)");
+  assert.deepEqual(result.groups[3].items.map((entry) => entry.order), [1, 2]);
+});
+
+test("confirming window accepts whole days 1..365 only", () => {
+  assert.deepEqual(parseWindowDays("30"), { ok: true, value: 30 });
+  assert.deepEqual(parseWindowDays(" 1 "), { ok: true, value: 1 });
+  assert.deepEqual(parseWindowDays("365"), { ok: true, value: 365 });
+  for (const bad of ["0", "366", "12.5", "-3", "", "abc", "1e2", "30 days"]) assert.equal(parseWindowDays(bad).ok, false, bad);
+  assert.equal(confirmingWindowDays({}), 30);
+  assert.equal(confirmingWindowDays({ signal_chain: { window_days: 45 } }), 45);
+  assert.equal(confirmingWindowDays({ signal_chain: { window_days: 400 } }), 30);
+  assert.equal(signalChainIssue({ signal_chain: { window_days: 0 } }) !== null, true);
+  assert.equal(signalChainIssue({ signal_chain: { window_days: 366 } }) !== null, true);
+  assert.equal(signalChainIssue({ signal_chain: { window_days: 1.5 } }) !== null, true);
+  assert.equal(signalChainIssue({ signal_chain: { require_confirming: "yes" } }) !== null, true);
+  assert.equal(signalChainIssue({ signal_chain: { window_days: 90, require_confirming: null } }), null);
+  assert.equal(signalChainIssue({ signal_chain: [] }), null);
+  assert.equal(signalChainIssue({}), null);
+});
+
+test("the confirming gate is off by default and keeps existing triggers", () => {
+  assert.equal(requireConfirming({}), false);
+  assert.equal(requireConfirming({ signal_chain: { require_confirming: null } }), false);
+  assert.equal(requireConfirming({ signal_chain: [{ step_key: "a" }] }), false);
+  const turnedOn = withConfirmingGate(eventSettings(), { requireConfirming: true });
+  assert.equal((turnedOn.signal_chain as Record<string, unknown>).require_confirming, true);
+  assert.equal((turnedOn.signal_chain as Record<string, unknown>).window_days, 60);
+  assert.equal(chainTriggers(turnedOn).length, 2);
+  const fromLegacy = withConfirmingGate({ start_mode: "event_led", signal_chain: [{ step_key: "a", role: "main" }] }, { requireConfirming: true });
+  assert.deepEqual(fromLegacy.signal_chain, { window_days: 30, require_confirming: true, triggers: [{ step_key: "a", role: "main" }] });
+  const fromNothing = withConfirmingGate({ start_mode: "event_led" }, { windowDays: 45 });
+  assert.deepEqual(fromNothing.signal_chain, { window_days: 45, require_confirming: false, triggers: [] });
+  assert.equal(requireConfirming(withConfirmingGate(eventSettings({ require_confirming: true }), { requireConfirming: false })), false);
+});
+
+test("a role change syncs the trigger entry; a legacy chain is left alone", () => {
+  const settings = eventSettings();
+  const changed = withTriggerEdit(settings, "s_move", { role: "confirming", angle: "  Moved in  " });
+  const entry = chainTriggers(changed).find((item) => item.step_key === "s_move")!;
+  assert.equal(entry.role, "confirming");
+  assert.deepEqual(entry.why_now, { angle: "Moved in" });
+  assert.equal(chainTriggers(settings)[0].role, "main", "the original is not mutated");
+  const added = withTriggerEdit(settings, "s_award", { role: "suppressor" });
+  assert.deepEqual(chainTriggers(added).at(-1), { step_key: "s_award", role: "suppressor" });
+  const cleared = withTriggerEdit(settings, "s_move", { angle: "" });
+  assert.equal("why_now" in chainTriggers(cleared)[0], false);
+  const legacy = { signal_chain: [{ step_key: "a", role: "main" }] };
+  assert.equal(withTriggerEdit(legacy, "a", { role: "confirming" }), legacy);
+  assert.equal(withTriggerEdit({}, "a", { role: "confirming" }) !== null, true);
+});
+
+test("a staff save keeps the signal chain, the gate, the window and the updated step role", () => {
+  const steps = eventSteps.map((step) => (step.key === "s_award" ? { ...step, internal: { role: "confirming" } } : step));
+  const settings = withTriggerEdit(withConfirmingGate(eventSettings(), { requireConfirming: true, windowDays: 45 }), "s_award", { role: "confirming" });
+  const definition = definitionForStaffSave({
+    steps,
+    settings,
+    internalSettings: { scout_rationale: "kept" },
+    mode: "carry",
+    editedInternal: { s_award: { role: "confirming" } },
+  });
+  const chain = (definition.settings as Record<string, unknown>).signal_chain as Record<string, unknown>;
+  assert.equal(chain.require_confirming, true);
+  assert.equal(chain.window_days, 45);
+  assert.equal((chain.triggers as unknown[]).length, 3);
+  assert.deepEqual((chain.triggers as Array<Record<string, unknown>>)[0].why_now, { angle: "New premises" });
+  assert.equal((definition.internal_settings as Record<string, unknown>).scout_rationale, "kept");
+  const award = (definition.steps as Array<Record<string, unknown>>).find((step) => step.key === "s_award")!;
+  assert.equal((award.internal as Record<string, unknown>).role, "confirming");
+  const untouched = (definition.steps as Array<Record<string, unknown>>).find((step) => step.key === "s_move")!;
+  assert.equal("internal" in untouched, false);
+  const explicit = definitionForStaffSave({ steps, settings, internalSettings: {}, mode: "explicit" });
+  assert.equal(((explicit.steps as Array<Record<string, unknown>>).find((step) => step.key === "x_insolvency")!.internal as Record<string, unknown>).role, "suppressor");
+});
+
+test("client screens import no admin modules", () => {
+  const clientFiles = [
+    "components/sequences/sequence-detail.tsx",
+    "components/sequences/sequence-list.tsx",
+    "components/sequences/step-editor.tsx",
+    "lib/sequences/model.ts",
+  ];
+  for (const file of clientFiles) {
+    const source = readFileSync(path.join(root, file), "utf8");
+    assert.equal(/from\s+["'][^"']*(components\/admin|lib\/admin)/.test(source), false, file);
     assert.equal(source.includes("staff-pipeline"), false, file);
     assert.equal(source.includes("staff-setup"), false, file);
   }

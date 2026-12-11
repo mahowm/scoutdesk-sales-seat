@@ -429,3 +429,236 @@ export function pipelineCardVersion(item: PipelineCardItem): number | null {
   }
   return null;
 }
+
+/* ---------------------------------------------------------------------------------------------
+ * Signal roles and the confirming gate (migration 0175). Admin only.
+ *
+ * - main triggers (event-led) and monitor triggers (audience-led) run in parallel: any match is a lead (OR).
+ * - With settings.signal_chain.require_confirming true, an event-led pipeline needs a main trigger AND one
+ *   confirming signal within window_days. Off (the default), confirming steps are informational only.
+ * - suppressor steps are exclusions (NOT).
+ * - get_to_know_them, good_fit and reach_out run strictly in order.
+ * ------------------------------------------------------------------------------------------- */
+
+export type SignalRole = "main" | "monitor" | "confirming" | "suppressor" | "optional";
+
+export const SIGNAL_ROLE_OPTIONS: Array<{ id: Exclude<SignalRole, "optional">; label: string }> = [
+  { id: "main", label: "Entry trigger (OR)" },
+  { id: "monitor", label: "Monitor (OR, for audience-led)" },
+  { id: "confirming", label: "Confirming (AND when enabled)" },
+  { id: "suppressor", label: "Exclusion (NOT)" },
+];
+
+export const DEFAULT_WINDOW_DAYS = 30;
+export const MIN_WINDOW_DAYS = 1;
+export const MAX_WINDOW_DAYS = 365;
+/** However large window_days is, the engine looks back no further than this. */
+export const EFFECTIVE_LOOKBACK_DAYS = 90;
+
+export const GATE_NOTE = "Off by default. Turn on only if too many leads come through and you want to require a confirming signal alongside an entry trigger.";
+
+export function startModeOf(settings: Record<string, unknown>): "event_led" | "audience_led" {
+  return text(settings.start_mode) === "audience_led" ? "audience_led" : "event_led";
+}
+
+/** settings.signal_chain when it is an object. A legacy array, or nothing, gives null. */
+export function signalChainObject(settings: Record<string, unknown>): Record<string, unknown> | null {
+  return record(settings.signal_chain);
+}
+
+/** The trigger entries, from the object form or the legacy array. */
+export function chainTriggers(settings: Record<string, unknown>): Array<Record<string, unknown>> {
+  const chain = settings.signal_chain;
+  const list = Array.isArray(chain) ? chain : Array.isArray(record(chain)?.triggers) ? (record(chain)?.triggers as unknown[]) : [];
+  return list.map(record).filter((item): item is Record<string, unknown> => item !== null);
+}
+
+export function triggerForStep(settings: Record<string, unknown>, stepKey: string): Record<string, unknown> | null {
+  return chainTriggers(settings).find((item) => text(item.step_key) === stepKey) ?? null;
+}
+
+function cleanRole(value: unknown): SignalRole | null {
+  const role = text(value).toLowerCase();
+  if (role === "trigger") return "main";
+  return role === "main" || role === "monitor" || role === "confirming" || role === "suppressor" || role === "optional" ? role : null;
+}
+
+/** internal.role, then client_settings.role, then the signal_chain trigger's role, then main. */
+export function stepRole(step: Pick<StaffStep, "key" | "internal" | "client_settings">, settings: Record<string, unknown>): SignalRole {
+  return cleanRole(step.internal?.role)
+    ?? cleanRole(step.client_settings?.role)
+    ?? cleanRole(triggerForStep(settings, step.key)?.role)
+    ?? "main";
+}
+
+/** The why-now angle written for this step in signal_chain.triggers, if any. */
+export function stepAngle(settings: Record<string, unknown>, stepKey: string): string | null {
+  return text(record(triggerForStep(settings, stepKey)?.why_now)?.angle) || null;
+}
+
+/** True only for a boolean true on an object signal_chain. Null, absent and legacy arrays are off. */
+export function requireConfirming(settings: Record<string, unknown>): boolean {
+  return signalChainObject(settings)?.require_confirming === true;
+}
+
+export function confirmingWindowDays(settings: Record<string, unknown>): number {
+  const value = signalChainObject(settings)?.window_days;
+  return typeof value === "number" && Number.isInteger(value) && value >= MIN_WINDOW_DAYS && value <= MAX_WINDOW_DAYS ? value : DEFAULT_WINDOW_DAYS;
+}
+
+/** A whole number from 1 to 365. Anything else is refused with a plain line. */
+export function parseWindowDays(typed: string): { ok: true; value: number } | { ok: false; error: string } {
+  const raw = typed.trim();
+  if (!/^\d+$/.test(raw)) return { ok: false, error: `Use a whole number of days from ${MIN_WINDOW_DAYS} to ${MAX_WINDOW_DAYS}.` };
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < MIN_WINDOW_DAYS || value > MAX_WINDOW_DAYS) {
+    return { ok: false, error: `Use a whole number of days from ${MIN_WINDOW_DAYS} to ${MAX_WINDOW_DAYS}.` };
+  }
+  return { ok: true, value };
+}
+
+/** Why a draft's signal chain cannot be saved, or null. Mirrors what the engine checks at save time. */
+export function signalChainIssue(settings: Record<string, unknown>): string | null {
+  const chain = signalChainObject(settings);
+  if (!chain) return null;
+  if ("require_confirming" in chain && chain.require_confirming !== null && typeof chain.require_confirming !== "boolean") {
+    return "require_confirming must be true, false or empty.";
+  }
+  if ("window_days" in chain && chain.window_days !== null) {
+    const value = chain.window_days;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < MIN_WINDOW_DAYS || value > MAX_WINDOW_DAYS) {
+      return `window_days must be a whole number from ${MIN_WINDOW_DAYS} to ${MAX_WINDOW_DAYS}.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Sets the confirming gate and window. An absent or legacy-array signal_chain becomes an object
+ * { window_days, require_confirming, triggers } and any existing triggers are kept.
+ */
+export function withConfirmingGate(
+  settings: Record<string, unknown>,
+  change: { requireConfirming?: boolean; windowDays?: number },
+): Record<string, unknown> {
+  const existing = signalChainObject(settings);
+  const chain: Record<string, unknown> = existing
+    ? { ...existing }
+    : { window_days: DEFAULT_WINDOW_DAYS, require_confirming: false, triggers: chainTriggers(settings) };
+  if (change.requireConfirming !== undefined) chain.require_confirming = change.requireConfirming;
+  if (change.windowDays !== undefined) chain.window_days = change.windowDays;
+  return { ...settings, signal_chain: chain };
+}
+
+/**
+ * Keeps signal_chain.triggers in step with an edited signal step. It only acts on an object signal_chain:
+ * a legacy array or no chain is left as it is. A step with no entry gets one when its role is set.
+ */
+export function withTriggerEdit(
+  settings: Record<string, unknown>,
+  stepKey: string,
+  change: { role?: SignalRole; angle?: string },
+): Record<string, unknown> {
+  const chain = signalChainObject(settings);
+  if (!chain) return settings;
+  const triggers = Array.isArray(chain.triggers) ? chain.triggers.map((item) => (record(item) ? { ...(item as Record<string, unknown>) } : item)) : [];
+  const at = triggers.findIndex((item) => text(record(item)?.step_key) === stepKey);
+  if (at < 0) {
+    if (change.role === undefined) return settings;
+    const entry: Record<string, unknown> = { step_key: stepKey, role: change.role };
+    const angle = change.angle?.trim();
+    if (angle) entry.why_now = { angle };
+    return { ...settings, signal_chain: { ...chain, triggers: [...triggers, entry] } };
+  }
+  const entry = triggers[at] as Record<string, unknown>;
+  if (change.role !== undefined) entry.role = change.role;
+  if (change.angle !== undefined) {
+    const why = { ...(record(entry.why_now) ?? {}) };
+    const angle = change.angle.trim();
+    if (angle) why.angle = angle;
+    else delete why.angle;
+    if (Object.keys(why).length) entry.why_now = why;
+    else delete entry.why_now;
+  }
+  triggers[at] = entry;
+  return { ...settings, signal_chain: { ...chain, triggers } };
+}
+
+export type SetupGroupKind = "watchlist" | "or" | "and" | "not" | "sequence" | "other";
+
+export type SetupGroupItem = {
+  step: StaffStep;
+  /** Set for signal steps. */
+  role: SignalRole | null;
+  angle: string | null;
+  /** 1, 2, 3… for sequential steps. */
+  order: number | null;
+  laneId: string;
+};
+
+export type SetupGroup = {
+  id: string;
+  kind: SetupGroupKind;
+  badge: "OR" | "AND" | "NOT" | "In order" | null;
+  title: string;
+  note: string | null;
+  items: SetupGroupItem[];
+};
+
+const SEQUENTIAL_LANES = ["get_to_know_them", "good_fit", "reach_out"];
+
+/**
+ * The Setup detail layout: what runs in parallel (OR), what narrows (AND), what excludes (NOT)
+ * and what runs in order. Empty groups are left out.
+ */
+export function groupSetupSteps(steps: StaffStep[], settings: Record<string, unknown>): { startMode: "event_led" | "audience_led"; groups: SetupGroup[] } {
+  const startMode = startModeOf(settings);
+  const gateOn = requireConfirming(settings);
+  const days = confirmingWindowDays(settings);
+  const first = steps.filter((step) => step.lane === "buying_moments");
+  const item = (step: StaffStep, order: number | null = null): SetupGroupItem => {
+    const isSignal = step.type === "signal";
+    return {
+      step,
+      role: isSignal ? stepRole(step, settings) : null,
+      angle: isSignal ? stepAngle(settings, step.key) : null,
+      order,
+      laneId: step.lane,
+    };
+  };
+  const signals = first.filter((step) => step.type === "signal").map((step) => item(step));
+  const withRole = (...roles: SignalRole[]) => signals.filter((entry) => entry.role !== null && roles.includes(entry.role));
+  const groups: SetupGroup[] = [];
+  const add = (group: Omit<SetupGroup, "items">, items: SetupGroupItem[]) => {
+    if (items.length) groups.push({ ...group, items });
+  };
+
+  if (startMode === "audience_led") {
+    add({ id: "watchlist", kind: "watchlist", badge: null, title: "Watchlist", note: "The firms we keep an eye on." }, first.filter((step) => step.type === "watchlist").map((step) => item(step)));
+    add({ id: "monitor", kind: "or", badge: "OR", title: "Monitoring signals (OR — any hit promotes a watching firm)", note: null }, withRole("monitor", "main"));
+    add({ id: "suppressor", kind: "not", badge: "NOT", title: "Exclusions (NOT — suppressor)", note: "A firm that matches one of these is left out." }, withRole("suppressor"));
+    add({ id: "other-signals", kind: "other", badge: null, title: "Other signals (no effect on leads in an audience-led pipeline)", note: null }, withRole("confirming", "optional"));
+  } else {
+    const entries = withRole("main");
+    const confirming = withRole("confirming");
+    const ownNote = gateOn && confirming.length === 0 ? "The confirming gate is on, but this pipeline has no confirming steps, so it changes nothing." : null;
+    add({ id: "main", kind: "or", badge: "OR", title: "Entry triggers (OR — any match creates a lead)", note: ownNote }, entries);
+    add(
+      gateOn
+        ? { id: "confirming", kind: "and", badge: "AND", title: `Confirming signals (AND gate ON — requires one within ${days} days)`, note: days > EFFECTIVE_LOOKBACK_DAYS ? `The effective lookback is capped at ${EFFECTIVE_LOOKBACK_DAYS} days.` : "An entry trigger AND any one of these." }
+        : { id: "confirming", kind: "and", badge: null, title: "Confirming signals (AND gate OFF — informational only)", note: "These do not create leads and do not filter any out." },
+      confirming,
+    );
+    add({ id: "suppressor", kind: "not", badge: "NOT", title: "Exclusions (NOT — suppressor)", note: "A company that matches one of these is left out." }, withRole("suppressor"));
+    add({ id: "other-signals", kind: "other", badge: null, title: "Other signals (not used to create or filter leads)", note: null }, withRole("monitor", "optional"));
+  }
+  add({ id: "other-first", kind: "other", badge: null, title: "Other steps in this lane", note: null }, first.filter((step) => step.type !== "signal" && !(startMode === "audience_led" && step.type === "watchlist")).map((step) => item(step)));
+
+  let order = 0;
+  const sequential: SetupGroupItem[] = [];
+  for (const lane of SEQUENTIAL_LANES) {
+    for (const step of steps.filter((candidate) => candidate.lane === lane)) sequential.push(item(step, (order += 1)));
+  }
+  add({ id: "sequence", kind: "sequence", badge: "In order", title: "Sequential steps (run in order)", note: null }, sequential);
+  return { startMode, groups };
+}
