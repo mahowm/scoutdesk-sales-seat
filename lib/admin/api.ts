@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { friendlyAdminMessage, type AdminCan } from "@/lib/admin/access";
 import { heldDecisionArgs } from "@/lib/admin/held-decisions";
 import { preregisterRpcArgs } from "@/lib/admin/preregister";
+import { signoffRpcArgs } from "@/lib/admin/signoff";
 
 /**
  * Staff admin calls. Every name is from docs/admin-api-contract.md.
@@ -34,8 +35,9 @@ function defined(input: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
-async function call<T>(supabase: SupabaseClient, name: string, params?: Record<string, unknown>): Promise<T> {
-  const { data, error } = await supabase.schema("sales").rpc(name, params ?? {});
+async function call<T>(supabase: SupabaseClient, name: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+  const query = supabase.schema("sales").rpc(name, params ?? {});
+  const { data, error } = await (signal ? query.abortSignal(signal) : query);
   if (error) throw new AdminApiError(friendlyAdminMessage(error.code, error.message), error.code);
   return data as T;
 }
@@ -123,6 +125,7 @@ export type AdminUserRow = {
 export function adminListUsers(
   supabase: SupabaseClient,
   input: { search?: string | null; clientId?: string | null; includeRevoked?: boolean; includeUnlinked?: boolean } = {},
+  signal?: AbortSignal,
 ) {
   return call<AdminUserRow[]>(
     supabase,
@@ -133,6 +136,7 @@ export function adminListUsers(
       p_include_revoked: input.includeRevoked ? true : undefined,
       p_include_unlinked: input.includeUnlinked ? true : undefined,
     }),
+    signal,
   );
 }
 
@@ -213,23 +217,27 @@ export function adminListLeads(
   );
 }
 
-export function adminGetLead(supabase: SupabaseClient, leadId: string) {
-  return call<Record<string, unknown>>(supabase, "admin_get_lead", { p_lead_id: leadId });
+export function adminGetLead(supabase: SupabaseClient, leadId: string, signal?: AbortSignal) {
+  return call<Record<string, unknown>>(supabase, "admin_get_lead", { p_lead_id: leadId }, signal);
 }
 
-export function adminPreviewLeadAs(supabase: SupabaseClient, leadId: string, userId?: string | null) {
+export function adminPreviewLeadAs(supabase: SupabaseClient, leadId: string, userId?: string | null, signal?: AbortSignal) {
   return call<Record<string, unknown>>(
     supabase,
     "admin_preview_lead_as",
     defined({ p_lead_id: leadId, p_user_id: userId || undefined }),
+    signal,
   );
 }
 
-export function adminReviewQueue(supabase: SupabaseClient, clientId?: string | null) {
+export function adminReviewQueue(supabase: SupabaseClient, clientId?: string | null, sequenceId?: string | null) {
   return call<Record<string, unknown>[]>(
     supabase,
     "admin_review_queue",
-    defined({ p_client_id: clientId || undefined }),
+    defined({
+      p_client_id: clientId || undefined,
+      p_sequence_id: sequenceId || undefined,
+    }),
   );
 }
 
@@ -237,16 +245,7 @@ export function adminSignoffLead(
   supabase: SupabaseClient,
   input: { leadId: string; decision: "approve" | "revise" | "reject"; note?: string; reworkStage?: string },
 ) {
-  return call<Record<string, unknown>>(
-    supabase,
-    "admin_signoff_lead",
-    defined({
-      p_lead_id: input.leadId,
-      p_decision: input.decision,
-      p_note: input.note || undefined,
-      p_rework_stage: input.decision === "revise" ? input.reworkStage || "draft_card" : undefined,
-    }),
-  );
+  return call<Record<string, unknown>>(supabase, "admin_signoff_lead", signoffRpcArgs(input));
 }
 
 /** p_act_as_session is null when staff are not acting as someone. The server text is translated in the UI. */

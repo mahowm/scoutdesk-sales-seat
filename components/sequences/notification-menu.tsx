@@ -5,7 +5,7 @@ import Link from "next/link";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { listNotifications, markNotificationsRead } from "@/lib/sequences/api";
 import { parseNotifications, type SeatNotification } from "@/lib/sequences/model";
-import { canMarkNotifications, notificationHref, NOTIFICATIONS_CHANGED, notifyNotificationsChanged } from "@/lib/sequences/notifications";
+import { canMarkNotifications, isErrorNotification, notificationHref, NOTIFICATIONS_CHANGED, notifyNotificationsChanged } from "@/lib/sequences/notifications";
 import { banChecklist, signupAlertClient, suspensionNoteError, type BanRow } from "@/lib/signup/flow";
 import { formatWhen } from "@/lib/format";
 import { Button, Field, Notice } from "@/components/ui";
@@ -225,8 +225,15 @@ export function NotificationMenu({
               const href = hrefFor(item);
               const clientId = place === "staff" ? signupAlertClient(item) : null;
               const read = Boolean(item.readAt);
+              const alert = place === "staff" && isErrorNotification(item.kind);
               const text = (
                 <>
+                  {alert ? (
+                    <span className="mb-1 flex items-center gap-1 text-xs font-semibold text-danger">
+                      <span aria-hidden="true" className="inline-block h-2 w-2 rounded-full bg-danger" />
+                      Alert
+                    </span>
+                  ) : null}
                   <span className={read ? "block font-medium text-muted [overflow-wrap:anywhere]" : "block font-semibold [overflow-wrap:anywhere]"}>{item.title}</span>
                   {item.bookingRef ? <span className="block text-xs font-semibold [overflow-wrap:anywhere]">{item.bookingRef}</span> : null}
                   {item.body ? <span className="mt-1 block text-muted [overflow-wrap:anywhere]">{item.body}</span> : null}

@@ -749,7 +749,7 @@ test("a save and send marks the job done before the history row", async () => {
       },
     } as never,
   });
-  assert.deepEqual(statuses, ["done", "done"]);
+  assert.deepEqual(statuses, ["done"]);
   const job = await readScoutJob(store, "user-1", "job-send");
   assert.equal(job?.status, "done");
   assert.equal(job?.phase, "done");

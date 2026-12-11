@@ -1,7 +1,7 @@
 /**
  * Research a held lead already carries on sales.admin_get_lead.
- * The queue call does not return this object, so the review board
- * loads the same lead call. Missing keys stay empty and render later.
+ * The queue row does not include it, so only the open lead loads it.
+ * The list shows the hold reason already on the row.
  */
 
 const PASSING_QA = new Set(["pass", "passed", "approve", "approved", "ok", "accept", "accepted"]);

@@ -11,6 +11,7 @@ import {
   computeThinCoverage,
   loadVersionSourceCoverage,
   queueCoverageBadge,
+  staffChoiceRows,
   staffCoverageBanner,
   withCoverageSnapshot,
   type CoverageStep,
@@ -667,4 +668,38 @@ test("live wrappers: vocabulary, list spec, coverage and explicit settings", asy
   });
   assert.match(prompt, /refuse_insolvent: false/);
   assert.match(prompt, /match_strictness: events_only/);
+});
+
+test("the red coverage banner never says the target list has no sector codes when it has some", () => {
+  const none = (fields: Partial<{ list_spec_usable: boolean; fallback: "target_list" | "none" }>) => ({
+    thin: true,
+    level: "none" as const,
+    list_spec_usable: false,
+    fallback: "none" as const,
+    uncovered_steps: [],
+    computed_at: "2026-12-11T09:00:00Z",
+    ...fields,
+  });
+  const usable = staffCoverageBanner({ live: none({ list_spec_usable: true, fallback: "target_list" }), snapshot: null, listCodes: ["6910", "7022"] });
+  assert.equal(usable?.tone, "warn");
+  assert.match(usable?.text || "", /Leads start from the target list \(sector codes 6910, 7022\) only/);
+  assert.doesNotMatch(usable?.text || "", /no sector codes/);
+  const unused = staffCoverageBanner({ live: none({}), snapshot: null, listCodes: ["6910", "7022"] });
+  assert.equal(unused?.tone, "danger");
+  assert.match(unused?.text || "", /sector codes 6910, 7022\) is not being used/);
+  assert.doesNotMatch(unused?.text || "", /has no sector codes/);
+  const empty = staffCoverageBanner({ live: none({}), snapshot: null, listCodes: [] });
+  assert.match(empty?.text || "", /The target list has no sector codes/);
+  const stale = staffCoverageBanner({
+    live: none({ list_spec_usable: true, fallback: "target_list" }),
+    snapshot: null,
+    listCodes: ["6910"],
+    scoutNote: "No monitoring signal reports connected; client chose events_only so no target-list fallback leads until feeds are live.",
+    matchStrictness: "signals_only",
+  });
+  assert.equal(stale?.note, null, "a Scout note that says events only is dropped when the saved setting is signals only");
+  const agreeing = staffCoverageBanner({ live: none({}), snapshot: null, scoutNote: "client chose events_only", matchStrictness: "events_only" });
+  assert.match(agreeing?.note || "", /Scout's note when it saved this: client chose events_only/);
+  const rows = staffChoiceRows({ pipeline_settings: { match_strictness: "signals_only" } }, {});
+  assert.equal(rows.find((row) => row.label === "How closely a lead must match")?.value, "Signals only (default): fitting firms too, while the rest is set up");
 });

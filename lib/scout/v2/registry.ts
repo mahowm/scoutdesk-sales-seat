@@ -2,6 +2,8 @@ export const CONNECTOR_STATUSES = ["connected", "not_connected", "building", "br
 
 export type ConnectorRow = {
   id: string;
+  /** Connector code for staff actions. Falls back to id when the registry has not sent a separate code. */
+  code: string;
   name: string;
   status: string;
   owner: string;
@@ -80,11 +82,13 @@ export function parseConnectorRegistry(value: unknown): { rows: ConnectorRow[]; 
     const entry = asRecord(item);
     if (!entry) return [];
     const id = text(entry.id) || text(entry.code);
+    const code = text(entry.code) || id;
     const name = text(entry.name);
     if (!id || !name) return [];
     const signals = Array.isArray(entry.signals) ? entry.signals.map((signal) => text(asRecord(signal)?.client_label) || text(signal)).filter(Boolean).join(", ") : text(entry.signals);
     return [{
       id,
+      code,
       name,
       status: text(entry.connection_status) || text(entry.status) || "not_connected",
       owner: text(entry.owner),

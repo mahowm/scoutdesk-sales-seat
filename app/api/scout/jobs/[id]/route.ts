@@ -4,6 +4,7 @@ import { EMPTY_REPLY } from "@/lib/scout/recover";
 import { cancelScoutJob, netlifyBlobStore, readScoutJob, scoutJobResponse } from "@/lib/scout/jobs";
 import { publicEnv } from "@/lib/supabase/env";
 import { createClient as createCookieClient } from "@/lib/supabase/server";
+import { withErrorReport } from "@/lib/errors/with-report";
 
 export const runtime = "nodejs";
 
@@ -12,7 +13,7 @@ function json(status: number, body: unknown) {
 }
 
 /** The caller can read only their own job. */
-export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+async function getHandler(request: Request, context: { params: Promise<{ id: string }> }) {
   const env = publicEnv();
   if (!env) return json(503, scoutHttpError("missing_key").body);
   const header = request.headers.get("authorization") || "";
@@ -40,7 +41,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
 }
 
 /** The client started a new chat. The running turn must not write into the old one. */
-export async function DELETE(request: Request, context: { params: Promise<{ id: string }> }) {
+async function deleteHandler(request: Request, context: { params: Promise<{ id: string }> }) {
   const env = publicEnv();
   if (!env) return json(503, scoutHttpError("missing_key").body);
   const header = request.headers.get("authorization") || "";
@@ -65,3 +66,7 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
     return json(503, { error: EMPTY_REPLY, manual: true });
   }
 }
+
+export const GET = withErrorReport("scout_job_read", getHandler);
+
+export const DELETE = withErrorReport("scout_job_cancel", deleteHandler);

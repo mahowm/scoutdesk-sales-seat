@@ -1,14 +1,17 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PipelineThread } from "@/components/sequences/pipeline-thread";
 import { readActAsCookie } from "@/lib/act-as";
 import { useAdmin } from "@/components/admin/context";
 import { StepEditor } from "@/components/sequences/step-editor";
+import { StaffActionsPanel } from "@/components/admin/staff-actions";
 import { AdminPage } from "@/components/admin/ui";
 import { Button, Field, Notice } from "@/components/ui";
 import { loadHeldSteps, loadVersionBuildPlan } from "@/lib/admin/build-plan";
+import { pipelineClientView, type PipelineClientView } from "@/lib/admin/pipeline-list";
 import {
   adminApproveSequence,
   adminRejectSequence,
@@ -20,7 +23,31 @@ import {
   staffPauseSequence,
   staffResumeSequence,
   staffSaveDraft,
+  staffSubmitForApproval,
+  staffWithdrawVersion,
 } from "@/lib/admin/sequence-staff";
+import { HiddenSetupPanel, StaffSetupDetail } from "@/components/admin/staff-setup";
+import {
+  asStaffSteps,
+  definitionForStaffSave,
+  editBeforeApproving,
+  newDraftLabel,
+  openDraftForEdit,
+  parseStaffSteps,
+  removalReasonIssue,
+  signalChainIssue,
+  withConfirmingGate,
+  withoutTrigger,
+  withTriggerEdit,
+  withTriggerRestored,
+  reviewInternalSettings,
+  reviewRawSettings,
+  staffEditMode,
+  REMOVAL_REASON_MAX,
+  type StaffDraftCalls,
+  type StaffRemoval,
+  type StaffStep,
+} from "@/lib/admin/staff-pipeline";
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { MatchStrictnessControl } from "@/components/admin/match-strictness";
 import {
@@ -31,10 +58,12 @@ import {
   type StaffMatchStatus,
 } from "@/lib/admin/match-strictness";
 import { INSOLVENCY_INACTIVE_LINE, INSOLVENCY_STEP_KEY } from "@/lib/scout/v2/pipeline-settings";
-import { plainQueueRequest, plainSecretLine } from "@/lib/admin/staff-wording";
+import { plainAwardBlock, plainQueueRequest, plainSecretLine } from "@/lib/admin/staff-wording";
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { BuildPlanList, RunnabilityStatusChip } from "@/components/admin/runnability-notice";
+import { RemovalTicks, SequenceDiffList } from "@/components/admin/sequence-diff";
 import { IntakeEditor, IntakeLine } from "@/components/sequences/intake-line";
+import { parseSeqDiff, removalsAcknowledged, type SeqDiffView } from "@/lib/sequences/edit-guard";
 import { intakeFromStaffSave, type PipelineIntake } from "@/lib/sequences/intake";
 import { mapRunnability, withPlainStepReasons, type StepRunnabilityInfo } from "@/lib/scout/v2/pipeline-settings";
 import { loadVersionRunnability, spendRuleLines } from "@/lib/scout/v2/runnability";
@@ -49,7 +78,7 @@ import {
 } from "@/lib/scout/v2/coverage";
 import {
   APPROVAL_GOES_LIVE,
-  definitionForSave,
+  contactOrderIssue,
   diffLines,
   displayTitle,
   parseCard,
@@ -66,18 +95,29 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
-export function SequenceReview({ versionId }: { versionId: string }) {
+export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }: { versionId: string; listHref?: string }) {
   const { supabase, whoami } = useAdmin();
+  const router = useRouter();
   const gates = staffMay(whoami.can, whoami.role);
   const [title, setTitle] = useState("Lead pipeline");
+  const [clientView, setClientView] = useState<PipelineClientView | null>(null);
   const [refLine, setRefLine] = useState("");
   const [sequenceId, setSequenceId] = useState("");
   const [status, setStatus] = useState("");
   const [versionStatus, setVersionStatus] = useState("");
   const [expectedVersion, setExpectedVersion] = useState(0);
   const [baseSteps, setBaseSteps] = useState<SequenceStep[]>([]);
-  const [steps, setSteps] = useState<SequenceStep[]>([]);
-  const [savedSteps, setSavedSteps] = useState<SequenceStep[]>([]);
+  const [steps, setSteps] = useState<StaffStep[]>([]);
+  const [savedSteps, setSavedSteps] = useState<StaffStep[]>([]);
+  const [rawSettings, setRawSettings] = useState<Record<string, unknown>>({});
+  const [savedInternal, setSavedInternal] = useState<Record<string, unknown>>({});
+  const [editedInternal, setEditedInternal] = useState<Record<string, Record<string, unknown>>>({});
+  const [removals, setRemovals] = useState<StaffRemoval[]>([]);
+  const [removing, setRemoving] = useState<{ key: string; reason: string } | null>(null);
+  const [sequenceRaw, setSequenceRaw] = useState<Record<string, unknown>>({});
+  const [confirmPull, setConfirmPull] = useState(false);
+  const [gateIssue, setGateIssue] = useState<string | null>(null);
+  const [savedSettings, setSavedSettings] = useState<Record<string, unknown>>({});
   const [settings, setSettings] = useState<Record<string, unknown>>({});
   const [internal, setInternal] = useState<Record<string, unknown>>({});
   const [liveCoverage, setLiveCoverage] = useState<ThinCoverage | "unknown" | null>(null);
@@ -91,6 +131,8 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   const [pendingDraft, setPendingDraft] = useState<{ settings: Record<string, unknown>; internal: Record<string, unknown> } | null>(null);
   const [reviewRaw, setReviewRaw] = useState<unknown[]>([]);
   const [diff, setDiff] = useState<DiffLine[]>([]);
+  const [stepDiff, setStepDiff] = useState<SeqDiffView>({ steps: [], removals: [], summary: "" });
+  const [tickedRemovals, setTickedRemovals] = useState<string[]>([]);
   const [showSources, setShowSources] = useState(false);
   const [tab, setTab] = useState<"review" | "chats">("review");
   const [canDecide, setCanDecide] = useState(false);
@@ -102,6 +144,8 @@ export function SequenceReview({ versionId }: { versionId: string }) {
   const [tasks, setTasks] = useState("");
   const [pauseReason, setPauseReason] = useState("");
   const [error, setError] = useState<string | null>(null);
+  /** Feedback for the edit and save buttons, shown next to them so it is never off screen. */
+  const [editNote, setEditNote] = useState<{ area: "edit" | "save" | "decision"; text: string } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const loadGen = useRef(0);
@@ -116,6 +160,7 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         const review = parseVersion(row.review_version);
         const base = parseVersion(row.base_version);
         const sequence = asRecord(row.sequence);
+        setClientView(pipelineClientView(sequence));
         const nextSequenceId = typeof sequence.sequence_id === "string" ? sequence.sequence_id : card?.sequence_id || "";
         setSequenceId(nextSequenceId);
         setIntake(card?.intake ?? null);
@@ -126,7 +171,17 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         setRefLine(card ? refVersion(card) : "");
         setReviewRaw(Array.isArray(asRecord(row.review_version).steps) ? asRecord(row.review_version).steps as unknown[] : []);
         const reviewVersion = asRecord(row.review_version);
-        setInternal(asRecord(reviewVersion.internal_settings) ?? {});
+        const hidden = reviewInternalSettings(reviewVersion);
+        setInternal(hidden);
+        setSavedInternal(hidden);
+        setRawSettings(reviewRawSettings(reviewVersion));
+        setSavedSettings(reviewRawSettings(reviewVersion));
+        setSequenceRaw(sequence);
+        setEditedInternal({});
+        setRemovals([]);
+        setRemoving(null);
+        setConfirmPull(false);
+        setGateIssue(null);
         setSnapshot(readStoredCoverage(reviewVersion));
         setLiveCoverage(null);
         void loadVersionSourceCoverage(supabase, versionId).then((next) => setLiveCoverage(next));
@@ -142,37 +197,148 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         });
         void getSeqVocabulary(supabase).then((vocabulary) => setInsolvencySourcesActive(vocabulary.insolvency_sources_active));
         if (review) {
-          setSteps(review.steps);
-          setSavedSteps(review.steps);
+          const staffSteps = parseStaffSteps(reviewVersion.steps);
+          setSteps(staffSteps);
+          setSavedSteps(staffSteps);
           setSettings(review.settings);
           setVersionStatus(review.status);
           setExpectedVersion(review.version);
         }
         setBaseSteps(base?.steps ?? []);
         setDiff(diffLines(row.client_diff || row.diff));
+        setStepDiff(parseSeqDiff(row.diff ?? row.client_diff));
+        setTickedRemovals([]);
         setCanDecide(row.can_decide !== false);
         setOwn(row.is_own_submission === true);
-        setError(null);
       })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : "This review could not be opened."));
   }, [supabase, versionId]);
 
   useEffect(() => {
+    setError(null);
+    setEditNote(null);
     load();
   }, [load]);
 
   const mayApprove = gates.approve && canDecide && versionStatus === "awaiting_approval";
   const mayEdit = gates.edit && (versionStatus === "draft" || versionStatus === "changes_requested");
+  const editMode = staffEditMode({ canEdit: gates.edit, versionStatus, sequenceStatus: status });
+  const dirty = JSON.stringify(steps) !== JSON.stringify(savedSteps)
+    || JSON.stringify(internal) !== JSON.stringify(savedInternal)
+    || JSON.stringify(rawSettings) !== JSON.stringify(savedSettings)
+    || Object.keys(editedInternal).length > 0
+    || removals.length > 0;
+  const saveIssue = gateIssue ?? signalChainIssue(rawSettings) ?? (mayEdit ? contactOrderIssue(steps) : null);
+  const staffCalls: StaffDraftCalls = {
+    withdraw: (id, withdrawNote) => staffWithdrawVersion(supabase, id, withdrawNote),
+    save: (input) => staffSaveDraft(supabase, input),
+  };
 
-  async function decide(action: () => Promise<unknown>, done: string) {
+  function draftDefinition(mode: "carry" | "explicit") {
+    return definitionForStaffSave({ steps, settings: rawSettings, internalSettings: internal, mode, editedInternal, removals });
+  }
+
+  function goTo(nextVersionId: string, done: string) {
+    setMessage(done);
+    if (nextVersionId && nextVersionId !== versionId) router.push(`/admin/lead-pipelines/${encodeURIComponent(nextVersionId)}`);
+    else void load();
+  }
+
+  async function saveDraft(send: boolean) {
     setBusy(true);
     setError(null);
+    setEditNote(null);
+    try {
+      const saved = asRecord(await staffSaveDraft(supabase, {
+        sequenceId,
+        expectedVersion,
+        definition: draftDefinition("carry"),
+        changeSummary: removals.length ? `Admin edit. Removed: ${removals.map((item) => `${item.key} (${item.reason.trim()})`).join("; ")}`.slice(0, 1000) : "Admin edit",
+      }));
+      const savedId = typeof saved.version_id === "string" && saved.version_id ? saved.version_id : versionId;
+      if (!send) {
+        goTo(savedId, "Draft saved.");
+        return;
+      }
+      try {
+        await staffSubmitForApproval(supabase, savedId, "Sent by admin");
+      } catch (err) {
+        setEditNote({ area: "save", text: `The draft was saved, but it was not sent for approval. ${err instanceof Error ? err.message : ""}`.trim() });
+        if (savedId !== versionId) router.push(`/admin/lead-pipelines/${encodeURIComponent(savedId)}`);
+        else void load();
+        return;
+      }
+      goTo(savedId, "Sent for approval. You can approve it now.");
+    } catch (err) {
+      setEditNote({ area: "save", text: err instanceof Error ? err.message : "That was not saved." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function pullBackForEdits() {
+    setBusy(true);
+    setError(null);
+    setEditNote(null);
+    try {
+      const opened = await editBeforeApproving(staffCalls, { versionId, version: expectedVersion, sequenceId, definition: draftDefinition("explicit") });
+      setConfirmPull(false);
+      goTo(opened.versionId, "Pulled back for edits. Change it, then save and send it for approval.");
+    } catch (err) {
+      setEditNote({ area: "edit", text: err instanceof Error ? err.message : "That could not be opened for edits." });
+      setConfirmPull(false);
+      void load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openNewDraft() {
+    setBusy(true);
+    setError(null);
+    setEditNote(null);
+    try {
+      const opened = await openDraftForEdit(staffCalls, {
+        sequence: sequenceRaw,
+        currentVersionId: versionId,
+        fallbackVersion: expectedVersion,
+        sequenceId,
+        definition: draftDefinition("explicit"),
+      });
+      goTo(opened.versionId, opened.existing ? "This lead pipeline already has an open version. It is opened here." : "Draft opened. Change it, then save and send it for approval.");
+    } catch (err) {
+      setEditNote({ area: "edit", text: err instanceof Error ? err.message : "The draft could not be opened." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function removeStep(key: string) {
+    if (!savedSteps.some((step) => step.key === key)) {
+      setSteps((current) => current.filter((step) => step.key !== key));
+      setRawSettings((current) => withoutTrigger(current, key));
+      setEditedInternal((current) => {
+        const next = { ...current };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
+    setRemoving({ key, reason: "" });
+  }
+
+  async function decide(action: () => Promise<unknown>, done: string, area: "top" | "decision" = "top") {
+    setBusy(true);
+    setError(null);
+    setEditNote(null);
     try {
       await action();
       setMessage(done);
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "That was not saved.");
+      const text = err instanceof Error ? err.message : "That was not saved.";
+      if (area === "decision") setEditNote({ area: "decision", text });
+      else setError(text);
     } finally {
       setBusy(false);
     }
@@ -180,7 +346,14 @@ export function SequenceReview({ versionId }: { versionId: string }) {
 
   return (
     <AdminPage title={title} description={refLine || "Review this version against the one that is live."}>
-      <Link href="/admin/lead-pipelines" className="text-sm text-muted">All versions</Link>
+      <Link href={listHref} className="text-sm text-muted">Back to lead pipelines</Link>
+      {clientView ? (
+        <p className="text-sm">
+          <Link href={clientView.href} className="font-semibold underline">{clientView.name}</Link>
+          {clientView.creator ? <span className="text-muted"> · {clientView.creator}</span> : null}
+        </p>
+      ) : null}
+      {sequenceId ? <StaffActionsPanel entityType="pipeline" entityId={sequenceId} /> : null}
       <div className="flex gap-2" role="tablist" aria-label="Lead pipeline">
         <button type="button" role="tab" aria-selected={tab === "review"} className={tab === "review" ? "btn btn-primary" : "btn btn-secondary"} onClick={() => setTab("review")}>Review</button>
         <button type="button" role="tab" aria-selected={tab === "chats"} className={tab === "chats" ? "btn btn-primary" : "btn btn-secondary"} onClick={() => setTab("chats")}>Scout chats</button>
@@ -206,6 +379,43 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         </div>
       ) : null}
 
+      {editMode !== "none" ? (
+        <section className="card grid gap-2 p-4" aria-label={editMode === "new_draft" ? "Edit lead pipeline" : editMode === "edit" ? "Edit draft" : "Edit before approving"}>
+          {editNote?.area === "edit" ? <div role="alert"><Notice tone="danger">{editNote.text}</Notice></div> : null}
+          {editMode === "edit_before_approving" ? (
+            confirmPull ? (
+              <>
+                <p className="text-sm">This pulls this version back into an editable draft and closes any open client Scout chat on it. You can then edit it, send it for approval and approve it.</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" disabled={busy} onClick={() => void pullBackForEdits()}>{busy ? "Opening…" : "Pull back and edit"}</Button>
+                  <Button type="button" variant="ghost" disabled={busy} onClick={() => setConfirmPull(false)}>Cancel</Button>
+                </div>
+              </>
+            ) : (
+              <div>
+                <Button type="button" variant="secondary" disabled={busy || !sequenceId} onClick={() => setConfirmPull(true)}>Edit before approving</Button>
+              </div>
+            )
+          ) : null}
+          {editMode === "new_draft" ? (
+            <>
+              <p className="text-sm text-muted">Opens an editable draft from this version, or the draft that is already open. The live version keeps running until the new one is approved.</p>
+              <div>
+                <Button type="button" disabled={busy || !sequenceId} onClick={() => void openNewDraft()}>{busy ? "Opening…" : newDraftLabel(status)}</Button>
+              </div>
+            </>
+          ) : null}
+          {editMode === "edit" ? (
+            <>
+              <p className="text-sm text-muted">This is a draft. Change it below, then save it or send it for approval.</p>
+              <div>
+                <Button type="button" variant="secondary" onClick={() => document.getElementById("edit-draft")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Go to save and send</Button>
+              </div>
+            </>
+          ) : null}
+        </section>
+      ) : null}
+
       <div className="flex items-center justify-between gap-3">
         <h2 className="font-serif text-2xl">Against the live version</h2>
         <label className="flex items-center gap-2 text-sm">
@@ -213,11 +423,14 @@ export function SequenceReview({ versionId }: { versionId: string }) {
           Show sources
         </label>
       </div>
+      {stepDiff.steps.length > 0 ? <SequenceDiffList summary={stepDiff.summary} steps={stepDiff.steps} /> : null}
       {diff.length > 0 ? (
         <ul className="text-sm text-muted">
-          {diff.map((line) => <li key={`${line.kind}-${line.text}`}>{line.kind === "link" ? line.text : `${line.kind}: ${line.text}`}</li>)}
+          {(stepDiff.steps.length > 0 ? diff.filter((line) => line.kind === "link") : diff).map((line) => (
+            <li key={`${line.kind}-${line.text}`}>{line.kind === "link" ? line.text : `${line.kind}: ${line.text}`}</li>
+          ))}
         </ul>
-      ) : <p className="text-sm text-muted">No labelled changes.</p>}
+      ) : stepDiff.steps.length > 0 ? null : <p className="text-sm text-muted">No labelled changes.</p>}
       {spendRuleLines(runnability).map((line) => <Notice key={line} tone="warn">{line}</Notice>)}
       {buildPlan ? <BuildPlanList steps={withPlainStepReasons(buildPlan, runnability)} heldByStep={heldByStep} /> : null}
       {intake && sequenceId ? (
@@ -287,21 +500,101 @@ export function SequenceReview({ versionId }: { versionId: string }) {
         <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} insolvencySourcesActive={insolvencySourcesActive} statuses={buildPlan && buildPlan.length > 0 ? buildPlan : mapRunnability(runnability)} />
       </div>
 
+      <HiddenSetupPanel
+        internalSettings={internal}
+        settings={rawSettings}
+        editable={mayEdit}
+        disabled={busy}
+        onApply={(next) => setInternal(next)}
+      />
+      <StaffSetupDetail
+        key={versionId}
+        steps={steps}
+        settings={rawSettings}
+        editable={mayEdit}
+        disabled={busy}
+        onGateChange={(change) => setRawSettings((current) => withConfirmingGate(current, change))}
+        onGateIssue={setGateIssue}
+        onApply={(key, next) => {
+          if (next.role !== undefined || next.angle !== undefined) {
+            setRawSettings((current) => withTriggerEdit(current, key, { role: next.role, angle: next.angle }));
+          }
+          setSteps((current) => current.map((step) => step.key === key
+            ? {
+              ...step,
+              client_settings: next.clientSettings,
+              internal: { ...next.internal, ...(step.internal?.readiness !== undefined ? { readiness: step.internal.readiness } : {}), ...(step.internal?.sources !== undefined ? { sources: step.internal.sources } : {}) },
+            }
+            : step));
+          setEditedInternal((current) => ({ ...current, [key]: next.internal }));
+          setMessage("Applied. Save the draft to keep it.");
+        }}
+      />
+
       {mayEdit ? (
-        <section className="grid gap-3">
+        <section id="edit-draft" className="grid scroll-mt-4 gap-3">
           <h2 className="font-serif text-2xl">Edit draft</h2>
-          <StepEditor steps={steps} disabled={busy} onChange={setSteps} />
-          <Button
-            type="button"
-            disabled={busy || JSON.stringify(steps) === JSON.stringify(savedSteps)}
-            onClick={() => void decide(() => staffSaveDraft(supabase, {
-              sequenceId,
-              expectedVersion,
-              definition: definitionForSave(steps, settings),
-            }), "Draft saved.")}
-          >
-            Save draft
-          </Button>
+          <StepEditor steps={steps} disabled={busy} onChange={(next) => setSteps(asStaffSteps(next))} onRemove={removeStep} />
+          {removing ? (
+            <div className="card grid gap-2 p-3">
+              <Field
+                label={`Why remove ${steps.find((step) => step.key === removing.key)?.client_label || "this step"}?`}
+                hint={`Required. 5 to ${REMOVAL_REASON_MAX} characters. Kept with the change.`}
+                error={removing.reason && removalReasonIssue(removing.reason) ? removalReasonIssue(removing.reason) : null}
+              >
+                <textarea className="textarea" value={removing.reason} maxLength={REMOVAL_REASON_MAX} onChange={(event) => setRemoving({ ...removing, reason: event.target.value })} aria-label="Reason for removing the step" />
+              </Field>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={busy || removalReasonIssue(removing.reason) !== null}
+                  onClick={() => {
+                    setSteps((current) => current.filter((step) => step.key !== removing.key));
+                    setRawSettings((current) => withoutTrigger(current, removing.key));
+                    setRemovals((current) => [...current.filter((item) => item.key !== removing.key), { key: removing.key, reason: removing.reason.trim() }]);
+                    setRemoving(null);
+                  }}
+                >
+                  Remove step
+                </Button>
+                <Button type="button" variant="ghost" onClick={() => setRemoving(null)}>Keep it</Button>
+              </div>
+            </div>
+          ) : null}
+          {removals.length > 0 ? (
+            <ul className="grid gap-1 text-sm">
+              {removals.map((item) => {
+                const original = savedSteps.find((step) => step.key === item.key);
+                return (
+                  <li key={item.key} className="flex flex-wrap items-center gap-2">
+                    <span>Removing {original?.client_label || item.key}: {item.reason}</span>
+                    <button
+                      type="button"
+                      className="text-copper underline"
+                      onClick={() => {
+                        setRemovals((current) => current.filter((row) => row.key !== item.key));
+                        if (original) setSteps((current) => current.some((step) => step.key === item.key) ? current : [...current, original]);
+                        setRawSettings((current) => withTriggerRestored(current, savedSettings, item.key));
+                      }}
+                    >
+                      Undo
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          {saveIssue ? <Notice tone="danger">{saveIssue}</Notice> : null}
+          {editNote?.area === "save" ? <div role="alert"><Notice tone="danger">{editNote.text}</Notice></div> : null}
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="secondary" disabled={busy || !dirty || !sequenceId || saveIssue !== null} onClick={() => void saveDraft(false)}>
+              Save draft
+            </Button>
+            <Button type="button" disabled={busy || !sequenceId || steps.length === 0 || saveIssue !== null} onClick={() => void saveDraft(true)}>
+              Save and send for approval
+            </Button>
+          </div>
         </section>
       ) : null}
 
@@ -329,20 +622,29 @@ export function SequenceReview({ versionId }: { versionId: string }) {
               {REVIEW_REASONS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
             </select>
           </Field>
+          {stepDiff.removals.length > 0 ? (
+            <RemovalTicks
+              items={stepDiff.removals}
+              ticked={tickedRemovals}
+              onToggle={(id) => setTickedRemovals((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])}
+            />
+          ) : null}
+          {editNote?.area === "decision" ? <div role="alert"><Notice tone="danger">{editNote.text}</Notice></div> : null}
           <div className="flex flex-wrap gap-2">
-            <Button type="button" disabled={busy} onClick={() => void decide(() => adminApproveSequence(supabase, {
+            <Button type="button" disabled={busy || !removalsAcknowledged(stepDiff.removals, tickedRemovals)} onClick={() => void decide(() => adminApproveSequence(supabase, {
               versionId,
               note,
               liveBy: liveBy || null,
               setupTasks: setupTasks(tasks) ?? null,
-            }), "Approved. This version is live.")}
+              acknowledgeRemovals: stepDiff.removals.length > 0 ? stepDiff.removals.map((item) => item.id) : undefined,
+            }), "Approved. This version is live.", "decision")}
             >
               Approve and go live
             </Button>
-            <Button type="button" variant="secondary" disabled={busy || reviewDecisionIssue({ action: "changes", reason, note }) !== null} onClick={() => void decide(() => adminRequestChanges(supabase, { versionId, note: note.trim(), stepKey: stepKey || null, reason }), "Sent back for changes.")}>
+            <Button type="button" variant="secondary" disabled={busy || reviewDecisionIssue({ action: "changes", reason, note }) !== null} onClick={() => void decide(() => adminRequestChanges(supabase, { versionId, note: note.trim(), stepKey: stepKey || null, reason }), "Sent back for changes.", "decision")}>
               Ask for changes
             </Button>
-            <Button type="button" variant="danger" disabled={busy || reviewDecisionIssue({ action: "reject", reason, note }) !== null} onClick={() => void decide(() => adminRejectSequence(supabase, { versionId, reason, note: note.trim() }), "Rejected.")}>
+            <Button type="button" variant="danger" disabled={busy || reviewDecisionIssue({ action: "reject", reason, note }) !== null} onClick={() => void decide(() => adminRejectSequence(supabase, { versionId, reason, note: note.trim() }), "Rejected.", "decision")}>
               Reject
             </Button>
           </div>
@@ -382,6 +684,12 @@ function PipelineStaffSummary({
     snapshot,
     scoutNote: typeof note === "string" ? note : null,
     insolvencySourcesActive,
+    listCodes: Array.isArray((rules?.list_spec as Record<string, unknown> | undefined)?.sic_prefixes)
+      ? ((rules?.list_spec as Record<string, unknown>).sic_prefixes as unknown[]).filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : [],
+    matchStrictness: hasChoices && typeof (settings.pipeline_settings as Record<string, unknown>).match_strictness === "string"
+      ? (settings.pipeline_settings as Record<string, unknown>).match_strictness as string
+      : null,
   });
   if (!banner && rows.length === 0 && list.length === 0 && insolvencySourcesActive) return null;
   return (
@@ -451,8 +759,9 @@ function StepColumn({
               <p className="text-sm font-semibold">{step.client_label}{status ? <> <RunnabilityStatusChip status={status.status} team={status.team} /></> : null}</p>
               {dormant ? <p className="text-xs text-warn">Not yet active. Not connected.</p> : null}
               {dormant ? null : queues.map((badge, index) => {
+                const award = badge.queueRequest ? plainAwardBlock(badge.queueRequest) : null;
                 const queue = badge.queueRequest ? plainQueueRequest(badge.queueRequest) : null;
-                const queueText = queue || (badge.queueRequest && !/custom:|\|/.test(badge.queueRequest) ? `queue ${badge.queueRequest}` : badge.queueId && !/custom:|\|/.test(badge.queueId) ? `queue ${badge.queueId}` : "");
+                const queueText = award || queue || (badge.queueRequest && !/custom:|\|/.test(badge.queueRequest) ? `queue ${badge.queueRequest}` : badge.queueId && !/custom:|\|/.test(badge.queueId) ? `queue ${badge.queueId}` : "");
                 const key = plainSecretLine(staffKeyLine(badge) || "");
                 return (
                 <p key={`${badge.queueId || badge.queueRequest || "queue"}-${index}`} className="text-xs text-warn">

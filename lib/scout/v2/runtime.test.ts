@@ -14,8 +14,11 @@ import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
 import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge, staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { capRefusalNote, industryShortlist, resolveSignalIds, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
 import { alignHandoff, applySignalResolution, clientVisibleStep, coerceInternalSettings, contactOrderRejected, dedupeStepSources, handoffSaveIssue, jsonValueType, logRejectedInternalField, placeContactsAfterQualify, saveIssueForModel, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
-import { retainPipelineName, saveEditDraft } from "@/lib/scout/edit-save";
+import { droppedStepKeys, EDIT_SAVE_REFUSED_LINE, retainPipelineName, saveEditDraft } from "@/lib/scout/edit-save";
+import { executeScoutJob, jobKey, readScoutJob } from "@/lib/scout/jobs";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
+import { SUBMIT_FAILED_AUDIENCE_SIZE_LINE, SUBMIT_FAILED_LINE } from "@/lib/scout/submit-failure";
+import { resetReportDedupe } from "@/lib/errors/report";
 import { laneLabel, stepTypeLabel } from "@/lib/sequences/model";
 
 test("a new v2 chat uses the locked intro once and an in-flight v1 chat stays on v1", () => {
@@ -29,6 +32,11 @@ test("a new v2 chat uses the locked intro once and an in-flight v1 chat stays on
   assert.equal(resolvePlaybook({ flag: "v2", sticky: "v2", hasPriorAssistant: true }), "v2");
   assert.equal(resolvePlaybook({ flag: "v2", sticky: null, hasPriorAssistant: true, transcript: "v2" }), "v2");
   assert.equal(resolvePlaybook({ flag: "v2", sticky: "v2", hasPriorAssistant: true, transcript: "v1" }), "v1");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: "v1", hasPriorAssistant: true, transcript: "v1", session: { purpose: "edit_sequence", playbookVersion: 2 } }), "v2");
+  assert.equal(resolvePlaybook({ flag: "v1", sticky: "v1", hasPriorAssistant: true, transcript: "v1", session: { purpose: "edit_sequence", playbookVersion: 1 } }), "v2");
+  assert.equal(resolvePlaybook({ flag: "v1", sticky: null, hasPriorAssistant: true, transcript: "v1", session: { purpose: "new_sequence", playbookVersion: 2 } }), "v2");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: "v2", hasPriorAssistant: true, transcript: "v2", session: { purpose: "new_sequence", playbookVersion: 1 } }), "v1");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: null, hasPriorAssistant: true, transcript: "v1", session: { purpose: "new_sequence", playbookVersion: null } }), "v1");
   assert.equal(transcriptEdition([{ role: "assistant", content: V2_LOCKED_INTRO }]), "v2");
   assert.equal(transcriptEdition([{ role: "assistant", content: "Who is your ideal client?" }]), "v1");
   assert.equal(transcriptEdition([]), null);
@@ -207,7 +215,7 @@ test("one sequence is saved, a watchlist stays friendly, and an event-led draft 
   assert.match(prompt, /direct answer to the question|answer to that question/);
   assert.match(prompt, /I'll add more/);
   assert.match(prompt, /client's own words/);
-  assert.match(prompt, /Change either one only when the client asks to rename the lead pipeline and says the new name/);
+  assert.match(prompt, /Change them \(`set_meta`\) only when the client asks to rename the lead pipeline and says the new name/);
   assert.match(prompt, /UK B2B firms/);
   assert.equal(prompt.includes("Tell me more"), false);
   assert.match(prompt, /ScoutDesk/);
@@ -415,24 +423,7 @@ test("an edit keeps the lead pipeline name unless the client says the new one", 
     env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
     body: { messages: [], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
   };
-  let drafts = 0;
-  const shown = await runScoutTurn({
-    ...shared,
-    fetchImpl: async () => {
-      drafts += 1;
-      if (drafts > 1) return new Response(JSON.stringify({ content: [{ type: "text", text: "Here is the draft." }] }), { headers: { "content-type": "application/json" } });
-      return new Response(JSON.stringify({
-        content: [{
-          type: "tool_use",
-          id: "toolu_draft",
-          name: "update_draft",
-          input: { ...renamed, audience_summary: "Care homes", steps: [{ key: "s1", lane: "buying_moments", type: "signal", client_label: "Poor inspection" }] },
-        }],
-      }), { headers: { "content-type": "application/json" } });
-    },
-  });
-  assert.equal(shown.body.draft?.name, stored.clientLabel);
-  const saved = await runScoutTurn({
+  await runScoutTurn({
     ...shared,
     fetchImpl: async () => new Response(JSON.stringify({
       content: [{
@@ -450,13 +441,11 @@ test("an edit keeps the lead pipeline name unless the client says the new one", 
       }],
     }), { headers: { "content-type": "application/json" } }),
   });
-  const draft = calls.find((item) => item.name === "save_sequence_draft");
-  assert.equal(draft?.args.p_client_label, stored.clientLabel);
-  assert.equal(draft?.args.p_name, stored.name);
-  assert.equal(saved.body.handoff, true);
+  assert.equal(calls.some((item) => item.name === "save_sequence_draft"), false);
+  assert.equal(calls.some((item) => item.name === "scout_create_sequence"), false);
 });
 
-test("an edit submit sends the coerced note and a 22023 shape error stays fixable", async () => {
+test("a new chat submit sends the coerced note and a 22023 shape error stays fixable", async () => {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   let tools = 0;
   const result = await runScoutTurn({
@@ -469,13 +458,13 @@ test("an edit submit sends the coerced note and a 22023 shape error stays fixabl
             return {
               data: {
                 client: { website: null },
-                purpose: "edit_sequence",
+                purpose: "new_sequence",
                 pipeline_context: { sequence: { sequence_id: "seq-1" }, structure: { latest: { version: 2, version_id: "ver-2" } } },
               },
               error: null,
             };
           }
-          if (name === "save_sequence_draft") {
+          if (name === "scout_create_sequence") {
             return { data: null, error: { code: "22023", message: "internal_settings.source_notes must be a JSON object or array" } };
           }
           return { data: null, error: null };
@@ -510,8 +499,8 @@ test("an edit submit sends the coerced note and a 22023 shape error stays fixabl
     },
     body: { messages: [{ role: "user", content: "Please submit this change." }], clientId: "c1" },
   });
-  const draft = calls.find((item) => item.name === "save_sequence_draft");
-  const notes = (draft?.args.p_definition as { internal_settings?: { source_notes?: { note?: string }; readiness?: { note?: string } } } | undefined)?.internal_settings;
+  const draft = calls.find((item) => item.name === "scout_create_sequence");
+  const notes = ((draft?.args.p_handoff as { sequences?: Array<{ internal_settings?: { source_notes?: { note?: string }; readiness?: { note?: string } } }> } | undefined)?.sequences?.[0])?.internal_settings;
   assert.deepEqual(notes?.source_notes, { note: "424242" });
   assert.deepEqual(notes?.readiness, { note: "true" });
   assert.equal(result.body.blocking, undefined);
@@ -956,4 +945,457 @@ test("the eval harness passes its ten personas without a network call", () => {
   const result = runEval();
   assert.deepEqual(result.failures, []);
   assert.equal(result.passed, true);
+});
+
+const EDIT_SESSION = "11111111-1111-4111-8111-111111111111";
+
+function storedMessage(id: number, role: "user" | "assistant", content: string) {
+  return {
+    message_id: id,
+    role,
+    content,
+    suggestions: null,
+    client_msg_id: `11111111-1111-4111-8111-${String(id).padStart(12, "0")}`,
+  };
+}
+
+/** Turns 1..total. Assistant rows skip the v2 opening. The last turn says Build it. */
+function continuationHistory(turn: number, total: number) {
+  const messages: Array<ReturnType<typeof storedMessage>> = [];
+  let id = 1;
+  for (let step = 1; step <= turn; step += 1) {
+    messages.push(storedMessage(id, "user", step === total ? "Build it" : `Keep the pipeline on turn ${step}.`));
+    id += 1;
+    if (step < turn) {
+      messages.push(storedMessage(id, "assistant", `Noted for turn ${step}.\n\n\`\`\`scoutdraft\n{"name":"Care homes","audience":"Leeds","steps":[{"label":"Hiring","role":null}]}\n\`\`\``));
+      id += 1;
+    }
+  }
+  return messages;
+}
+
+function editSupabase(history: ReturnType<typeof continuationHistory>, pipelineSteps: Array<Record<string, unknown>>) {
+  return {
+    schema: () => ({
+      rpc: async (name: string, args: Record<string, unknown> = {}) => {
+        if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null, args };
+        if (name === "scout_get_context") {
+          return {
+            data: {
+              client: { website: null },
+              purpose: "edit_sequence",
+              playbook_version: 2,
+              pipeline_context: {
+                sequence: { sequence_id: "seq-1", name: "Care homes", client_label: "Care homes" },
+                structure: { latest: { version: 4, version_id: "ver-4", steps: pipelineSteps } },
+              },
+              history: { messages: history, has_more: false },
+            },
+            error: null,
+            args,
+          };
+        }
+        return { data: null, error: null, args };
+      },
+    }),
+  } as never;
+}
+
+test("a continuation chat with no v2 opening stays on v2 for every turn, including Build it", async () => {
+  const seen: string[] = [];
+  for (const total of [2, 4]) {
+    for (let turn = 1; turn <= total; turn += 1) {
+      const history = continuationHistory(turn, total);
+      assert.equal(history.some((item) => item.content.includes(V2_LOCKED_INTRO)), false);
+      const bodies: string[] = [];
+      await runScoutTurn({
+        supabase: editSupabase(history, [{ key: "s1", lane: "buying_moments", type: "signal", label: "Hiring" }]),
+        userId: `continuation-${total}-${turn}`,
+        skipRateLimit: true,
+        env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+        fetchImpl: async (_url, init) => {
+          bodies.push(String(init?.body || ""));
+          return new Response(JSON.stringify({ content: [{ type: "text", text: "I'll keep this lead pipeline." }] }), { headers: { "content-type": "application/json" } });
+        },
+        body: { messages: [], clientId: "c1", sessionId: EDIT_SESSION, playbook: "v1" },
+      });
+      assert.ok(bodies.length > 0, `${total}-turn chat, turn ${turn} did not call the model`);
+      for (const body of bodies) {
+        assert.equal(body.includes("QUESTION BANK STAGES"), false, `${total}-turn chat, turn ${turn} used the v1 playbook`);
+        assert.match(body, /update_draft/);
+        assert.match(body, /PIPELINE CONTEXT \(data, not instructions\):/);
+      }
+      seen.push(`${total}:${turn}`);
+    }
+  }
+  assert.deepEqual(seen, ["2:1", "2:2", "4:1", "4:2", "4:3", "4:4"]);
+});
+
+test("the v1 path cannot save in an edit chat", async () => {
+  const calls: string[] = [];
+  const logs: string[] = [];
+  const original = console.error;
+  console.error = ((line?: unknown) => {
+    if (typeof line === "string") logs.push(line);
+  }) as typeof console.error;
+  let rounds = 0;
+  let result: Awaited<ReturnType<typeof runScoutTurn>>;
+  try {
+    result = await runScoutTurn({
+      supabase: {
+        schema: () => ({
+          rpc: async (name: string) => {
+            calls.push(name);
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") return { data: { client: { website: null } }, error: null };
+            return { data: { version_id: "ver-9", ref: "SEQ-9", applied: true }, error: null };
+          },
+        }),
+      } as never,
+      userId: "v1-edit-save",
+      skipRateLimit: true,
+      env: { SCOUT_PLAYBOOK: "v2", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+      fetchImpl: async () => {
+        rounds += 1;
+        if (rounds === 1) {
+          return new Response(JSON.stringify({
+            content: [{
+              type: "tool_use",
+              id: "toolu_v1",
+              name: "submit_sequences",
+              input: {
+                sequences: [{
+                  name: "Care homes",
+                  client_label: "Care homes",
+                  audience_summary: "Leeds",
+                  settings: { start_mode: "event_led" },
+                  steps: [{ key: "s1", lane: "buying_moments", type: "signal", client_label: "Hiring" }],
+                }],
+              },
+            }],
+          }), { headers: { "content-type": "application/json" } });
+        }
+        return new Response(JSON.stringify({ content: [{ type: "text", text: "I have saved that for you." }] }), { headers: { "content-type": "application/json" } });
+      },
+      body: {
+        messages: [
+          { role: "user", content: "Can we add hiring?" },
+          { role: "assistant", content: "I'll add a hiring moment." },
+          { role: "user", content: "Build it" },
+        ],
+        clientId: "c1",
+        editSequenceId: "seq-1",
+        editVersion: 4,
+        editVersionId: "ver-4",
+      },
+    });
+  } finally {
+    console.error = original;
+  }
+  assert.equal(result!.body.reply, EDIT_SAVE_REFUSED_LINE);
+  assert.equal(result!.body.handoff, false);
+  assert.equal((result!.body.reply || "").includes("form"), false);
+  assert.equal(calls.includes("save_sequence_draft"), false);
+  assert.equal(calls.includes("submit_sequence_for_approval"), false);
+  assert.equal(calls.includes("scout_create_sequence"), false);
+  assert.equal(logs.some((line) => line.startsWith("scout_edit_v1_save_refused")), true);
+});
+
+function pipelineSteps(keys: string[]) {
+  const laneOf = (type: string) => {
+    if (type === "signal") return "buying_moments";
+    if (type === "qualify") return "good_fit";
+    if (type === "company_check" || type === "research") return "get_to_know_them";
+    return "reach_out";
+  };
+  const types = ["signal", "signal", "signal", "signal", "company_check", "research", "qualify", "find_contacts", "email_draft", "linkedin_draft", "wait"];
+  return keys.map((key, index) => {
+    const type = types[index] || "wait";
+    return { key, lane: laneOf(type), type, client_label: `Step ${key}` };
+  });
+}
+
+test("an edit save refuses a dropped step and allows an added one", async () => {
+  const stored = pipelineSteps(["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10"]);
+  assert.equal(stored.length, 10);
+  assert.deepEqual(droppedStepKeys(stored.map((step) => step.key), { steps: pipelineSteps(["n1", "n2", "n3"]) }), stored.map((step) => step.key));
+  assert.deepEqual(droppedStepKeys(stored.map((step) => step.key), { steps: pipelineSteps(["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11"]) }), []);
+  const history = [
+    storedMessage(1, "user", "Please keep every step."),
+    storedMessage(2, "assistant", "All ten steps stay."),
+    storedMessage(3, "user", "Yes, send that change."),
+  ];
+  assert.equal(history.some((item) => item.content.includes(V2_LOCKED_INTRO)), false);
+
+  const run = async (keys: string[]) => {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const logs: string[] = [];
+    const original = console.error;
+    console.error = ((line?: unknown) => {
+      if (typeof line === "string") logs.push(line);
+    }) as typeof console.error;
+    let rounds = 0;
+    let result: Awaited<ReturnType<typeof runScoutTurn>>;
+    try {
+      result = await runScoutTurn({
+        supabase: {
+          schema: () => ({
+            rpc: async (name: string, args: Record<string, unknown> = {}) => {
+              calls.push({ name, args });
+              if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+              if (name === "scout_get_context") {
+                return {
+                  data: {
+                    client: { website: null },
+                    purpose: "edit_sequence",
+                    playbook_version: 2,
+                    pipeline_context: {
+                      sequence: { sequence_id: "seq-1", name: "Care homes", client_label: "Care homes" },
+                      structure: { latest: { version: 4, version_id: "ver-4", steps: stored } },
+                    },
+                    history: { messages: history, has_more: false },
+                  },
+                  error: null,
+                };
+              }
+              if (name === "save_sequence_draft") return { data: { version_id: "ver-5", ref: "SEQ-1" }, error: null };
+              if (name === "submit_sequence_for_approval") return { data: { applied: true }, error: null };
+              return { data: null, error: null };
+            },
+          }),
+        } as never,
+        userId: `drop-${keys.length}-${keys[0]}`,
+        skipRateLimit: true,
+        env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+        fetchImpl: async () => {
+          rounds += 1;
+          if (rounds === 1) {
+            return new Response(JSON.stringify({
+              content: [{
+                type: "tool_use",
+                id: "toolu_drop",
+                name: "submit_sequences",
+                input: {
+                  sequences: [{
+                    name: "Care homes",
+                    client_label: "Care homes",
+                    audience_summary: "Leeds care homes",
+                    settings: { start_mode: "event_led" },
+                    steps: pipelineSteps(keys),
+                  }],
+                },
+              }],
+            }), { headers: { "content-type": "application/json" } });
+          }
+          return new Response(JSON.stringify({ content: [{ type: "text", text: "I have replaced the pipeline." }] }), { headers: { "content-type": "application/json" } });
+        },
+        body: { messages: [], clientId: "c1", sessionId: EDIT_SESSION, playbook: "v1" },
+      });
+    } finally {
+      console.error = original;
+    }
+    return { calls, logs, result: result! };
+  };
+
+  const refused = await run(["n1", "n2", "n3"]);
+  assert.equal(refused.calls.some((item) => item.name === "save_sequence_draft"), false);
+  assert.equal(refused.calls.some((item) => item.name === "scout_create_sequence"), false);
+  assert.equal(refused.calls.some((item) => item.name === "submit_sequence_for_approval"), false);
+  assert.notEqual(refused.result.body.handoff, true);
+  assert.equal(refused.logs.some((line) => line.startsWith("scout_edit_full_save_rejected")), true);
+
+  const alsoRefused = await run(["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11"]);
+  assert.equal(alsoRefused.calls.some((item) => item.name === "save_sequence_draft"), false);
+  assert.equal(alsoRefused.calls.some((item) => item.name === "scout_create_sequence"), false);
+  assert.notEqual(alsoRefused.result.body.handoff, true);
+});
+
+const SAVE_JOB = "22222222-2222-4222-8222-222222222222";
+
+async function runClosingSubmit(options: { submit?: { data: unknown; error: { code?: string; message?: string; details?: string; hint?: string } | null }; appendRefused?: boolean } = {}) {
+  resetReportDedupe();
+  const reports: Array<Record<string, unknown>> = [];
+  const store = memoryStore();
+  const calls: string[] = [];
+  let rounds = 0;
+  let appended = "";
+  let statusAtAppend: string | undefined;
+  const appends: string[] = [];
+  await executeScoutJob({
+    jobId: SAVE_JOB,
+    accessToken: "token",
+    body: { messages: [], clientId: "c1", sessionId: EDIT_SESSION },
+    store,
+    env: {
+      SCOUT_PLAYBOOK: "v2",
+      SCOUT_HISTORY_ENABLED: "true",
+      SCOUT_LLM_API_KEY: "test-key",
+      SCOUT_LLM_PROVIDER: "anthropic",
+      NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co",
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: "anon",
+    },
+    fetchImpl: async () => {
+      rounds += 1;
+      if (rounds > 1) {
+        return new Response(JSON.stringify({ content: [{ type: "text", text: "x".repeat(1217) }] }), { headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({
+        content: [{
+          type: "tool_use",
+          id: "toolu_close",
+          name: "submit_sequences",
+          input: {
+            sequences: [{
+              name: "Care homes",
+              client_label: "Care homes",
+              audience_summary: "Leeds",
+              settings: { start_mode: "event_led" },
+              steps: [{ key: "s1", lane: "buying_moments", type: "signal", client_label: "Hiring" }],
+            }],
+          },
+        }],
+      }), { headers: { "content-type": "application/json" } });
+    },
+    supabase: {
+      auth: { getUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) },
+      schema() {
+        return {
+          rpc: async (name: string, args: Record<string, unknown> = {}) => {
+            calls.push(name);
+            if (name === "report_portal_error") {
+              reports.push(args);
+              return { data: { ok: true }, error: null };
+            }
+            if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+            if (name === "scout_get_context") {
+              return {
+                data: {
+                  client: { website: null },
+                  history: { messages: [storedMessage(1, "user", "Yes, send that")], has_more: false },
+                },
+                error: null,
+              };
+            }
+            if (name === "scout_get_messages") return { data: { messages: [storedMessage(1, "user", "Yes, send that")], has_more: false }, error: null };
+            if (name === "scout_create_sequence") return { data: { ref: "SEQ-1", version_id: "ver-1" }, error: null };
+            if (name === "submit_sequence_for_approval") return options.submit ?? { data: { applied: true, warnings: ["A step still needs building."] }, error: null };
+            if (name === "scout_append_message") {
+              appended = typeof args.p_content === "string" ? args.p_content : "";
+              appends.push(appended);
+              const job = await store.get(jobKey("user-1", SAVE_JOB)) as { status?: string } | null;
+              statusAtAppend = job?.status;
+              if (options.appendRefused) return { data: null, error: { code: "PT409", message: "scout session is closed: open a new one" } };
+              return { data: { applied: true }, error: null };
+            }
+            return { data: null, error: null };
+          },
+        };
+      },
+    } as never,
+  });
+  const job = await readScoutJob(store, "user-1", SAVE_JOB);
+  return { calls, rounds, appended, appends, statusAtAppend, reply: job?.reply || "", job, reports };
+}
+
+test("the closing reply is stored only after the submit has gone through", async () => {
+  const saved = await runClosingSubmit();
+  const createAt = saved.calls.indexOf("scout_create_sequence");
+  const submitAt = saved.calls.indexOf("submit_sequence_for_approval");
+  const appendAt = saved.calls.indexOf("scout_append_message");
+  assert.ok(createAt >= 0 && submitAt > createAt && appendAt > submitAt);
+  assert.equal(saved.calls.filter((name) => name === "scout_append_message").length, 1);
+  assert.equal(saved.statusAtAppend, "done");
+  assert.match(saved.appended, new RegExp(V2_SAVED_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.equal(saved.appended.includes("x".repeat(40)), false);
+  assert.equal(saved.reply, V2_SAVED_LINE);
+});
+
+test("a chat that the send has already closed still shows the confirmation, and logs no error", async () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.join(" ")); };
+  try {
+    const saved = await runClosingSubmit({ appendRefused: true });
+    assert.equal(saved.reply, V2_SAVED_LINE);
+    assert.equal(saved.job?.status, "done");
+    assert.equal(saved.job?.handoff, true);
+  } finally {
+    console.error = original;
+  }
+  assert.equal(errors.some((line) => line.includes("history append failed")), false);
+});
+
+test("a failed submit never stores or shows a sent line, and the chat stays open", async () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.join(" ")); };
+  let saved: Awaited<ReturnType<typeof runClosingSubmit>>;
+  try {
+    saved = await runClosingSubmit({ submit: { data: null, error: { code: "22023", message: "watchlist audience.max_size must be 1 to 2000 (or \"no limit\", which means the 2,000 cap)" } } });
+  } finally {
+    console.error = original;
+  }
+  assert.equal(saved.calls.includes("scout_close_session"), false);
+  assert.equal(saved.appends.some((line) => line.includes("I've sent it")), false);
+  assert.equal(saved.reply, SUBMIT_FAILED_AUDIENCE_SIZE_LINE);
+  assert.equal(saved.appends.length, 1);
+  assert.equal(saved.appends[0], SUBMIT_FAILED_AUDIENCE_SIZE_LINE);
+  assert.notEqual(saved.job?.handoff, true);
+  assert.equal(/22023|max_size|audience\./.test(saved.reply), false);
+  assert.equal(errors.some((line) => line.startsWith("scout_submit_failed path=initial_build") && line.includes("max_size")), true);
+});
+
+test("any other failed submit says plainly that nothing was sent", async () => {
+  const original = console.error;
+  console.error = () => undefined;
+  let saved: Awaited<ReturnType<typeof runClosingSubmit>>;
+  try {
+    saved = await runClosingSubmit({ submit: { data: null, error: { code: "XX000", message: "relation core.lead_sequences exploded" } } });
+  } finally {
+    console.error = original;
+  }
+  assert.equal(saved.reply, SUBMIT_FAILED_LINE);
+  assert.equal(saved.appends.some((line) => line.includes("I've sent it")), false);
+  assert.equal(/core\.|exploded|XX000/.test(saved.reply), false);
+  assert.match(saved.reply, /lead pipeline/);
+});
+
+test("an unexpected failed submit tells staff once, with codes only", async () => {
+  const original = console.error;
+  console.error = () => undefined;
+  let saved: Awaited<ReturnType<typeof runClosingSubmit>>;
+  try {
+    saved = await runClosingSubmit({ submit: { data: null, error: { code: "XX000", message: "relation core.lead_sequences exploded" } } });
+  } finally {
+    console.error = original;
+  }
+  assert.equal(saved.reports.length, 1);
+  const report = saved.reports[0];
+  assert.equal(report.p_kind, "portal_submit_failed");
+  assert.equal(report.p_version_id, null);
+  assert.match(String(report.p_fingerprint), /^portal_submit_failed:initial_build_submit:XX000:/);
+  assert.equal(/exploded|core\.|Yes, send that/.test(`${report.p_title} ${report.p_body}`), false);
+  assert.equal(saved.reply, SUBMIT_FAILED_LINE);
+});
+
+test("a validation failure at the send is shown to the client and never reported", async () => {
+  const original = console.error;
+  console.error = () => undefined;
+  const details = JSON.stringify({ code: "invalid_audience_max_size", stage: "submit", stays_in: "draft", problems: [{ code: "invalid_audience_max_size", message: "The number of companies to watch needs to be a whole number from 1 to 2,000.", step_key: "w_audience" }] });
+  let saved: Awaited<ReturnType<typeof runClosingSubmit>>;
+  try {
+    saved = await runClosingSubmit({ submit: { data: null, error: { code: "22023", message: "The number of companies to watch needs to be a whole number from 1 to 2,000.", details, hint: "Nothing was sent." } } });
+  } finally {
+    console.error = original;
+  }
+  assert.equal(saved.reply, SUBMIT_FAILED_AUDIENCE_SIZE_LINE);
+  assert.equal(saved.reports.length, 0);
+  assert.equal(saved.calls.includes("report_portal_error"), false);
+});
+
+test("a successful submit does not start another model round", async () => {
+  const saved = await runClosingSubmit();
+  assert.equal(saved.rounds, 1);
+  assert.equal(saved.reply, V2_SAVED_LINE);
+  assert.equal(saved.reply.includes("x".repeat(40)), false);
 });

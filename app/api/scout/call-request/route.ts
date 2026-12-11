@@ -3,6 +3,7 @@ import { callRequestEnabled, callRequestFieldIssue, REQUEST_CALL_RPC, requestCal
 import { scoutHttpError } from "@/lib/scout/http";
 import { publicEnv } from "@/lib/supabase/env";
 import { createClient as createCookieClient } from "@/lib/supabase/server";
+import { withErrorReport } from "@/lib/errors/with-report";
 
 export const runtime = "nodejs";
 
@@ -15,7 +16,7 @@ export function GET() {
 }
 
 /** Calls sales.request_call only when SCOUT_CALL_REQUEST_ENABLED is on. */
-export async function POST(request: Request) {
+async function postHandler(request: Request) {
   if (!callRequestEnabled()) return json(404, { ok: false, message: "Call requests are not available." });
   const env = publicEnv();
   if (!env) return json(503, scoutHttpError("missing_key").body);
@@ -66,3 +67,5 @@ export async function POST(request: Request) {
   const status = error?.code === "PT429" ? 429 : outcome.ok ? 200 : 422;
   return json(status, { ok: outcome.ok, field: outcome.field, message: outcome.message });
 }
+
+export const POST = withErrorReport("scout_call_request", postHandler);

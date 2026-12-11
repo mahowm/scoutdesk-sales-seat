@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { callWithTimeoutRetry } from "@/lib/scout/statement-retry";
 
 /**
  * A timeout that also ends when the turn ends.
@@ -19,9 +20,11 @@ export function signalWithTimeout(parent: AbortSignal | undefined, ms: number): 
   return child.signal;
 }
 
-/** Attach the turn signal when the client is the real Supabase builder. Test doubles stay as they are. */
+/**
+ * Attach the turn signal when the client is the real Supabase builder.
+ * Every call is tried once more on SQLSTATE 57014. A second timeout throws.
+ */
 export function supabaseWithSignal(supabase: SupabaseClient, signal?: AbortSignal): SupabaseClient {
-  if (!signal) return supabase;
   const schema = supabase.schema.bind(supabase);
   return new Proxy(supabase, {
     get(target, prop, receiver) {
@@ -31,11 +34,12 @@ export function supabaseWithSignal(supabase: SupabaseClient, signal?: AbortSigna
           return new Proxy(scoped, {
             get(schemaTarget, schemaProp, schemaReceiver) {
               if (schemaProp === "rpc") {
-                return (fn: string, args?: Record<string, unknown>, options?: Record<string, unknown>) => {
-                  const built = schemaTarget.rpc(fn, args, options);
-                  const query = built as { abortSignal?: (value: AbortSignal) => typeof built };
-                  return typeof query.abortSignal === "function" ? query.abortSignal(signal) : built;
-                };
+                return (fn: string, args?: Record<string, unknown>, options?: Record<string, unknown>) => callWithTimeoutRetry(() => {
+                  const built = schemaTarget.rpc(fn, args, options) as unknown;
+                  const query = built as { abortSignal?: (value: AbortSignal) => unknown };
+                  const pending = signal && typeof query.abortSignal === "function" ? query.abortSignal(signal) : built;
+                  return Promise.resolve(pending) as Promise<{ data: unknown; error: { code?: string | null; message?: string | null } | null }>;
+                });
               }
               const value = Reflect.get(schemaTarget, schemaProp, schemaReceiver);
               return typeof value === "function" ? value.bind(schemaTarget) : value;

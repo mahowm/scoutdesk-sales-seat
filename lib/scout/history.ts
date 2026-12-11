@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ScoutMessage } from "@/lib/scout/limiter";
+import { closedSessionReply, SCOUT_TIMEOUT_LINE } from "@/lib/scout/statement-retry";
 
 /** One page of chat, with assistant text redacted on the server. */
 export async function loadScoutHistory(input: {
@@ -280,6 +281,8 @@ function retrySeconds(hint: string | null | undefined, message: string): number 
 export function scoutHistoryFailure(input: { code?: string | null; message?: string | null; hint?: string | null }): { message: string; closed: boolean } {
   const code = (input.code || "").toUpperCase();
   const raw = input.message?.trim() || "";
+  const closedChat = closedSessionReply(input);
+  if (closedChat) return { message: closedChat, closed: true };
   if (code === "PT429") {
     const seconds = retrySeconds(input.hint, raw);
     const minutes = seconds == null ? null : Math.max(1, Math.ceil(seconds / 60));
@@ -298,7 +301,7 @@ export function scoutHistoryFailure(input: { code?: string | null; message?: str
     if (lower.includes("spaces") || lower.includes("required")) return { message: "Write a message before sending.", closed: false };
     return { message: "That message could not be saved.", closed: false };
   }
-  return { message: "Scout could not save that just now. Try again in a moment.", closed: false };
+  return { message: SCOUT_TIMEOUT_LINE, closed: false };
 }
 
 export type HistoryResult<T> = { ok: true; data: T } | { ok: false; message: string; closed: boolean; code: string | null };

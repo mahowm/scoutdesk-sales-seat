@@ -4,6 +4,7 @@ import { scoutHttpError } from "@/lib/scout/http";
 import { redactHistoryPayload } from "@/lib/scout/vendor-redact";
 import { publicEnv } from "@/lib/supabase/env";
 import { createClient as createCookieClient } from "@/lib/supabase/server";
+import { withErrorReport } from "@/lib/errors/with-report";
 
 export const runtime = "nodejs";
 
@@ -13,7 +14,7 @@ export function GET() {
 }
 
 /** Reads one page of the chat and redacts assistant text before it reaches the browser. */
-export async function POST(request: Request) {
+async function postHandler(request: Request) {
   const env = publicEnv();
   if (!env) return Response.json(scoutHttpError("missing_key").body, { status: 503 });
   const header = request.headers.get("authorization") || "";
@@ -39,3 +40,5 @@ export async function POST(request: Request) {
   }
   return Response.json({ data: redactHistoryPayload(loaded.data) });
 }
+
+export const POST = withErrorReport("scout_history", postHandler);

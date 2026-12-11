@@ -230,7 +230,7 @@ export function LeadList() {
         <EmptyState
           title={leads.length === 0 ? "No leads yet" : "Nothing in this view"}
           body={leads.length === 0
-            ? "We'll email you when your first 10 leads are ready."
+            ? "We'll email you when your first 5 leads are ready."
             : "Try another stage."}
           action={leads.length === 0 ? (
             <Link href="/lead-pipelines?scout=1" className="btn btn-primary">Tell Scout what you sell</Link>

@@ -20,6 +20,8 @@ import {
   connectorSecretIssue,
   ConnectorKeysError,
   filterConnectorCards,
+  filterForConnector,
+  keyStatusOf,
   freshnessWindow,
   healthDetails,
   healthTick,
@@ -402,6 +404,7 @@ test("the keys panel fits a narrow screen, shows badges in UK time, and has no w
       statusNote={null}
       onChanged={async () => undefined}
       onKeySourceSaved={() => undefined}
+      focusConnector="adzuna_api"
     />,
   );
   assert.match(html, /overflow-x-clip/);
@@ -419,8 +422,8 @@ test("the keys panel fits a narrow screen, shows badges in UK time, and has no w
   assert.match(html, /Worker switch: off/);
   assert.match(html, /title="jobs_adzuna_enabled"/);
   assert.match(html, /Freshness window: 2 hours/);
-  assert.match(html, /Only connectors with keys/);
-  assert.match(html, /type="checkbox"[^>]*checked|checked[^>]*type="checkbox"/);
+  assert.match(html, /Not set/);
+  assert.match(html, /aria-pressed="true"[^>]*>Not set|Not set<\/button>/);
   assert.match(html, /type="search"/);
   assert.equal(html.includes("Plain feed"), false);
   const plain = parseConnectorAutoStatus({
@@ -447,7 +450,7 @@ test("the keys panel fits a narrow screen, shows badges in UK time, and has no w
       statusNote={null}
       onChanged={async () => undefined}
       onKeySourceSaved={() => undefined}
-      initialOnlyWithKeys={false}
+      focusConnector="plain_feed"
     />,
   );
   assert.match(shown, /Plain feed/);
@@ -484,6 +487,7 @@ test("the keys panel fits a narrow screen, shows badges in UK time, and has no w
       statusNote={null}
       onChanged={async () => undefined}
       onKeySourceSaved={() => undefined}
+      focusConnector="adzuna_api"
     />,
   );
   const lockedPasswords = locked.match(/<input[^>]*type="password"[^>]*>/g) ?? [];
@@ -714,7 +718,8 @@ test("a key source is plain text, per key, and saved only when the reader can se
       statusNote={null}
       onChanged={async () => undefined}
       onKeySourceSaved={() => undefined}
-      initialOnlyWithKeys={false}
+      initialKeyStatus="all"
+      initialOpen={["hm_land_registry_uk_companies_that_own_property", "adzuna_api"]}
     />,
   );
   assert.match(html, /Where to get this key:/);
@@ -737,6 +742,40 @@ test("a key source is plain text, per key, and saved only when the reader can se
   const view = readFileSync(join(root, "components/admin/connector-keys.tsx"), "utf8");
   assert.equal(view.includes("dangerouslySetInnerHTML"), false);
   assert.equal(lockedSourceHasNoServerRoute(), true);
+});
+
+test("key rows start collapsed, and a deep link opens the filter that contains that key", () => {
+  const unset = { secrets: [{ set: false }, { set: true }] };
+  const ready = { secrets: [{ set: true }] };
+  const none = { secrets: [] };
+  assert.equal(keyStatusOf(unset), "not_set");
+  assert.equal(keyStatusOf(ready), "set");
+  assert.equal(keyStatusOf(none), "none");
+  assert.equal(filterForConnector(unset), "not_set");
+  assert.equal(filterForConnector(ready), "set");
+  assert.equal(filterForConnector(none), "all");
+  const secrets = parseConnectorSecrets(adzunaSecrets);
+  const collapsed = renderToStaticMarkup(
+    <ConnectorKeysPanel
+      supabase={{} as SupabaseClient}
+      loading={false}
+      secrets={secrets}
+      status={null}
+      secretsNote={null}
+      statusNote={null}
+      onChanged={async () => undefined}
+      onKeySourceSaved={() => undefined}
+    />,
+  );
+  assert.match(collapsed, /aria-pressed="true">Not set/);
+  assert.match(collapsed, />Set</);
+  assert.match(collapsed, />All</);
+  assert.match(collapsed, /aria-expanded="false"/);
+  assert.equal(collapsed.includes('type="password"'), false);
+  assert.match(collapsed, /Adzuna/);
+  const home = readFileSync(join(root, "components/admin/connector-home.tsx"), "utf8");
+  assert.match(home, /Build requests/);
+  assert.equal(home.includes(">Requests<"), false);
 });
 
 function lockedSourceHasNoServerRoute(): boolean {

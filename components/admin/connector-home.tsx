@@ -2,12 +2,15 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useAdmin } from "@/components/admin/context";
 import { ConnectorKeys } from "@/components/admin/connector-keys";
 import { ConnectorQueue } from "@/components/admin/connector-queue";
+import { StaffActionsPanel } from "@/components/admin/staff-actions";
 import { AdminPage } from "@/components/admin/ui";
 import { Button, Field, Notice } from "@/components/ui";
 import { isMissingSequenceRpc } from "@/lib/sequences/model";
+import { connectorKeysQuery } from "@/lib/admin/staff-actions";
 import {
   connectorRegistryArgs,
   connectorStatusArgs,
@@ -19,10 +22,15 @@ import {
   type GapRow,
 } from "@/lib/scout/v2/registry";
 
-const TABS = ["Registry", "Keys", "Requests", "Gaps"] as const;
+const TABS = ["Registry", "Keys", "Build requests", "Gaps"] as const;
 
 export function ConnectorHome() {
-  const [tab, setTab] = useState<(typeof TABS)[number]>("Registry");
+  const params = useSearchParams();
+  const query = connectorKeysQuery(params.get("tab"), params.get("connector"));
+  const [tab, setTab] = useState<(typeof TABS)[number]>(query.tab ?? "Registry");
+  useEffect(() => {
+    if (query.tab) setTab(query.tab);
+  }, [query.tab]);
   return (
     <AdminPage title="Connectors" description="The catalogue of connectors, their keys, the build queue, and the gaps Scout keeps asking for.">
       <div className="flex max-w-full min-w-0 flex-wrap gap-2">
@@ -34,8 +42,13 @@ export function ConnectorHome() {
         <Link className="btn btn-ghost min-h-11" href="/admin/connections">Health</Link>
       </div>
       {tab === "Registry" ? <RegistryTab /> : null}
-      {tab === "Keys" ? <ConnectorKeys /> : null}
-      {tab === "Requests" ? <ConnectorQueue /> : null}
+      {tab === "Keys" ? (
+        <>
+          {query.connector ? <StaffActionsPanel entityType="connector" entityId={query.connector} /> : null}
+          <ConnectorKeys focusConnector={query.connector} />
+        </>
+      ) : null}
+      {tab === "Build requests" ? <ConnectorQueue /> : null}
       {tab === "Gaps" ? <GapsTab /> : null}
     </AdminPage>
   );
@@ -138,6 +151,7 @@ function StatusEditor({ row, onClose }: { row: ConnectorRow; onClose: () => void
   return (
     <div className="card grid gap-3 p-4">
       <h2 className="font-serif text-2xl">{row.name}</h2>
+      <StaffActionsPanel entityType="connector" entityId={row.code} />
       <p className="text-sm text-muted">{row.notes || "No notes yet."} Last run {row.lastRun || "unknown"}.{row.health ? ` Health ${row.health}.` : ""}</p>
       <Field label="Status">
         <select className="select" value={status} onChange={(event) => { setStatus(event.target.value); setConfirmed(false); }}>

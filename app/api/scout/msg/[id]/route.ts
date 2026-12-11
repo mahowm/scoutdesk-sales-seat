@@ -4,6 +4,7 @@ import { EMPTY_REPLY } from "@/lib/scout/recover";
 import { netlifyBlobStore, readJobForMessage } from "@/lib/scout/jobs";
 import { publicEnv } from "@/lib/supabase/env";
 import { createClient as createCookieClient } from "@/lib/supabase/server";
+import { withErrorReport } from "@/lib/errors/with-report";
 
 export const runtime = "nodejs";
 
@@ -12,7 +13,7 @@ function json(status: number, body: unknown) {
 }
 
 /** The job already started for this client message, if one was recorded. */
-export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
+async function getHandler(request: Request, context: { params: Promise<{ id: string }> }) {
   const env = publicEnv();
   if (!env) return json(503, scoutHttpError("missing_key").body);
   const header = request.headers.get("authorization") || "";
@@ -37,3 +38,5 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
     return json(503, { error: EMPTY_REPLY, manual: true });
   }
 }
+
+export const GET = withErrorReport("scout_msg_read", getHandler);

@@ -20,20 +20,20 @@ export type AdminMenuItem = {
 /** The console menu, in contract order. */
 export const ADMIN_MENU: AdminMenuItem[] = [
   { href: "/admin", label: "Overview" },
+  { href: "/admin/tasks", label: "Tasks" },
   { href: "/admin/review", label: "Review queue" },
   { href: "/admin/leads", label: "Leads" },
   { href: "/admin/company-checks", label: "Company checks" },
   { href: "/admin/pipeline", label: "Pipeline" },
   { href: "/admin/clients", label: "Clients" },
   { href: "/admin/users", label: "Users" },
-  { href: "/admin/act-as", label: "Act as" },
   { href: "/admin/spend", label: "Spend" },
   { href: "/admin/connections", label: "Connections" },
   { href: "/admin/lead-pipelines", label: "Lead pipelines" },
   { href: "/admin/connectors", label: "Connector queue" },
   { href: "/admin/settings", label: "Settings" },
   { href: "/admin/audit", label: "Activity" },
-  { href: "/admin/tasks", label: "Tasks" },
+  { href: "/admin/bdm-tasks", label: "BDM tasks" },
 ];
 
 export function normalizeCan(value: unknown): AdminCan {
@@ -51,13 +51,10 @@ export function normalizeCan(value: unknown): AdminCan {
   };
 }
 
-/**
- * Readers see the console. Act-as stays on the admin role only, because
- * start_act_as requires an active staff admin.
- */
+/** Readers see the console. Bots are added for a staff admin when the flag is on. */
 export function menuFor(can: AdminCan, role: string, options?: { bots?: boolean }): AdminMenuItem[] {
   if (!can.read) return [];
-  const items = ADMIN_MENU.filter((item) => item.href !== "/admin/act-as" || role === "admin");
+  const items = [...ADMIN_MENU];
   if (!options?.bots || role !== "admin") return items;
   const next = [...items];
   const clients = next.findIndex((item) => item.href === "/admin/clients");
@@ -91,10 +88,17 @@ export function canEditClient(can: AdminCan): boolean {
 
 export type ConfirmKind = "publish" | "requeue_phones" | "revoke";
 
-export function actionConfirm(kind: ConfirmKind): string {
+/** Who sees a published lead. A missing name stays generic. */
+export function publishConfirm(clientName?: string | null): string {
+  const name = clientName?.trim();
+  if (!name) return "Publishing makes this lead visible to the client's users immediately.";
+  return `Publishing makes this lead visible to ${name} users immediately.`;
+}
+
+export function actionConfirm(kind: ConfirmKind, clientName?: string | null): string {
   switch (kind) {
     case "publish":
-      return "Publishing makes this lead visible to Dawsongroup BDMs immediately.";
+      return publishConfirm(clientName);
     case "requeue_phones":
       return "This spends FullEnrich credits.";
     case "revoke":

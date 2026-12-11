@@ -86,6 +86,10 @@ test("history stays off unless the flag is on, and the parsers keep the contract
 
   assert.match(scoutHistoryFailure({ code: "PT429", hint: "retry_after_seconds=120" }).message, /2 minutes/);
   assert.equal(scoutHistoryFailure({ code: "55000" }).closed, true);
+  assert.deepEqual(scoutHistoryFailure({ code: "PT409", message: "scout session is closed: open a new one" }), {
+    message: "That's been sent to our team. Start a new chat for more changes.",
+    closed: true,
+  });
   assert.match(scoutHistoryFailure({ code: "42501" }).message, /can't use Scout/);
   assert.equal(interpretHistoryResult({ error: null, data: { applied: false, error: "read_only act-as session: writes are refused" } }).ok, false);
   const duplicate = interpretHistoryResult({ error: { code: "23505", message: "already used" }, data: null });
