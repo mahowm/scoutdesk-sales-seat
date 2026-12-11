@@ -1,5 +1,6 @@
 import type { HandoffSequence } from "@/lib/scout/handoff";
 import { SCOUT_INTAKE_DEFAULT, SCOUT_INTAKE_MAX, wholeIntake } from "@/lib/sequences/intake";
+import { audienceSizeIssue, withNormalisedAudienceSize } from "@/lib/scout/v2/audience-size";
 import { audienceAgreementIssue, normaliseListSpec, syncWatchlistAudience } from "@/lib/scout/v2/list-spec";
 import {
   DEFAULT_MATCH_STRICTNESS,
@@ -166,7 +167,7 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
   settings.pipeline_settings = pipelineSettings;
   const attachSources = options.attachInsolvencySources ?? vocabulary.insolvency_sources_active === true;
 
-  const steps = Array.isArray(sequence.steps) ? sequence.steps.map((step) => normaliseStep(step, sequence)) : [];
+  const steps = Array.isArray(sequence.steps) ? sequence.steps.map((step) => withNormalisedAudienceSize(normaliseStep(step, sequence))) : [];
   const hard = mode !== "draft";
   for (const step of steps) {
     const row = asRecord(step);
@@ -182,6 +183,11 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
       const message = laneError(lane, vocabulary);
       if (hard) return rejected(sequence, message);
       issues.push(message);
+    }
+    const sizeIssue = audienceSizeIssue(step);
+    if (sizeIssue) {
+      if (hard) return rejected(sequence, sizeIssue);
+      issues.push(sizeIssue);
     }
     const role = stepRole(step);
     if (role && role !== "trigger" && !vocabulary.signal_roles.includes(role)) {
@@ -369,6 +375,10 @@ function isJsonObject(value: unknown): boolean {
 
 /** What would make seq_check_settings reject the payload before it is sent. */
 export function handoffSaveIssue(sequence: HandoffSequence): string | null {
+  for (const step of Array.isArray(sequence.steps) ? sequence.steps : []) {
+    const sizeIssue = audienceSizeIssue(step);
+    if (sizeIssue) return sizeIssue;
+  }
   const internal = asRecord(sequence.internal_settings);
   if (!internal) return null;
   const readiness = internal.readiness;

@@ -8,6 +8,7 @@ import { TURN_BUDGET_MS } from "@/lib/scout/deadline";
 import { completeScout, readScoutLlm, TIME_CAP_REPLY, type FetchImpl } from "@/lib/scout/llm";
 import { hashJobId } from "@/lib/scout/log-id";
 import { logScoutToolCall, type ToolLogDetail } from "@/lib/scout/tool-log";
+import { logSubmitFailure, plainSubmitFailure } from "@/lib/scout/submit-failure";
 import { EMPTY_REPLY } from "@/lib/scout/recover";
 import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMessage } from "@/lib/scout/limiter";
 import { buildSystemPrompt } from "@/lib/scout/prompt";
@@ -224,15 +225,16 @@ async function saveHandoff(
   actAs: string | null,
   sequences: HandoffSequence[],
   sessionId: string | null,
-  /** Stores the closing reply while the session is still open. Submit closes the chat. */
-  beforeSubmit?: (saved: Array<{ ref: string; label: string; steps: string[] }>) => Promise<void>,
+  /** Runs only after every submit has succeeded. A failed submit never reaches it. */
+  afterSubmit?: (saved: Array<{ ref: string; label: string; steps: string[] }>) => Promise<void>,
   stepLabels: (sequence: HandoffSequence) => string[] = clientStepLabels,
   edit: EditSave | null = null,
-): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; warnings: string[]; submitError: string | null; runnability: Record<string, unknown> | null }> {
+): Promise<{ saved: Array<{ ref: string; label: string; steps: string[] }>; submitted: boolean; warnings: string[]; submitError: string | null; submitFailure: string | null; runnability: Record<string, unknown> | null }> {
   const saved: Array<{ ref: string; label: string; steps: string[] }> = [];
   const pending: Array<{ versionId: string; payload: { sequences: HandoffSequence[] } }> = [];
   const warnings: string[] = [];
   let submitError: string | null = null;
+  let submitFailure: string | null = null;
   let runnability: Record<string, unknown> | null = null;
   let submitted = true;
   for (const raw of handoffPayloads(sequences)) {
@@ -289,8 +291,6 @@ async function saveHandoff(
     if (!versionId) submitted = false;
     else pending.push({ versionId, payload });
   }
-  // Submit closes the session, and a later append is refused. Write the reply first.
-  if (beforeSubmit && pending.length > 0) await beforeSubmit(saved);
   for (const item of pending) {
     const submit = (versionId: string) => supabase.schema("sales").rpc("submit_sequence_for_approval", {
       p_version_id: versionId,
@@ -323,13 +323,17 @@ async function saveHandoff(
       const note = runnabilitySubmitNote(sent.error);
       if (!note) {
         submitted = false;
-        submitError = contactOrderRejected(message) ? fixBeforeSaving(message) : (message || "The lead pipeline was not saved.");
+        const fixable = contactOrderRejected(message);
+        submitError = fixable ? fixBeforeSaving(message) : (message || "The lead pipeline was not saved.");
+        logSubmitFailure("initial_build", message);
+        if (!fixable) submitFailure = plainSubmitFailure(message);
       }
     } else {
       warnings.push(...plainRpcStrings(sent.data));
     }
   }
-  return { saved, submitted, warnings, submitError, runnability };
+  if (afterSubmit && pending.length > 0 && submitted && !submitError) await afterSubmit(saved);
+  return { saved, submitted, warnings, submitError, submitFailure, runnability };
 }
 
 type ScoutReady = {
@@ -912,6 +916,8 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
   let toolFailed = false;
   let blocking: string | null = null;
   let saveRefused: string | null = null;
+  /** Set only when a send to the ScoutDesk team failed. It replaces whatever the model says, so a false "sent" never shows. */
+  let submitFailureLine: string | null = null;
   const refuseEditSave = (tag: string) => {
     console.error(tag);
     saveRefused = EDIT_SAVE_REFUSED_LINE;
@@ -1125,7 +1131,7 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
               state,
               actAs,
               summary: typeof asRecord(tool.input)?.change_summary === "string" ? String(asRecord(tool.input)?.change_summary) : "",
-              beforeSubmit: async () => {
+              afterSubmit: async () => {
                 await rememberReply([{ ref: "", label: "Lead pipeline", steps: [] }]);
               },
               reload: async () => {
@@ -1140,6 +1146,8 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
               },
             });
             await keepEdit(submitted.state);
+            if (submitted.submitFailure) submitFailureLine = submitted.submitFailure;
+            else if (submitted.saved) submitFailureLine = null;
             if (submitted.submitLog && Date.now() <= deadlineAt) {
               await Promise.race([
                 recordDraftTool(supabase, ready.sessionId, actAs, {
@@ -1259,9 +1267,11 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
               const fixable = /^fix before saving/i.test(saved.submitError);
               toolFailed = !fixable;
               savedBox.current = null;
+              if (saved.submitFailure) submitFailureLine = saved.submitFailure;
               return { ok: false, error: saved.submitError, ...(fixable ? { issues: [saved.submitError] } : {}), ...engine };
             }
             blocking = null;
+            if (saved.submitted) submitFailureLine = null;
             savedBox.current = { saved: saved.saved, submitted: saved.submitted, duplicate: false };
             if (saved.saved.length > 0) toolFailed = false;
             if (ready.sessionId && ready.saveMemory && saved.saved.length > 0) {
@@ -1292,6 +1302,9 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
     if (saveRefused) {
       return { status: 200, body: withEngine(withSuggestions(saveRefused, { handoff: false, manual: true })) };
     }
+    if (submitFailureLine) {
+      return { status: 200, body: withEngine(withSuggestions(submitFailureLine, { handoff: false, manual: false })) };
+    }
     if (blocking) {
       return { status: 200, body: withEngine(withSuggestions("", { handoff: false, manual: true })) };
     }
@@ -1312,6 +1325,9 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
 
   if (saveRefused) {
     return { status: 200, body: withEngine(withSuggestions(saveRefused, { handoff: false, manual: true })) };
+  }
+  if (submitFailureLine) {
+    return { status: 200, body: withEngine(withSuggestions(submitFailureLine, { handoff: false, manual: false })) };
   }
 
   if (!llm.stub) {
@@ -1375,10 +1391,11 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
   try {
     const saved = await saveHandoff(supabase, clientId, actAs, extracted.sequences, attachSession, rememberReply);
     if (saved.submitError) {
+      const line = saved.submitFailure ?? stripForClient(extracted.visible);
       return {
         status: 200,
         body: {
-          ...withSuggestions(stripForClient(extracted.visible), { handoff: false, manual: true }),
+          ...withSuggestions(line, { handoff: false, manual: !saved.submitFailure }),
         },
       };
     }

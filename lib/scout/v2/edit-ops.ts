@@ -1,6 +1,8 @@
 import { EDIT_CONFLICT_LINE, isVersionConflict } from "@/lib/scout/edit-save";
+import { logSubmitFailure, plainSubmitFailure } from "@/lib/scout/submit-failure";
 import type { ScoutDraft } from "@/lib/scout/v2/draft";
 import { visibleDraft } from "@/lib/scout/v2/draft";
+import { audienceSizeIssue, withNormalisedAudienceSize } from "@/lib/scout/v2/audience-size";
 import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
 import { CLIENT_NOT_RUNNING_LINE, INSOLVENCY_STEP_KEY, SCOUT_MATCH_STRICTNESS } from "@/lib/scout/v2/pipeline-settings";
 import type { ResolvedSignals } from "@/lib/scout/v2/signals";
@@ -145,6 +147,10 @@ function pickReplaceSources(bag: Record<string, unknown> | null): Record<string,
  * model wrote it, including role, signal_ids and audience.
  */
 export function normaliseOutgoingOp(op: EditOp): EditOp {
+  if (text(op.op) === "add") {
+    const step = asRecord(op.step);
+    return step ? { ...op, step: withNormalisedAudienceSize(step) } : op;
+  }
   if (text(op.op) !== "replace") return op;
   const sources = {
     ...pickReplaceSources(asRecord(op.internal)),
@@ -205,6 +211,8 @@ export function validateEditOps(input: unknown, options: { vocabulary?: SeqVocab
       if (!LANES.has(text(op.lane))) issues.push("A new step needs a lane.");
       const key = text(step?.key);
       if (key && !KEY_PATTERN.test(key)) issues.push("A step key uses letters, digits, _ or -.");
+      const sizeIssue = audienceSizeIssue(step);
+      if (sizeIssue) issues.push(sizeIssue);
     }
     if (kind === "remove" && !text(op.key)) issues.push("A removal needs the step key.");
     if (kind === "move" && !text(op.key)) issues.push("A move needs the step key.");
@@ -464,17 +472,21 @@ export async function proposeSequenceEdits(input: {
   return { state, forModel: viewed.forModel, draft: draftFromEditSteps(viewed.forModel.steps), opCount: candidate.length, issueCount: 0, opLog: editOpLog(candidate) };
 }
 
-async function submitApproval(rpc: Rpc, versionId: string, actAs: string | null): Promise<string | null> {
+type SubmitOutcome = { issue: string | null; failure: string | null };
+
+/** issue is what the model sees. failure is the plain line the client sees when the send did not go through. */
+async function submitApproval(rpc: Rpc, versionId: string, actAs: string | null): Promise<SubmitOutcome> {
   const sent = await rpc("submit_sequence_for_approval", {
     p_version_id: versionId,
     p_note: "Sent from the Scout chat.",
     p_act_as_session: actAs,
   });
-  if (!sent.error) return null;
+  if (!sent.error) return { issue: null, failure: null };
   const message = text(sent.error.message);
-  if (/awaiting approval/i.test(message)) return null;
-  if (contactOrderRejected(message)) return plainApplyIssue(sent.error);
-  return NOT_SAVED_LINE;
+  if (/awaiting approval/i.test(message)) return { issue: null, failure: null };
+  logSubmitFailure("edit_ops", message);
+  if (contactOrderRejected(message)) return { issue: plainApplyIssue(sent.error), failure: null };
+  return { issue: NOT_SAVED_LINE, failure: plainSubmitFailure(message) };
 }
 
 export async function submitSequenceEdits(input: {
@@ -482,13 +494,18 @@ export async function submitSequenceEdits(input: {
   state: EditChatState;
   actAs: string | null;
   summary?: string;
-  beforeSubmit?: () => Promise<void>;
+  /** Runs only once the send has gone through. A failed send never calls it. */
+  afterSubmit?: () => Promise<void>;
   reload?: () => Promise<{ versionId: string; contentHash: string } | null>;
-}): Promise<{ state: EditChatState; forModel: Record<string, unknown>; saved: boolean; submitLog: SubmitLog | null }> {
+}): Promise<{ state: EditChatState; forModel: Record<string, unknown>; saved: boolean; submitLog: SubmitLog | null; submitFailure?: string | null }> {
   if (!input.state.pendingOps.length) {
     return { state: input.state, forModel: { ok: false, issues: [NO_PENDING_ISSUE] }, saved: false, submitLog: null };
   }
   const summary = text(input.summary) || input.state.changeSummary;
+  for (const op of input.state.pendingOps) {
+    const size = text(op.op) === "add" ? audienceSizeIssue(asRecord(op.step)) : null;
+    if (size) return { state: input.state, forModel: { ok: false, issues: [size] }, saved: false, submitLog: null };
+  }
   const applyOnce = (versionId: string, hash: string) => input.rpc("apply_sequence_edits", applyEditArgs({
     versionId,
     ops: input.state.pendingOps,
@@ -534,9 +551,17 @@ export async function submitSequenceEdits(input: {
   if (viewed.warnings.length) console.error(`scout_edit_ops_warning count=${viewed.warnings.length}`);
   const nextVersion = viewed.versionId || versionId;
   const nextHash = viewed.hash || hash;
-  if (input.beforeSubmit) await input.beforeSubmit();
-  const submitIssue = await submitApproval(input.rpc, nextVersion, input.actAs);
-  if (submitIssue) return { state: { ...input.state, versionId: nextVersion, contentHash: nextHash }, forModel: { ok: false, issues: [submitIssue] }, saved: false, submitLog: null };
+  const submit = await submitApproval(input.rpc, nextVersion, input.actAs);
+  if (submit.issue) {
+    return {
+      state: { ...input.state, versionId: nextVersion, contentHash: nextHash },
+      forModel: { ok: false, issues: [submit.issue] },
+      saved: false,
+      submitLog: null,
+      submitFailure: submit.failure,
+    };
+  }
+  if (input.afterSubmit) await input.afterSubmit();
   console.info(JSON.stringify({ event: "scout_edit_ops", origin: "edit_ops", draft_saved: true, already_applied: viewed.already }));
   const state: EditChatState = { ...input.state, versionId: nextVersion, contentHash: nextHash, pendingOps: [], changeSummary: "", lastResult: null, stale: false };
   const batchId = text(body.batch_id) || null;

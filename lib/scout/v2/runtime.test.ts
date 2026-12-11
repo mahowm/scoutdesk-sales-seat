@@ -17,6 +17,7 @@ import { alignHandoff, applySignalResolution, clientVisibleStep, coerceInternalS
 import { droppedStepKeys, EDIT_SAVE_REFUSED_LINE, retainPipelineName, saveEditDraft } from "@/lib/scout/edit-save";
 import { executeScoutJob, jobKey, readScoutJob } from "@/lib/scout/jobs";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
+import { SUBMIT_FAILED_AUDIENCE_SIZE_LINE, SUBMIT_FAILED_LINE } from "@/lib/scout/submit-failure";
 import { laneLabel, stepTypeLabel } from "@/lib/sequences/model";
 
 test("a new v2 chat uses the locked intro once and an in-flight v1 chat stays on v1", () => {
@@ -1210,12 +1211,13 @@ test("an edit save refuses a dropped step and allows an added one", async () => 
 
 const SAVE_JOB = "22222222-2222-4222-8222-222222222222";
 
-async function runClosingSubmit() {
+async function runClosingSubmit(options: { submit?: { data: unknown; error: { code?: string; message?: string } | null }; appendRefused?: boolean } = {}) {
   const store = memoryStore();
   const calls: string[] = [];
   let rounds = 0;
   let appended = "";
   let statusAtAppend: string | undefined;
+  const appends: string[] = [];
   await executeScoutJob({
     jobId: SAVE_JOB,
     accessToken: "token",
@@ -1267,12 +1269,15 @@ async function runClosingSubmit() {
                 error: null,
               };
             }
+            if (name === "scout_get_messages") return { data: { messages: [storedMessage(1, "user", "Yes, send that")], has_more: false }, error: null };
             if (name === "scout_create_sequence") return { data: { ref: "SEQ-1", version_id: "ver-1" }, error: null };
-            if (name === "submit_sequence_for_approval") return { data: { applied: true, warnings: ["A step still needs building."] }, error: null };
+            if (name === "submit_sequence_for_approval") return options.submit ?? { data: { applied: true, warnings: ["A step still needs building."] }, error: null };
             if (name === "scout_append_message") {
               appended = typeof args.p_content === "string" ? args.p_content : "";
+              appends.push(appended);
               const job = await store.get(jobKey("user-1", SAVE_JOB)) as { status?: string } | null;
               statusAtAppend = job?.status;
+              if (options.appendRefused) return { data: null, error: { code: "PT409", message: "scout session is closed: open a new one" } };
               return { data: { applied: true }, error: null };
             }
             return { data: null, error: null };
@@ -1282,20 +1287,70 @@ async function runClosingSubmit() {
     } as never,
   });
   const job = await readScoutJob(store, "user-1", SAVE_JOB);
-  return { calls, rounds, appended, statusAtAppend, reply: job?.reply || "" };
+  return { calls, rounds, appended, appends, statusAtAppend, reply: job?.reply || "", job };
 }
 
-test("the closing reply is stored before submit closes the session", async () => {
+test("the closing reply is stored only after the submit has gone through", async () => {
   const saved = await runClosingSubmit();
   const createAt = saved.calls.indexOf("scout_create_sequence");
-  const appendAt = saved.calls.indexOf("scout_append_message");
   const submitAt = saved.calls.indexOf("submit_sequence_for_approval");
-  assert.ok(createAt >= 0 && appendAt > createAt && submitAt > appendAt);
+  const appendAt = saved.calls.indexOf("scout_append_message");
+  assert.ok(createAt >= 0 && submitAt > createAt && appendAt > submitAt);
   assert.equal(saved.calls.filter((name) => name === "scout_append_message").length, 1);
   assert.equal(saved.statusAtAppend, "done");
   assert.match(saved.appended, new RegExp(V2_SAVED_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   assert.equal(saved.appended.includes("x".repeat(40)), false);
   assert.equal(saved.reply, V2_SAVED_LINE);
+});
+
+test("a chat that the send has already closed still shows the confirmation, and logs no error", async () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.join(" ")); };
+  try {
+    const saved = await runClosingSubmit({ appendRefused: true });
+    assert.equal(saved.reply, V2_SAVED_LINE);
+    assert.equal(saved.job?.status, "done");
+    assert.equal(saved.job?.handoff, true);
+  } finally {
+    console.error = original;
+  }
+  assert.equal(errors.some((line) => line.includes("history append failed")), false);
+});
+
+test("a failed submit never stores or shows a sent line, and the chat stays open", async () => {
+  const errors: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args.join(" ")); };
+  let saved: Awaited<ReturnType<typeof runClosingSubmit>>;
+  try {
+    saved = await runClosingSubmit({ submit: { data: null, error: { code: "22023", message: "watchlist audience.max_size must be 1 to 2000 (or \"no limit\", which means the 2,000 cap)" } } });
+  } finally {
+    console.error = original;
+  }
+  assert.equal(saved.calls.includes("scout_close_session"), false);
+  assert.equal(saved.appends.some((line) => line.includes("I've sent it")), false);
+  assert.equal(saved.reply, SUBMIT_FAILED_AUDIENCE_SIZE_LINE);
+  assert.equal(saved.appends.length, 1);
+  assert.equal(saved.appends[0], SUBMIT_FAILED_AUDIENCE_SIZE_LINE);
+  assert.notEqual(saved.job?.handoff, true);
+  assert.equal(/22023|max_size|audience\./.test(saved.reply), false);
+  assert.equal(errors.some((line) => line.startsWith("scout_submit_failed path=initial_build") && line.includes("max_size")), true);
+});
+
+test("any other failed submit says plainly that nothing was sent", async () => {
+  const original = console.error;
+  console.error = () => undefined;
+  let saved: Awaited<ReturnType<typeof runClosingSubmit>>;
+  try {
+    saved = await runClosingSubmit({ submit: { data: null, error: { code: "XX000", message: "relation core.lead_sequences exploded" } } });
+  } finally {
+    console.error = original;
+  }
+  assert.equal(saved.reply, SUBMIT_FAILED_LINE);
+  assert.equal(saved.appends.some((line) => line.includes("I've sent it")), false);
+  assert.equal(/core\.|exploded|XX000/.test(saved.reply), false);
+  assert.match(saved.reply, /lead pipeline/);
 });
 
 test("a successful submit does not start another model round", async () => {
