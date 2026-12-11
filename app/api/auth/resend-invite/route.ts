@@ -1,5 +1,6 @@
 import { clientIp, forwardResendInvite, RESEND_BODY_MAX_BYTES, resendInviteOrigin, resendInviteResponse, takeInviteResend } from "@/lib/auth/resend-invite";
 import { RESEND_INVITE_FAILED } from "@/lib/auth/guard";
+import { withErrorReport } from "@/lib/errors/with-report";
 
 export const runtime = "nodejs";
 
@@ -11,7 +12,7 @@ function json(status: number, body: unknown) {
  * Asks the engine to email a fresh invite code.
  * No auth header. The engine checks Origin and always answers 200 when it accepts the call.
  */
-export async function POST(request: Request) {
+async function postHandler(request: Request) {
   const raw = await request.text();
   if (Buffer.byteLength(raw) > RESEND_BODY_MAX_BYTES) return json(413, { error: RESEND_INVITE_FAILED });
   let email = "";
@@ -38,3 +39,5 @@ export async function POST(request: Request) {
   const result = resendInviteResponse({ limited: false, forward });
   return json(result.status, result.body);
 }
+
+export const POST = withErrorReport("auth_resend_invite", postHandler);

@@ -18,6 +18,7 @@ import { droppedStepKeys, EDIT_SAVE_REFUSED_LINE, retainPipelineName, saveEditDr
 import { executeScoutJob, jobKey, readScoutJob } from "@/lib/scout/jobs";
 import { V2_TOOLS } from "@/lib/scout/v2/tools";
 import { SUBMIT_FAILED_AUDIENCE_SIZE_LINE, SUBMIT_FAILED_LINE } from "@/lib/scout/submit-failure";
+import { resetReportDedupe } from "@/lib/errors/report";
 import { laneLabel, stepTypeLabel } from "@/lib/sequences/model";
 
 test("a new v2 chat uses the locked intro once and an in-flight v1 chat stays on v1", () => {
@@ -1211,7 +1212,9 @@ test("an edit save refuses a dropped step and allows an added one", async () => 
 
 const SAVE_JOB = "22222222-2222-4222-8222-222222222222";
 
-async function runClosingSubmit(options: { submit?: { data: unknown; error: { code?: string; message?: string } | null }; appendRefused?: boolean } = {}) {
+async function runClosingSubmit(options: { submit?: { data: unknown; error: { code?: string; message?: string; details?: string; hint?: string } | null }; appendRefused?: boolean } = {}) {
+  resetReportDedupe();
+  const reports: Array<Record<string, unknown>> = [];
   const store = memoryStore();
   const calls: string[] = [];
   let rounds = 0;
@@ -1259,6 +1262,10 @@ async function runClosingSubmit(options: { submit?: { data: unknown; error: { co
         return {
           rpc: async (name: string, args: Record<string, unknown> = {}) => {
             calls.push(name);
+            if (name === "report_portal_error") {
+              reports.push(args);
+              return { data: { ok: true }, error: null };
+            }
             if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
             if (name === "scout_get_context") {
               return {
@@ -1287,7 +1294,7 @@ async function runClosingSubmit(options: { submit?: { data: unknown; error: { co
     } as never,
   });
   const job = await readScoutJob(store, "user-1", SAVE_JOB);
-  return { calls, rounds, appended, appends, statusAtAppend, reply: job?.reply || "", job };
+  return { calls, rounds, appended, appends, statusAtAppend, reply: job?.reply || "", job, reports };
 }
 
 test("the closing reply is stored only after the submit has gone through", async () => {
@@ -1351,6 +1358,39 @@ test("any other failed submit says plainly that nothing was sent", async () => {
   assert.equal(saved.appends.some((line) => line.includes("I've sent it")), false);
   assert.equal(/core\.|exploded|XX000/.test(saved.reply), false);
   assert.match(saved.reply, /lead pipeline/);
+});
+
+test("an unexpected failed submit tells staff once, with codes only", async () => {
+  const original = console.error;
+  console.error = () => undefined;
+  let saved: Awaited<ReturnType<typeof runClosingSubmit>>;
+  try {
+    saved = await runClosingSubmit({ submit: { data: null, error: { code: "XX000", message: "relation core.lead_sequences exploded" } } });
+  } finally {
+    console.error = original;
+  }
+  assert.equal(saved.reports.length, 1);
+  const report = saved.reports[0];
+  assert.equal(report.p_kind, "portal_submit_failed");
+  assert.equal(report.p_version_id, null);
+  assert.match(String(report.p_fingerprint), /^portal_submit_failed:initial_build_submit:XX000:/);
+  assert.equal(/exploded|core\.|Yes, send that/.test(`${report.p_title} ${report.p_body}`), false);
+  assert.equal(saved.reply, SUBMIT_FAILED_LINE);
+});
+
+test("a validation failure at the send is shown to the client and never reported", async () => {
+  const original = console.error;
+  console.error = () => undefined;
+  const details = JSON.stringify({ code: "invalid_audience_max_size", stage: "submit", stays_in: "draft", problems: [{ code: "invalid_audience_max_size", message: "The number of companies to watch needs to be a whole number from 1 to 2,000.", step_key: "w_audience" }] });
+  let saved: Awaited<ReturnType<typeof runClosingSubmit>>;
+  try {
+    saved = await runClosingSubmit({ submit: { data: null, error: { code: "22023", message: "The number of companies to watch needs to be a whole number from 1 to 2,000.", details, hint: "Nothing was sent." } } });
+  } finally {
+    console.error = original;
+  }
+  assert.equal(saved.reply, SUBMIT_FAILED_AUDIENCE_SIZE_LINE);
+  assert.equal(saved.reports.length, 0);
+  assert.equal(saved.calls.includes("report_portal_error"), false);
 });
 
 test("a successful submit does not start another model round", async () => {

@@ -8,7 +8,8 @@ import { TURN_BUDGET_MS } from "@/lib/scout/deadline";
 import { completeScout, readScoutLlm, TIME_CAP_REPLY, type FetchImpl } from "@/lib/scout/llm";
 import { hashJobId } from "@/lib/scout/log-id";
 import { logScoutToolCall, type ToolLogDetail } from "@/lib/scout/tool-log";
-import { logSubmitFailure, plainSubmitFailure } from "@/lib/scout/submit-failure";
+import { EXPECTED_SQLSTATES, reportPortalError, submitFailedReport, turnCrashedReport, logRejectedReport } from "@/lib/errors/report";
+import { logSubmitFailure, plainSubmitFailure, sqlstateOf } from "@/lib/scout/submit-failure";
 import { EMPTY_REPLY } from "@/lib/scout/recover";
 import { messageTooLong, scoutLimits, sharedLimiter, trimHistory, type ScoutMessage } from "@/lib/scout/limiter";
 import { buildSystemPrompt } from "@/lib/scout/prompt";
@@ -275,6 +276,10 @@ async function saveHandoff(
       }
       if (created.error) {
         const message = rpcErrorText(created.error, "");
+        const createState = sqlstateOf(created.error);
+        if (!saveIssueForModel(message) && !EXPECTED_SQLSTATES.includes(createState || "")) {
+          void reportPortalError(supabase, submitFailedReport({ where: "initial_build_create", code: createState || "unknown", sqlstate: createState, clientId, actAsSession: actAs }));
+        }
         if (created.error.code === "22023" && internalSettingsShapeRejected(message)) logRejectedInternalField(payload.sequences[0], message);
         throw new Error(saveIssueForModel(message) || message || "The lead pipeline was not saved.");
       }
@@ -326,7 +331,13 @@ async function saveHandoff(
         const fixable = contactOrderRejected(message);
         submitError = fixable ? fixBeforeSaving(message) : (message || "The lead pipeline was not saved.");
         logSubmitFailure("initial_build", message);
-        if (!fixable) submitFailure = plainSubmitFailure(message);
+        if (!fixable) {
+          submitFailure = plainSubmitFailure(sent.error);
+          const sendState = sqlstateOf(sent.error);
+          if (!EXPECTED_SQLSTATES.includes(sendState || "")) {
+            void reportPortalError(supabase, submitFailedReport({ where: "initial_build_submit", code: sendState || "unknown", sqlstate: sendState, versionId: item.versionId, clientId, actAsSession: actAs }));
+          }
+        }
       }
     } else {
       warnings.push(...plainRpcStrings(sent.data));
@@ -466,6 +477,7 @@ export async function openScoutTurn(input: {
     profileCall = await supabase.schema("sales").rpc("get_my_profile", { p_act_as_session: actAs });
   } catch (err) {
     if (err instanceof ScoutCallTimeout) {
+      void reportPortalError(input.supabase, turnCrashedReport({ where: "profile_timeout", code: "timeout", actAsSession: actAs }));
       return { status: 200, body: { reply: SCOUT_TIMEOUT_LINE, error: SCOUT_TIMEOUT_LINE, manual: true } };
     }
     throw err;
@@ -536,6 +548,10 @@ async function recordDraftTool(
   await logScoutToolCall(
     (name, args) => Promise.resolve(supabase.schema("sales").rpc(name, args)),
     { sessionId, tool, detail, actAs },
+    undefined,
+    (rejection) => {
+      void reportPortalError(supabase, logRejectedReport({ tool: rejection.tool, reason: rejection.reason, sqlstate: rejection.sqlstate, actAsSession: actAs }));
+    },
   );
 }
 
@@ -544,6 +560,7 @@ export async function finishScoutTurn(ready: ScoutReady, hooks?: ScoutHooks): Pr
   return await finishScoutTurnBody(ready, hooks);
   } catch (err) {
     if (err instanceof ScoutCallTimeout) {
+      void reportPortalError(ready.supabase, turnCrashedReport({ where: "turn_timeout", code: "timeout", clientId: ready.clientId, actAsSession: ready.actAs }));
       return { status: 200, body: { reply: SCOUT_TIMEOUT_LINE, error: SCOUT_TIMEOUT_LINE, manual: true } };
     }
     throw err;
@@ -1133,6 +1150,17 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
               summary: typeof asRecord(tool.input)?.change_summary === "string" ? String(asRecord(tool.input)?.change_summary) : "",
               afterSubmit: async () => {
                 await rememberReply([{ ref: "", label: "Lead pipeline", steps: [] }]);
+              },
+              onUnexpectedFailure: (failure) => {
+                void reportPortalError(supabase, submitFailedReport({
+                  where: `edit_ops_${failure.stage}`,
+                  code: failure.sqlstate || "unknown",
+                  sqlstate: failure.sqlstate,
+                  versionId: failure.versionId,
+                  sequenceId,
+                  clientId,
+                  actAsSession: actAs,
+                }));
               },
               reload: async () => {
                 const started = await supabase.schema("sales").rpc("start_sequence_edit", { p_sequence_id: sequenceId, p_act_as_session: actAs });

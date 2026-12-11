@@ -53,11 +53,24 @@ export async function logScoutToolCall(
   rpc: ToolLogRpc,
   input: { sessionId: string; tool: string; detail: ToolLogDetail; actAs: string | null },
   logError: (line: string) => void = (line) => console.error(line),
+  /**
+   * Told once per refused or failed write, so staff can see it. It must never write another log row:
+   * a refused log write is reported through its own channel, not through this one.
+   */
+  onRejected?: (rejection: { tool: string; reason: string; sqlstate: string | null }) => void,
 ): Promise<boolean> {
   const tool = input.tool.replace(/^log\./, "");
   const meta = toolLogMeta(input.detail);
+  const notify = (reason: string, sqlstate: string | null) => {
+    try {
+      onRejected?.({ tool: code(tool), reason: code(reason), sqlstate });
+    } catch {
+      // A report that cannot be made never changes the turn.
+    }
+  };
   if (!meta) {
     logError(`scout_log_tool_call skipped: meta_too_large tool=${code(tool)}`);
+    notify("meta_too_large", null);
     return false;
   }
   try {
@@ -69,17 +82,20 @@ export async function logScoutToolCall(
     });
     if (error) {
       logError(`scout_log_tool_call failed: ${code(error.code)} tool=${code(tool)}`);
+      notify(`rpc_${code(error.code)}`, error.code ? String(error.code) : null);
       return false;
     }
     const row = data && typeof data === "object" ? (data as { ok?: unknown; reason?: unknown }) : null;
     if (!row || row.ok !== true) {
       logError(`scout_log_tool_call refused: ${code(row?.reason)} tool=${code(tool)}`);
+      notify(code(row?.reason), null);
       return false;
     }
     return true;
   } catch (err) {
     const thrown = err && typeof err === "object" && "code" in err ? (err as { code?: unknown }).code : undefined;
     logError(`scout_log_tool_call failed: ${code(thrown)} tool=${code(tool)}`);
+    notify(`thrown_${code(thrown)}`, typeof thrown === "string" ? thrown : null);
     return false;
   }
 }

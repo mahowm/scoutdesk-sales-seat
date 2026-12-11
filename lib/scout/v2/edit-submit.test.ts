@@ -3,10 +3,11 @@ import test from "node:test";
 import { memoryStore } from "@/lib/scout/idempotency";
 import { executeScoutJob, readScoutJob } from "@/lib/scout/jobs";
 import { SUBMIT_FAILED_AUDIENCE_SIZE_LINE, SUBMIT_FAILED_LINE } from "@/lib/scout/submit-failure";
-import { editOpsMemoryFrom, emptyEditState, submitSequenceEdits } from "@/lib/scout/v2/edit-ops";
+import { AUDIENCE_SIZE_ISSUE } from "@/lib/scout/v2/audience-size";
+import { dryRunFailure, editOpsMemoryFrom, emptyEditState, plainApplyIssue, submitSequenceEdits, type UnexpectedSubmitFailure } from "@/lib/scout/v2/edit-ops";
 import { V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 
-type Reply = { data: unknown; error: { code?: string; message?: string } | null };
+type Reply = { data: unknown; error: { code?: string; message?: string; details?: string; hint?: string } | null };
 
 const applyOk: Reply = { data: { ok: true, version_id: "ver-4", content_hash: "hash-1", actions: [], steps: [], unexplained_removals: [], batch_id: "batch-1" }, error: null };
 const pending = { ...emptyEditState("seq-13", "ver-4", "hash-1"), pendingOps: [{ op: "replace", key: "r_email", client_label: "Intro email" }], changeSummary: "Clearer email" };
@@ -172,4 +173,78 @@ test("edit chat: a failed send stores and shows no sent line, and the chat stays
   assert.equal(sent.job?.reply, SUBMIT_FAILED_AUDIENCE_SIZE_LINE);
   assert.deepEqual(sent.appends, [SUBMIT_FAILED_AUDIENCE_SIZE_LINE]);
   assert.notEqual(sent.job?.handoff, true);
+});
+
+const sizeDetails = JSON.stringify({
+  code: "invalid_audience_max_size",
+  stage: "submit",
+  stays_in: "draft",
+  problems: [{ code: "invalid_audience_max_size", message: "The number of companies to watch needs to be a whole number from 1 to 2,000.", fix: "Use a whole number from 1 to 2000, or no limit.", step_key: "w_audience", path: ["steps", "w_audience", "internal", "audience", "max_size"], value: { max_staff: 100 } }],
+});
+
+test("edit path: an unexpected send failure is passed on once, and validation or permission errors are not", async () => {
+  const original = console.error;
+  console.error = () => undefined;
+  const seen: UnexpectedSubmitFailure[] = [];
+  try {
+    for (const code of ["XX000", "", "42501", "22023"]) {
+      const failed = await submitSequenceEdits({
+        rpc: async (name) => name === "apply_sequence_edits" ? applyOk : { data: null, error: { code, message: "the database fell over" } },
+        state: pending,
+        actAs: null,
+        onUnexpectedFailure: (failure) => seen.push(failure),
+      });
+      assert.equal(failed.saved, false);
+      assert.equal(failed.submitFailure, SUBMIT_FAILED_LINE);
+    }
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(seen.map((item) => [item.stage, item.versionId, item.sqlstate]), [["submit", "ver-4", "XX000"], ["submit", "ver-4", null]]);
+});
+
+test("edit path: a raised apply error is passed on only when it is unexpected", async () => {
+  const seen: UnexpectedSubmitFailure[] = [];
+  for (const error of [
+    { code: "XX000", message: "something broke" },
+    { code: "22023", message: "bad value", details: sizeDetails },
+    { code: "42501", message: "not allowed" },
+    { code: "22023", message: "The number of companies to watch needs to be a whole number from 1 to 2,000.", details: sizeDetails },
+  ]) {
+    await submitSequenceEdits({
+      rpc: async () => ({ data: null, error }),
+      state: pending,
+      actAs: null,
+      onUnexpectedFailure: (failure) => seen.push(failure),
+    });
+  }
+  assert.deepEqual(seen.map((item) => [item.stage, item.sqlstate]), [["apply", "XX000"]]);
+});
+
+test("0173: the engine's details JSON gives the tailored audience size line, whatever the message says", async () => {
+  const original = console.error;
+  console.error = () => undefined;
+  try {
+    const failed = await submitSequenceEdits({
+      rpc: async (name) => name === "apply_sequence_edits" ? applyOk : { data: null, error: { code: "22023", message: "That lead pipeline cannot be sent yet.", details: sizeDetails, hint: "Nothing was sent." } },
+      state: pending,
+      actAs: null,
+    });
+    assert.equal(failed.submitFailure, SUBMIT_FAILED_AUDIENCE_SIZE_LINE);
+  } finally {
+    console.error = original;
+  }
+});
+
+test("0173: a raised apply error and a dry-run error both give the audience size issue", () => {
+  const raised = { code: "22023", message: "That lead pipeline needs a different number.", details: sizeDetails, hint: "Nothing was saved." };
+  assert.equal(plainApplyIssue(raised), AUDIENCE_SIZE_ISSUE);
+  const dry = {
+    ok: false, applied: false, dry_run: true, version_id: "ver-4", content_hash: "hash-1",
+    error: { sqlstate: "22023", message: "Please check the watch list size.", detail: "", hint: "Nothing was saved.", code: "invalid_audience_max_size", reason: JSON.parse(sizeDetails) },
+  };
+  const failure = dryRunFailure({ ...dry, errors: [dry.error] });
+  assert.equal(failure?.issue, AUDIENCE_SIZE_ISSUE);
+  assert.equal(failure?.stale, false);
+  assert.notEqual(plainApplyIssue({ code: "22023", message: "bad", details: "{}" }, "fallback"), AUDIENCE_SIZE_ISSUE);
 });

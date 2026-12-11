@@ -3,11 +3,12 @@ import { disableClientSignup } from "@/lib/admin/disable-signup";
 import { scoutHttpError } from "@/lib/scout/http";
 import { publicEnv } from "@/lib/supabase/env";
 import { createClient as createCookieClient } from "@/lib/supabase/server";
+import { withErrorReport } from "@/lib/errors/with-report";
 
 export const runtime = "nodejs";
 
 /** Staff turn sign-up off. The RPC name stays on the server. */
-export async function POST(request: Request) {
+async function postHandler(request: Request) {
   const env = publicEnv();
   if (!env) return Response.json(scoutHttpError("missing_key").body, { status: 503 });
   const header = request.headers.get("authorization") || "";
@@ -33,3 +34,5 @@ export async function POST(request: Request) {
     return Response.json({ error: message }, { status: 400 });
   }
 }
+
+export const POST = withErrorReport("admin_disable_signup", postHandler);

@@ -1,8 +1,9 @@
 import { EDIT_CONFLICT_LINE, isVersionConflict } from "@/lib/scout/edit-save";
-import { logSubmitFailure, plainSubmitFailure } from "@/lib/scout/submit-failure";
+import { EXPECTED_SQLSTATES } from "@/lib/errors/report";
+import { isAudienceSizeError, type RpcErrorLike, logSubmitFailure, plainSubmitFailure, sqlstateOf } from "@/lib/scout/submit-failure";
 import type { ScoutDraft } from "@/lib/scout/v2/draft";
 import { visibleDraft } from "@/lib/scout/v2/draft";
-import { audienceSizeIssue, withNormalisedAudienceSize } from "@/lib/scout/v2/audience-size";
+import { AUDIENCE_SIZE_ISSUE, audienceSizeIssue, withNormalisedAudienceSize } from "@/lib/scout/v2/audience-size";
 import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
 import { CLIENT_NOT_RUNNING_LINE, INSOLVENCY_STEP_KEY, SCOUT_MATCH_STRICTNESS } from "@/lib/scout/v2/pipeline-settings";
 import type { ResolvedSignals } from "@/lib/scout/v2/signals";
@@ -246,13 +247,14 @@ export function dryRunFailure(data: unknown): { issue: string; hash: string | nu
   const hash = text(row.content_hash);
   const stale = sqlstate === "PT409" || sqlstate === "409" || /\bPT409\b|content_hash|stale hash/i.test(message);
   return {
-    issue: plainApplyIssue({ message, details: text(first.detail) || text(first.hint) }, "That change could not be checked."),
+    issue: plainApplyIssue({ ...first, message, details: first.details ?? (text(first.detail) || text(first.hint)) } as RpcErrorLike, "That change could not be checked."),
     hash: hash || null,
     stale,
   };
 }
 
-export function plainApplyIssue(error: { message?: string | null; details?: string | null } | null, fallback = NOT_SAVED_LINE): string {
+export function plainApplyIssue(error: RpcErrorLike | { message?: string | null; details?: string | null } | null, fallback = NOT_SAVED_LINE): string {
+  if (error && isAudienceSizeError(error)) return AUDIENCE_SIZE_ISSUE;
   const message = text(error?.message);
   if (!message) return fallback;
   if (contactOrderRejected(message)) return /^fix before saving/i.test(message) ? message : `Fix before saving: ${message}`;
@@ -474,8 +476,11 @@ export async function proposeSequenceEdits(input: {
 
 type SubmitOutcome = { issue: string | null; failure: string | null };
 
+/** Told to the caller once, after a failure nobody can fix from the chat. Never called for validation or permission errors. */
+export type UnexpectedSubmitFailure = { stage: "apply" | "submit"; versionId: string; sqlstate: string | null };
+
 /** issue is what the model sees. failure is the plain line the client sees when the send did not go through. */
-async function submitApproval(rpc: Rpc, versionId: string, actAs: string | null): Promise<SubmitOutcome> {
+async function submitApproval(rpc: Rpc, versionId: string, actAs: string | null, onUnexpected?: (failure: UnexpectedSubmitFailure) => void): Promise<SubmitOutcome> {
   const sent = await rpc("submit_sequence_for_approval", {
     p_version_id: versionId,
     p_note: "Sent from the Scout chat.",
@@ -486,7 +491,9 @@ async function submitApproval(rpc: Rpc, versionId: string, actAs: string | null)
   if (/awaiting approval/i.test(message)) return { issue: null, failure: null };
   logSubmitFailure("edit_ops", message);
   if (contactOrderRejected(message)) return { issue: plainApplyIssue(sent.error), failure: null };
-  return { issue: NOT_SAVED_LINE, failure: plainSubmitFailure(message) };
+  const sqlstate = sqlstateOf(sent.error);
+  if (!EXPECTED_SQLSTATES.includes(sqlstate || "")) onUnexpected?.({ stage: "submit", versionId, sqlstate });
+  return { issue: NOT_SAVED_LINE, failure: plainSubmitFailure(sent.error) };
 }
 
 export async function submitSequenceEdits(input: {
@@ -496,6 +503,8 @@ export async function submitSequenceEdits(input: {
   summary?: string;
   /** Runs only once the send has gone through. A failed send never calls it. */
   afterSubmit?: () => Promise<void>;
+  /** A failure that is not a validation or permission error, so staff can look at it. */
+  onUnexpectedFailure?: (failure: UnexpectedSubmitFailure) => void;
   reload?: () => Promise<{ versionId: string; contentHash: string } | null>;
 }): Promise<{ state: EditChatState; forModel: Record<string, unknown>; saved: boolean; submitLog: SubmitLog | null; submitFailure?: string | null }> {
   if (!input.state.pendingOps.length) {
@@ -544,6 +553,10 @@ export async function submitSequenceEdits(input: {
   if (applied.error || !body || body.ok === false) {
     const error = applied.error ?? asRecord(body?.error);
     const message = text(error?.message);
+    if (applied.error && !isAudienceSizeError(applied.error) && !contactOrderRejected(message) && !/awaiting approval|silently remove/i.test(message)) {
+      const sqlstate = sqlstateOf(applied.error);
+      if (!EXPECTED_SQLSTATES.includes(sqlstate || "")) input.onUnexpectedFailure?.({ stage: "apply", versionId, sqlstate });
+    }
     if (/silently remove/i.test(message)) console.error(`scout_edit_silent_removal ${text(error?.details).slice(0, 200)}`);
     return { state: input.state, forModel: { ok: false, issues: [plainApplyIssue(error)] }, saved: false, submitLog: null };
   }
@@ -551,7 +564,7 @@ export async function submitSequenceEdits(input: {
   if (viewed.warnings.length) console.error(`scout_edit_ops_warning count=${viewed.warnings.length}`);
   const nextVersion = viewed.versionId || versionId;
   const nextHash = viewed.hash || hash;
-  const submit = await submitApproval(input.rpc, nextVersion, input.actAs);
+  const submit = await submitApproval(input.rpc, nextVersion, input.actAs, input.onUnexpectedFailure);
   if (submit.issue) {
     return {
       state: { ...input.state, versionId: nextVersion, contentHash: nextHash },
