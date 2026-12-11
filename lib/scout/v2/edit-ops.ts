@@ -368,7 +368,7 @@ export function draftFromEditSteps(steps: unknown, name = ""): ScoutDraft | null
   return visibleDraft(sequence).draft;
 }
 
-function opsWithSources(ops: EditOp[], resolved: SignalLookup): EditOp[] {
+function opsWithSources(ops: EditOp[], resolved: SignalLookup, sourcesActive = false): EditOp[] {
   const steps = ops.map((op) => asRecord(op.step) ?? { key: op.key, type: "signal", client_label: text(op.client_label) || "Step" });
   const applied = applySignalResolution({ steps }, resolved);
   const nextSteps = Array.isArray(applied.steps) ? applied.steps : steps;
@@ -376,22 +376,23 @@ function opsWithSources(ops: EditOp[], resolved: SignalLookup): EditOp[] {
     if (text(op.op) !== "add") return op;
     const step = asRecord(nextSteps[index]);
     if (!step) return op;
-    const sourced = ensureInsolvencySources({ steps: [step] });
+    const sourced = ensureInsolvencySources({ steps: [step] }, sourcesActive);
     const done = asRecord(Array.isArray(sourced.steps) ? sourced.steps[0] : null) ?? step;
     return { ...op, step: done };
   });
 }
 
-export async function attachResolvedSources(ops: EditOp[], lookup: (ids: string[]) => Promise<SignalLookup>): Promise<EditOp[]> {
+/** sourcesActive mirrors sales.seq_vocabulary().insolvency_sources_active, as in turn.ts and submit.ts. */
+export async function attachResolvedSources(ops: EditOp[], lookup: (ids: string[]) => Promise<SignalLookup>, sourcesActive = false): Promise<EditOp[]> {
   const ids = signalIdsIn({ steps: ops.map((op) => asRecord(op.step) ?? op) });
   if (!ids.length) return ops.map((op) => {
     if (op.op !== "add" && text(op.key) !== INSOLVENCY_STEP_KEY && text(asRecord(op.step)?.key) !== INSOLVENCY_STEP_KEY) return op;
     const step = asRecord(op.step) ?? { key: op.key, type: "signal", client_label: text(op.client_label) };
-    const sourced = ensureInsolvencySources({ steps: [step] });
+    const sourced = ensureInsolvencySources({ steps: [step] }, sourcesActive);
     const done = Array.isArray(sourced.steps) ? sourced.steps[0] : step;
     return op.op === "add" ? { ...op, step: done } : op;
   });
-  return opsWithSources(ops, await lookup(ids));
+  return opsWithSources(ops, await lookup(ids), sourcesActive);
 }
 
 function insolvencyResultIssue(ops: EditOp[], steps: Array<Record<string, unknown>>): string | null {
@@ -430,7 +431,7 @@ export async function proposeSequenceEdits(input: {
     const issues = checked.issues.length ? checked.issues : ["I can't check that change just now. Please refresh the page and try again."];
     return { state: input.state, forModel: { ok: false, issues }, draft: null, opCount: checked.ops.length, issueCount: issues.length, opLog: refused(checked.ops) };
   }
-  const resolved = input.lookup ? await attachResolvedSources(checked.ops, input.lookup) : checked.ops;
+  const resolved = input.lookup ? await attachResolvedSources(checked.ops, input.lookup, input.vocabulary?.insolvency_sources_active === true) : checked.ops;
   const candidate = (checked.startOver ? resolved : [...input.state.pendingOps, ...resolved]).map(normaliseOutgoingOp);
   const runDry = (hash: string) => input.rpc("apply_sequence_edits", applyEditArgs({
     versionId: input.state.versionId,

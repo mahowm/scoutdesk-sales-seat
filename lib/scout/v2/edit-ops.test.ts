@@ -5,6 +5,7 @@ import { runScoutTurn } from "@/lib/scout/turn";
 import {
   applyEditArgs,
   applyLabelReplace,
+  attachResolvedSources,
   contentHashFromConflict,
   editOpLog,
   emptyEditState,
@@ -18,6 +19,7 @@ import {
 import { fallbackPipelineFull, loadEditMaterials, loadScoutPipelineClientView, pipelineAsBuiltText, redactSourceNames } from "@/lib/scout/v2/pipeline-full";
 import { scoutPromptParts } from "@/lib/scout/v2/prompt";
 import { toolsForScoutChat } from "@/lib/scout/v2/tools";
+import { fallbackVocabulary } from "@/lib/scout/v2/vocabulary";
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
 
@@ -492,4 +494,39 @@ test("an edit chat sends one op through apply_sequence_edits and never a full de
   assert.equal(request.includes("\"name\":\"update_draft\""), false);
   assert.equal(request.includes("\"name\":\"submit_sequences\""), false);
   assert.notEqual(result.body.handoff, true);
+});
+
+test("x_insolvency added in an edit chat attaches Gazette and Companies House only when insolvency_sources_active is true", async () => {
+  const addInsolvency = (): EditOp[] => [{ op: "add", key: "x_insolvency", lane: "buying_moments", step: { key: "x_insolvency", type: "signal", client_label: "Leave out companies in insolvency" } } as EditOp];
+  const noLookup = async () => { throw new Error("lookup should not run without signal ids"); };
+  const codesOf = (ops: EditOp[]) => {
+    const step = ops[0]?.step as Record<string, unknown> | undefined;
+    const internal = step?.internal as Record<string, unknown> | undefined;
+    return internal?.directory_codes;
+  };
+  const on = await attachResolvedSources(addInsolvency(), noLookup, true);
+  assert.deepEqual(codesOf(on), ["the_gazette", "companies_house_streaming_api"]);
+  assert.equal((on[0].step as Record<string, unknown>).role, "suppressor");
+  const off = await attachResolvedSources(addInsolvency(), noLookup, false);
+  assert.equal(codesOf(off), undefined);
+  const defaulted = await attachResolvedSources(addInsolvency(), noLookup);
+  assert.equal(codesOf(defaulted), undefined);
+
+  for (const active of [true, false]) {
+    const sent: EditOp[][] = [];
+    await proposeSequenceEdits({
+      rpc: async (_name, args) => {
+        sent.push(args.p_ops as EditOp[]);
+        return { data: { ok: true, actions: [], steps: [{ key: "x_insolvency" }], unexplained_removals: [], content_hash: "hash-1" }, error: null };
+      },
+      state: emptyEditState("seq-1", "ver-1", "hash-1"),
+      actAs: null,
+      vocabulary: { ...fallbackVocabulary(), insolvency_sources_active: active },
+      lookup: noLookup,
+      toolInput: { change_summary: "Leave out insolvent companies", ops: addInsolvency() },
+    });
+    const added = sent[0]?.find((op) => op.op === "add");
+    assert.ok(added, "add op reaches the dry run");
+    assert.deepEqual(codesOf([added]), active ? ["the_gazette", "companies_house_streaming_api"] : undefined);
+  }
 });
