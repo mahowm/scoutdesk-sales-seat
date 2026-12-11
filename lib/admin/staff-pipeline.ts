@@ -183,11 +183,46 @@ export function definitionForStaffSave(input: {
     return out;
   });
   return {
-    settings: { ...input.settings },
+    settings: withoutDanglingTriggers(input.settings, keys),
     internal_settings: { ...input.internalSettings },
     steps,
     ...(removals.length ? { removals: removals.map((item) => ({ key: item.key, reason: item.reason.trim() })) } : {}),
   };
+}
+
+/**
+ * Takes the entry for a removed step out of signal_chain.triggers, so the saved chain never points at a
+ * step that is not there. Only an object signal_chain is touched; a legacy array or no chain is left as it is.
+ */
+export function withoutTrigger(settings: Record<string, unknown>, stepKey: string): Record<string, unknown> {
+  const chain = record(settings.signal_chain);
+  if (!chain || !Array.isArray(chain.triggers)) return settings;
+  const triggers = chain.triggers.filter((item) => text(record(item)?.step_key) !== stepKey);
+  if (triggers.length === chain.triggers.length) return settings;
+  return { ...settings, signal_chain: { ...chain, triggers } };
+}
+
+/** Puts a step's trigger entry back from the saved settings (Undo on a removal). Nothing is added if there was none. */
+export function withTriggerRestored(settings: Record<string, unknown>, saved: Record<string, unknown>, stepKey: string): Record<string, unknown> {
+  const chain = record(settings.signal_chain);
+  if (!chain) return settings;
+  const original = triggerForStep(saved, stepKey);
+  if (!original) return settings;
+  const triggers = Array.isArray(chain.triggers) ? chain.triggers : [];
+  if (triggers.some((item) => text(record(item)?.step_key) === stepKey)) return settings;
+  return { ...settings, signal_chain: { ...chain, triggers: [...triggers, { ...original }] } };
+}
+
+/** The settings with any trigger entry for a step that is not in the save taken out. Same copy otherwise. */
+export function withoutDanglingTriggers(settings: Record<string, unknown>, stepKeys: Set<string>): Record<string, unknown> {
+  const chain = record(settings.signal_chain);
+  if (!chain || !Array.isArray(chain.triggers)) return { ...settings };
+  const triggers = chain.triggers.filter((item) => {
+    const key = text(record(item)?.step_key);
+    return !key || stepKeys.has(key);
+  });
+  if (triggers.length === chain.triggers.length) return { ...settings };
+  return { ...settings, signal_chain: { ...chain, triggers } };
 }
 
 export const REMOVAL_REASON_MIN = 5;

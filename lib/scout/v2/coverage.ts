@@ -336,9 +336,23 @@ const REASON_LABEL: Record<UncoveredStep["reason"], string> = {
   no_source: "no source",
 };
 
-export function coverageBannerText(coverage: ThinCoverage): { tone: "good" | "warn" | "danger"; text: string } {
+export function coverageBannerText(coverage: ThinCoverage, listCodes: string[] = []): { tone: "good" | "warn" | "danger"; text: string } {
   if (coverage.level === "good") return { tone: "good", text: "Coverage OK" };
   if (coverage.level === "none") {
+    const codes = listCodes.length ? ` (sector codes ${listCodes.join(", ")})` : "";
+    // The engine rates "none" when no step has a connected source. If the target list can start leads, say so.
+    if (coverage.list_spec_usable && coverage.fallback === "target_list") {
+      return {
+        tone: "warn",
+        text: `No buying moment is connected yet. Leads start from the target list${codes} only, until one is.`,
+      };
+    }
+    if (listCodes.length) {
+      return {
+        tone: "danger",
+        text: `No coverage. No buying moment is connected, and the target list${codes} is not being used to start leads. Nothing will reach this lead pipeline until a connector is fixed or the list is switched on.`,
+      };
+    }
     return {
       tone: "danger",
       text: "No coverage. The target list has no sector codes and no buying moment is connected. Nothing will reach this lead pipeline until the list or a connector is fixed.",
@@ -359,6 +373,10 @@ export function staffCoverageBanner(input: {
   snapshot: ThinCoverage | null;
   scoutNote?: string | null;
   insolvencySourcesActive?: boolean;
+  /** The target list's sector codes, so the banner never says there are none when there are. */
+  listCodes?: string[];
+  /** The saved match setting. A Scout note that says events only is dropped when the setting is something else. */
+  matchStrictness?: string | null;
 }): null | {
   tone: "good" | "warn" | "danger";
   text: string;
@@ -368,7 +386,7 @@ export function staffCoverageBanner(input: {
   const liveFigure = input.live && input.live !== "unknown" ? input.live : null;
   const figure = liveFigure ?? input.snapshot;
   if (!figure) return null;
-  const banner = coverageBannerText(figure);
+  const banner = coverageBannerText(figure, input.listCodes ?? []);
   let snapshotNote: string | null = null;
   if (liveFigure && input.snapshot && liveFigure.level !== input.snapshot.level) {
     const when = input.snapshot.computed_at
@@ -377,7 +395,9 @@ export function staffCoverageBanner(input: {
     snapshotNote = `When this was saved (${when}) the figure was ${input.snapshot.level}.`;
   }
   const inactive = input.insolvencySourcesActive === false ? "Insolvency sources are not yet active. They are not connected." : "";
-  const note = [text(input.scoutNote), inactive].filter(Boolean).join(" ") || null;
+  const scout = text(input.scoutNote);
+  const stale = /events[_ ]only/i.test(scout) && !!input.matchStrictness && input.matchStrictness !== "events_only";
+  const note = [scout && !stale ? `Scout's note when it saved this: ${scout}` : "", inactive].filter(Boolean).join(" ") || null;
   return { ...banner, note, snapshotNote };
 }
 
@@ -429,10 +449,10 @@ export function staffChoiceRows(settings: unknown, internal: unknown): StaffChoi
   const defaults = Array.isArray(bag.defaults_applied) ? bag.defaults_applied.filter((item): item is string => typeof item === "string") : [];
   const match = typeof pipeline.match_strictness === "string" ? pipeline.match_strictness : "signals_only";
   const matchValue: Record<string, string> = {
-    events_only: "Only when something has happened",
-    signals_only: "Fitting firms too, while the rest is set up",
-    open: "As many fitting firms as possible",
-    strict: "Staff only: wait until every step is ready",
+    events_only: "Events only: only when something has happened",
+    signals_only: "Signals only (default): fitting firms too, while the rest is set up",
+    open: "Open: as many fitting firms as possible",
+    strict: "Strict (staff only): wait until every step is ready",
   };
   const staffFlag = bag.staff_strict_preserved === true || match === "strict" ? "Staff set this. A Scout draft cannot replace it." : null;
   return [

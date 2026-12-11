@@ -37,7 +37,9 @@ import {
   removalReasonIssue,
   signalChainIssue,
   withConfirmingGate,
+  withoutTrigger,
   withTriggerEdit,
+  withTriggerRestored,
   reviewInternalSettings,
   reviewRawSettings,
   staffEditMode,
@@ -141,6 +143,8 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
   const [tasks, setTasks] = useState("");
   const [pauseReason, setPauseReason] = useState("");
   const [error, setError] = useState<string | null>(null);
+  /** Feedback for the edit and save buttons, shown next to them so it is never off screen. */
+  const [editNote, setEditNote] = useState<{ area: "edit" | "save" | "decision"; text: string } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const loadGen = useRef(0);
@@ -205,12 +209,13 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
         setTickedRemovals([]);
         setCanDecide(row.can_decide !== false);
         setOwn(row.is_own_submission === true);
-        setError(null);
       })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : "This review could not be opened."));
   }, [supabase, versionId]);
 
   useEffect(() => {
+    setError(null);
+    setEditNote(null);
     load();
   }, [load]);
 
@@ -241,6 +246,7 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
   async function saveDraft(send: boolean) {
     setBusy(true);
     setError(null);
+    setEditNote(null);
     try {
       const saved = asRecord(await staffSaveDraft(supabase, {
         sequenceId,
@@ -256,14 +262,14 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
       try {
         await staffSubmitForApproval(supabase, savedId, "Sent by admin");
       } catch (err) {
-        setError(`The draft was saved, but it was not sent for approval. ${err instanceof Error ? err.message : ""}`.trim());
+        setEditNote({ area: "save", text: `The draft was saved, but it was not sent for approval. ${err instanceof Error ? err.message : ""}`.trim() });
         if (savedId !== versionId) router.push(`/admin/lead-pipelines/${encodeURIComponent(savedId)}`);
         else void load();
         return;
       }
       goTo(savedId, "Sent for approval. You can approve it now.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "That was not saved.");
+      setEditNote({ area: "save", text: err instanceof Error ? err.message : "That was not saved." });
     } finally {
       setBusy(false);
     }
@@ -272,12 +278,13 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
   async function pullBackForEdits() {
     setBusy(true);
     setError(null);
+    setEditNote(null);
     try {
       const opened = await editBeforeApproving(staffCalls, { versionId, version: expectedVersion, sequenceId, definition: draftDefinition("explicit") });
       setConfirmPull(false);
       goTo(opened.versionId, "Pulled back for edits. Change it, then save and send it for approval.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "That could not be opened for edits.");
+      setEditNote({ area: "edit", text: err instanceof Error ? err.message : "That could not be opened for edits." });
       setConfirmPull(false);
       void load();
     } finally {
@@ -288,6 +295,7 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
   async function openNewDraft() {
     setBusy(true);
     setError(null);
+    setEditNote(null);
     try {
       const opened = await openDraftForEdit(staffCalls, {
         sequence: sequenceRaw,
@@ -298,7 +306,7 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
       });
       goTo(opened.versionId, opened.existing ? "This lead pipeline already has an open version. It is opened here." : "Draft opened. Change it, then save and send it for approval.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The draft could not be opened.");
+      setEditNote({ area: "edit", text: err instanceof Error ? err.message : "The draft could not be opened." });
     } finally {
       setBusy(false);
     }
@@ -307,6 +315,7 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
   function removeStep(key: string) {
     if (!savedSteps.some((step) => step.key === key)) {
       setSteps((current) => current.filter((step) => step.key !== key));
+      setRawSettings((current) => withoutTrigger(current, key));
       setEditedInternal((current) => {
         const next = { ...current };
         delete next[key];
@@ -317,15 +326,18 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
     setRemoving({ key, reason: "" });
   }
 
-  async function decide(action: () => Promise<unknown>, done: string) {
+  async function decide(action: () => Promise<unknown>, done: string, area: "top" | "decision" = "top") {
     setBusy(true);
     setError(null);
+    setEditNote(null);
     try {
       await action();
       setMessage(done);
       load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "That was not saved.");
+      const text = err instanceof Error ? err.message : "That was not saved.";
+      if (area === "decision") setEditNote({ area: "decision", text });
+      else setError(text);
     } finally {
       setBusy(false);
     }
@@ -364,6 +376,43 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
             <Button type="button" disabled={busy} onClick={() => void decide(() => staffResumeSequence(supabase, sequenceId, pauseReason), "Resumed.")}>Resume</Button>
           ) : null}
         </div>
+      ) : null}
+
+      {editMode !== "none" ? (
+        <section className="card grid gap-2 p-4" aria-label={editMode === "new_draft" ? "Edit lead pipeline" : editMode === "edit" ? "Edit draft" : "Edit before approving"}>
+          {editNote?.area === "edit" ? <div role="alert"><Notice tone="danger">{editNote.text}</Notice></div> : null}
+          {editMode === "edit_before_approving" ? (
+            confirmPull ? (
+              <>
+                <p className="text-sm">This pulls this version back into an editable draft and closes any open client Scout chat on it. You can then edit it, send it for approval and approve it.</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="button" disabled={busy} onClick={() => void pullBackForEdits()}>{busy ? "Opening…" : "Pull back and edit"}</Button>
+                  <Button type="button" variant="ghost" disabled={busy} onClick={() => setConfirmPull(false)}>Cancel</Button>
+                </div>
+              </>
+            ) : (
+              <div>
+                <Button type="button" variant="secondary" disabled={busy || !sequenceId} onClick={() => setConfirmPull(true)}>Edit before approving</Button>
+              </div>
+            )
+          ) : null}
+          {editMode === "new_draft" ? (
+            <>
+              <p className="text-sm text-muted">Opens an editable draft from this version, or the draft that is already open. The live version keeps running until the new one is approved.</p>
+              <div>
+                <Button type="button" disabled={busy || !sequenceId} onClick={() => void openNewDraft()}>{busy ? "Opening…" : newDraftLabel(status)}</Button>
+              </div>
+            </>
+          ) : null}
+          {editMode === "edit" ? (
+            <>
+              <p className="text-sm text-muted">This is a draft. Change it below, then save it or send it for approval.</p>
+              <div>
+                <Button type="button" variant="secondary" onClick={() => document.getElementById("edit-draft")?.scrollIntoView({ behavior: "smooth", block: "start" })}>Go to save and send</Button>
+              </div>
+            </>
+          ) : null}
+        </section>
       ) : null}
 
       <div className="flex items-center justify-between gap-3">
@@ -481,35 +530,8 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
         }}
       />
 
-      {editMode === "edit_before_approving" ? (
-        <section className="card grid gap-2 p-4" aria-label="Edit before approving">
-          {confirmPull ? (
-            <>
-              <p className="text-sm">This pulls this version back into an editable draft and closes any open client Scout chat on it. You can then edit it, send it for approval and approve it.</p>
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" disabled={busy} onClick={() => void pullBackForEdits()}>{busy ? "Opening…" : "Pull back and edit"}</Button>
-                <Button type="button" variant="ghost" disabled={busy} onClick={() => setConfirmPull(false)}>Cancel</Button>
-              </div>
-            </>
-          ) : (
-            <div>
-              <Button type="button" variant="secondary" disabled={busy || !sequenceId} onClick={() => setConfirmPull(true)}>Edit before approving</Button>
-            </div>
-          )}
-        </section>
-      ) : null}
-
-      {editMode === "new_draft" ? (
-        <section className="card grid gap-2 p-4" aria-label="Edit lead pipeline">
-          <p className="text-sm text-muted">Opens an editable draft from this version, or the draft that is already open. The live version keeps running until the new one is approved.</p>
-          <div>
-            <Button type="button" disabled={busy || !sequenceId} onClick={() => void openNewDraft()}>{busy ? "Opening…" : newDraftLabel(status)}</Button>
-          </div>
-        </section>
-      ) : null}
-
       {mayEdit ? (
-        <section className="grid gap-3">
+        <section id="edit-draft" className="grid scroll-mt-4 gap-3">
           <h2 className="font-serif text-2xl">Edit draft</h2>
           <StepEditor steps={steps} disabled={busy} onChange={(next) => setSteps(asStaffSteps(next))} onRemove={removeStep} />
           {removing ? (
@@ -528,6 +550,7 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
                   disabled={busy || removalReasonIssue(removing.reason) !== null}
                   onClick={() => {
                     setSteps((current) => current.filter((step) => step.key !== removing.key));
+                    setRawSettings((current) => withoutTrigger(current, removing.key));
                     setRemovals((current) => [...current.filter((item) => item.key !== removing.key), { key: removing.key, reason: removing.reason.trim() }]);
                     setRemoving(null);
                   }}
@@ -551,6 +574,7 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
                       onClick={() => {
                         setRemovals((current) => current.filter((row) => row.key !== item.key));
                         if (original) setSteps((current) => current.some((step) => step.key === item.key) ? current : [...current, original]);
+                        setRawSettings((current) => withTriggerRestored(current, savedSettings, item.key));
                       }}
                     >
                       Undo
@@ -561,6 +585,7 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
             </ul>
           ) : null}
           {saveIssue ? <Notice tone="danger">{saveIssue}</Notice> : null}
+          {editNote?.area === "save" ? <div role="alert"><Notice tone="danger">{editNote.text}</Notice></div> : null}
           <div className="flex flex-wrap gap-2">
             <Button type="button" variant="secondary" disabled={busy || !dirty || !sequenceId || saveIssue !== null} onClick={() => void saveDraft(false)}>
               Save draft
@@ -603,6 +628,7 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
               onToggle={(id) => setTickedRemovals((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id])}
             />
           ) : null}
+          {editNote?.area === "decision" ? <div role="alert"><Notice tone="danger">{editNote.text}</Notice></div> : null}
           <div className="flex flex-wrap gap-2">
             <Button type="button" disabled={busy || !removalsAcknowledged(stepDiff.removals, tickedRemovals)} onClick={() => void decide(() => adminApproveSequence(supabase, {
               versionId,
@@ -610,14 +636,14 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
               liveBy: liveBy || null,
               setupTasks: setupTasks(tasks) ?? null,
               acknowledgeRemovals: stepDiff.removals.length > 0 ? stepDiff.removals.map((item) => item.id) : undefined,
-            }), "Approved. This version is live.")}
+            }), "Approved. This version is live.", "decision")}
             >
               Approve and go live
             </Button>
-            <Button type="button" variant="secondary" disabled={busy || reviewDecisionIssue({ action: "changes", reason, note }) !== null} onClick={() => void decide(() => adminRequestChanges(supabase, { versionId, note: note.trim(), stepKey: stepKey || null, reason }), "Sent back for changes.")}>
+            <Button type="button" variant="secondary" disabled={busy || reviewDecisionIssue({ action: "changes", reason, note }) !== null} onClick={() => void decide(() => adminRequestChanges(supabase, { versionId, note: note.trim(), stepKey: stepKey || null, reason }), "Sent back for changes.", "decision")}>
               Ask for changes
             </Button>
-            <Button type="button" variant="danger" disabled={busy || reviewDecisionIssue({ action: "reject", reason, note }) !== null} onClick={() => void decide(() => adminRejectSequence(supabase, { versionId, reason, note: note.trim() }), "Rejected.")}>
+            <Button type="button" variant="danger" disabled={busy || reviewDecisionIssue({ action: "reject", reason, note }) !== null} onClick={() => void decide(() => adminRejectSequence(supabase, { versionId, reason, note: note.trim() }), "Rejected.", "decision")}>
               Reject
             </Button>
           </div>
@@ -657,6 +683,12 @@ function PipelineStaffSummary({
     snapshot,
     scoutNote: typeof note === "string" ? note : null,
     insolvencySourcesActive,
+    listCodes: Array.isArray((rules?.list_spec as Record<string, unknown> | undefined)?.sic_prefixes)
+      ? ((rules?.list_spec as Record<string, unknown>).sic_prefixes as unknown[]).filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      : [],
+    matchStrictness: hasChoices && typeof (settings.pipeline_settings as Record<string, unknown>).match_strictness === "string"
+      ? (settings.pipeline_settings as Record<string, unknown>).match_strictness as string
+      : null,
   });
   if (!banner && rows.length === 0 && list.length === 0 && insolvencySourcesActive) return null;
   return (
