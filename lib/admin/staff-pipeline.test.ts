@@ -38,6 +38,9 @@ import {
   stepRole,
   withConfirmingGate,
   withTriggerEdit,
+  withoutDanglingTriggers,
+  withoutTrigger,
+  withTriggerRestored,
   type StaffDraftCalls,
 } from "@/lib/admin/staff-pipeline";
 
@@ -496,4 +499,63 @@ test("client screens import no admin modules", () => {
     assert.equal(source.includes("staff-pipeline"), false, file);
     assert.equal(source.includes("staff-setup"), false, file);
   }
+});
+
+const chainSettings = (): Record<string, unknown> => ({
+  start_mode: "event_led",
+  signal_chain: {
+    window_days: 30,
+    require_confirming: false,
+    triggers: [
+      { step_key: "s_a", role: "main", why_now: { angle: "New licence" } },
+      { step_key: "s_b", role: "main" },
+      { step_key: "x_insolvency", role: "suppressor" },
+    ],
+  },
+});
+
+test("removing a signal step takes its entry out of signal_chain.triggers, and Undo puts it back", () => {
+  const saved = chainSettings();
+  const removed = withoutTrigger(saved, "s_b");
+  assert.deepEqual(chainTriggers(removed).map((item) => item.step_key), ["s_a", "x_insolvency"]);
+  assert.equal(chainTriggers(saved).length, 3, "the original settings are not changed");
+  assert.equal(withoutTrigger(saved, "s_missing"), saved);
+  const back = withTriggerRestored(removed, saved, "s_b");
+  assert.deepEqual(chainTriggers(back).map((item) => item.step_key), ["s_a", "x_insolvency", "s_b"]);
+  assert.equal(withTriggerRestored(back, saved, "s_b"), back, "no second copy");
+  assert.equal(withTriggerRestored(removed, saved, "s_none"), removed);
+  const legacy = { signal_chain: [{ step_key: "s_a", role: "main" }] };
+  assert.equal(withoutTrigger(legacy, "s_a"), legacy);
+  assert.equal(withTriggerRestored(legacy, legacy, "s_a"), legacy);
+});
+
+test("a staff save never sends a trigger for a step that is not in the save", () => {
+  const steps = parseStaffSteps([
+    { key: "s_a", lane: "buying_moments", type: "signal", client_label: "A", internal: { role: "main" } },
+    { key: "x_insolvency", lane: "buying_moments", type: "signal", client_label: "Insolvency", internal: { role: "suppressor" } },
+  ]);
+  const settings = chainSettings();
+  const definition = definitionForStaffSave({ steps, settings, internalSettings: {}, mode: "explicit", removals: [{ key: "s_b", reason: "Not needed any more" }] });
+  const sent = definition.settings as Record<string, unknown>;
+  assert.deepEqual(chainTriggers(sent).map((item) => item.step_key), ["s_a", "x_insolvency"]);
+  assert.deepEqual(definition.removals, [{ key: "s_b", reason: "Not needed any more" }]);
+  assert.equal(chainTriggers(settings).length, 3, "the settings on screen are not changed");
+  const kept = withoutDanglingTriggers(settings, new Set(["s_a", "s_b", "x_insolvency"]));
+  assert.equal(chainTriggers(kept).length, 3);
+  assert.equal((kept.signal_chain as Record<string, unknown>).window_days, 30);
+  assert.deepEqual(withoutDanglingTriggers({ start_mode: "audience_led" }, new Set()), { start_mode: "audience_led" });
+});
+
+test("an audience-led pipeline awaiting approval can be pulled back with its whole definition", () => {
+  const settings = { start_mode: "audience_led", signal_chain: { triggers: [{ role: "suppressor", why_now: null, step_key: "x_insolvency" }], window_days: 90 } };
+  const steps = parseStaffSteps([
+    { key: "w_audience", lane: "buying_moments", type: "watchlist", sources: [], position: 1, client_label: "TUPE advisers", client_settings: { summary: "TUPE advisers" }, internal: { audience: { max_size: "no limit", sic_prefixes: ["6910", "7022"] } } },
+    { key: "x_insolvency", lane: "buying_moments", type: "signal", sources: [], position: 2, client_label: "Leave out companies in insolvency", client_settings: {}, internal: { role: "suppressor" } },
+  ]);
+  assert.equal(staffEditMode({ canEdit: true, versionStatus: "awaiting_approval", sequenceStatus: "awaiting_approval" }), "edit_before_approving");
+  const definition = definitionForStaffSave({ steps, settings, internalSettings: { coverage: { level: "thin" } }, mode: "explicit" });
+  const sent = definition.steps as Array<Record<string, unknown>>;
+  assert.deepEqual(sent.map((step) => step.key), ["w_audience", "x_insolvency"]);
+  assert.deepEqual((sent[0].internal as Record<string, unknown>).audience, { max_size: "no limit", sic_prefixes: ["6910", "7022"] });
+  assert.deepEqual(chainTriggers(definition.settings as Record<string, unknown>).map((item) => item.step_key), ["x_insolvency"]);
 });
