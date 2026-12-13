@@ -1,4 +1,428 @@
-[... earlier output omitted: 425 lines, 24572 characters dropped from the start ...]
+import assert from "node:assert/strict";
+import test from "node:test";
+import { triggerReference } from "@/lib/scout/prompt";
+import { SCOUT_INTRO } from "@/lib/scout/suggestions";
+import { guardClientText } from "@/lib/scout/vendor-redact";
+import { homeworkVisible, openingHold, resolvePlaybook, scoutPlaybook, transcriptEdition, V2_LOCKED_INTRO, V2_OPENING_CHIPS, V2_SAVED_LINE, v2OpeningMessage } from "@/lib/scout/v2/playbook";
+import { buildV2SystemPrompt } from "@/lib/scout/v2/prompt";
+import { countedSearch, homeworkIsFresh, homeworkMemoryFrom } from "@/lib/scout/v2/homework";
+import { memoryStore } from "@/lib/scout/idempotency";
+import { runScoutTurn } from "@/lib/scout/turn";
+import { connectorRegistryArgs, connectorStatusArgs, connectorStatusIssue, parseConnectorRegistry, parseSignalGaps, signalGapArgs } from "@/lib/scout/v2/registry";
+import { reviewDecisionIssue } from "@/lib/scout/v2/review";
+import { runEval, shortlistKeepsUnconnected } from "@/lib/scout/v2/eval";
+import { clientSetupLine, SETTING_UP_LINE, staffBuildBadge, staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
+import { capRefusalNote, industryShortlist, resolveSignalIds, searchCapReached, searchSignals } from "@/lib/scout/v2/signals";
+import { alignHandoff, applySignalResolution, clientVisibleStep, coerceInternalSettings, contactOrderRejected, dedupeStepSources, handoffSaveIssue, jsonValueType, logRejectedInternalField, placeContactsAfterQualify, saveIssueForModel, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
+import { droppedStepKeys, EDIT_SAVE_REFUSED_LINE, retainPipelineName, saveEditDraft } from "@/lib/scout/edit-save";
+import { executeScoutJob, jobKey, readScoutJob } from "@/lib/scout/jobs";
+import { V2_TOOLS } from "@/lib/scout/v2/tools";
+import { SUBMIT_FAILED_AUDIENCE_SIZE_LINE, SUBMIT_FAILED_LINE } from "@/lib/scout/submit-failure";
+import { resetReportDedupe } from "@/lib/errors/report";
+import { laneLabel, stepTypeLabel } from "@/lib/sequences/model";
+
+test("a new v2 chat uses the locked intro once and an in-flight v1 chat stays on v1", () => {
+  assert.equal(scoutPlaybook({}), "v1");
+  assert.equal(scoutPlaybook({ SCOUT_PLAYBOOK: "v2" }), "v2");
+  assert.equal(resolvePlaybook({ flag: "v1", sticky: null, hasPriorAssistant: false }), "v1");
+  assert.equal(resolvePlaybook({ flag: "v1", sticky: "v2", hasPriorAssistant: true }), "v1");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: "v1", hasPriorAssistant: true }), "v1");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: null, hasPriorAssistant: true }), "v1");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: null, hasPriorAssistant: false }), "v2");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: "v2", hasPriorAssistant: true }), "v2");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: null, hasPriorAssistant: true, transcript: "v2" }), "v2");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: "v2", hasPriorAssistant: true, transcript: "v1" }), "v1");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: "v1", hasPriorAssistant: true, transcript: "v1", session: { purpose: "edit_sequence", playbookVersion: 2 } }), "v2");
+  assert.equal(resolvePlaybook({ flag: "v1", sticky: "v1", hasPriorAssistant: true, transcript: "v1", session: { purpose: "edit_sequence", playbookVersion: 1 } }), "v2");
+  assert.equal(resolvePlaybook({ flag: "v1", sticky: null, hasPriorAssistant: true, transcript: "v1", session: { purpose: "new_sequence", playbookVersion: 2 } }), "v2");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: "v2", hasPriorAssistant: true, transcript: "v2", session: { purpose: "new_sequence", playbookVersion: 1 } }), "v1");
+  assert.equal(resolvePlaybook({ flag: "v2", sticky: null, hasPriorAssistant: true, transcript: "v1", session: { purpose: "new_sequence", playbookVersion: null } }), "v1");
+  assert.equal(transcriptEdition([{ role: "assistant", content: V2_LOCKED_INTRO }]), "v2");
+  assert.equal(transcriptEdition([{ role: "assistant", content: "Who is your ideal client?" }]), "v1");
+  assert.equal(transcriptEdition([]), null);
+  assert.equal(V2_LOCKED_INTRO.includes("signals we can track"), false);
+  assert.equal(v2OpeningMessage(), `${V2_LOCKED_INTRO}\n\nAre you ready to start?`);
+  assert.deepEqual([...V2_OPENING_CHIPS], ["Yes, let's go", "What will we cover?", "Not just now"]);
+  assert.equal(openingHold("Yes, let's go"), null);
+  assert.match(openingHold("What will we cover?")?.reply || "", /Are you ready to start\?/);
+  assert.equal((openingHold("Not just now")?.reply || "").includes("best customers"), false);
+  assert.equal((openingHold("Not just now")?.reply || "").includes("Have I got that right"), false);
+  assert.deepEqual(openingHold("Not just now")?.suggestions, []);
+  assert.equal(SCOUT_INTRO.includes(V2_LOCKED_INTRO), false);
+  const labels = triggerReference().map((item) => item.client_label);
+  assert.equal(labels.includes("Finance up for renewal"), false);
+  assert.equal(labels.includes("Hiring"), true);
+});
+
+test("the v2 prompt fills every placeholder and keeps a not-connected planning row", () => {
+  const rows = [
+    { signal_id: "sig_1", name: "Award", client_label: "New contract won", detects: "An award notice", roles: ["trigger"], lane: "buying_moments", coverage: { regions: ["UK"], note: null }, freshness: { cadence: "daily", lag_days: 1 }, source_type_id: "contract_awards", connection_status: "connected", weight: 0.4 },
+    { signal_id: "sig_plan", name: "Planning", client_label: "Planning approved", detects: "A planning decision", roles: ["trigger"], lane: "buying_moments", coverage: { regions: ["England"], note: null }, freshness: { cadence: "weekly", lag_days: 7 }, source_type_id: "planning_decisions", connection_status: "not_connected", weight: 0.9 },
+  ];
+  const prompt = buildV2SystemPrompt({
+    context: { client: { name: "Ada", website: "https://ada.example", area: "Leeds" } },
+    websiteSummary: "",
+    memory: "",
+    draft: null,
+    shortlist: rows,
+    callRequest: false,
+  });
+  assert.equal(/\{\{[a-z0-9_]+\}\}/i.test(prompt), false);
+  assert.equal(prompt.includes("{{trigger_library}}"), false);
+  assert.equal(prompt.includes("{{filter_library}}"), false);
+  assert.match(prompt, /Ada/);
+  assert.match(prompt, /New contract won/);
+  assert.match(prompt, /planning_decisions/);
+  assert.match(prompt, /not_connected/);
+  assert.equal(prompt.includes("availability"), false);
+  assert.equal(industryShortlist(rows)[0].signal_id, "sig_plan");
+  assert.equal(industryShortlist(rows)[0].connection_status, "not_connected");
+  assert.equal(shortlistKeepsUnconnected(), true);
+  assert.equal(industryShortlist(Array.from({ length: 20 }, (_, index) => ({
+    signal_id: `sig_${index}`,
+    name: `Signal ${index}`,
+    client_label: `Moment ${index}`,
+    detects: "A dated change",
+    roles: ["trigger"],
+    lane: "buying_moments",
+    coverage: { regions: [], note: null },
+    freshness: { cadence: "daily", lag_days: null },
+    source_type_id: "company_filings",
+    connection_status: "not_connected",
+    weight: null,
+  }))).length, 15);
+});
+
+test("search_signals refuses a fifth call and does not show connection status to the client", async () => {
+  assert.equal(searchCapReached(4), true);
+  const calls: string[] = [];
+  const outcome = await searchSignals({
+    supabase: { schema: () => ({ rpc: async (name: string) => { calls.push(name); return { data: null, error: null }; } }) } as never,
+    callsSoFar: 4,
+    query: "new care home opening",
+  });
+  assert.equal(outcome.calledRpc, false);
+  assert.match(String(outcome.forModel.note), /cap reached/i);
+  assert.equal(calls.length, 0);
+  const capped = await searchSignals({
+    supabase: {
+      schema: () => ({
+        rpc: async () => ({ data: { refused: "session_cap", results: [], note: "no close match" }, error: null }),
+      }),
+    } as never,
+    clientId: "client-1",
+    sessionId: "session-1",
+    callsSoFar: 1,
+    query: "new care home opening",
+  });
+  assert.match(String(capped.forModel.note), /cap reached/i);
+  assert.equal(String(capped.forModel.note).includes("no close match"), false);
+  assert.equal(capRefusalNote({ note: "session cap reached" }, "research"), "Research cap reached. Do not call research_company again in this conversation.");
+  const missing = await searchSignals({
+    supabase: {
+      schema: () => ({
+        rpc: async () => ({ data: null, error: { code: "PGRST202", message: "Could not find the function sales.scout_search_signals" } }),
+      }),
+    } as never,
+    clientId: "client-1",
+    callsSoFar: 0,
+    query: "contractor just won a big job",
+  });
+  assert.equal(missing.calledRpc, false);
+  assert.match(String(missing.forModel.note), /not available yet/);
+  const seen: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const found = await searchSignals({
+    supabase: {
+      schema: () => ({
+        rpc: async (name: string, args: Record<string, unknown>) => {
+          seen.push({ name, args });
+          return {
+            data: {
+              results: [{
+                signal_id: "sig_award",
+                name: "Award",
+                client_label: "New contract won",
+                detects: "An award",
+                roles: ["trigger"],
+                lane: "buying_moments",
+                coverage: { regions: ["UK"], note: null },
+                freshness: { cadence: "daily", lag_days: 1 },
+                source_type_id: "contract_awards",
+                connection_status: "not_connected",
+                directory_codes: ["dir:contracts_finder"],
+                connectors: ["contracts"],
+                weight: 0.8,
+              }],
+              total_matches: 1,
+            },
+            error: null,
+          };
+        },
+      }),
+    } as never,
+    clientId: "client-1",
+    sessionId: "session-1",
+    actAs: "act-1",
+    callsSoFar: 0,
+    query: "contractor just won a big job",
+  });
+  assert.equal(seen[0]?.name, "scout_search_signals");
+  assert.equal(seen[0]?.args.p_client_id, "client-1");
+  assert.equal(seen[0]?.args.p_session_id, "session-1");
+  assert.equal(seen[0]?.args.p_act_as_session, "act-1");
+  const results = found.forModel.results as Array<{ signal_id: string }>;
+  assert.equal(results[0].signal_id, "sig_award");
+  const rawHit = (found.forModel.results as Array<Record<string, unknown>>)[0];
+  assert.equal(rawHit.connection_status, "not_connected");
+  assert.equal("availability" in rawHit, false);
+  assert.equal("directory_codes" in rawHit, false);
+  assert.equal("connectors" in rawHit, false);
+  const shown = guardClientText("The connection_status is not_connected.");
+  assert.equal(/connection_status|not_connected/i.test(shown.text), false);
+});
+
+test("one sequence is saved, a watchlist stays friendly, and an event-led draft needs no start mode", () => {
+  assert.equal(submitCountIssue(2), "Exactly one lead pipeline per call.");
+  assert.equal(submitCountIssue(1), null);
+  const watchlist = {
+    type: "watchlist",
+    client_label: "Care providers to watch",
+    client_settings: { summary: "Ltd care providers in Yorkshire with 20 or more staff" },
+    internal: { audience: { description: "internal" }, signal_ids: ["sig_1"] },
+  };
+  assert.equal(clientVisibleStep(watchlist), "Ltd care providers in Yorkshire with 20 or more staff");
+  assert.equal(clientVisibleStep(watchlist).includes("internal"), false);
+  const saved = applySignalResolution({ steps: [watchlist] }, {
+    available: true,
+    byId: { sig_1: { source_refs: ["src_cqc"] } },
+  });
+  const steps = saved.steps as Array<{ internal: { directory_codes: string[] } }>;
+  assert.deepEqual(steps[0].internal.directory_codes, ["src_cqc"]);
+  const unresolved = applySignalResolution({ steps: [watchlist] }, { available: false, byId: {} });
+  assert.equal(JSON.stringify(unresolved).includes("src_cqc"), false);
+  assert.equal(stepTypeLabel("watchlist"), "Watchlist");
+  assert.equal(stepTypeLabel("not_a_type"), "not a type");
+  assert.equal(laneLabel("buying_moments", "audience_led"), "Who we watch, and when");
+  assert.equal(laneLabel("buying_moments", "event_led"), "Buying moments");
+  assert.equal(laneLabel("buying_moments", null), "Buying moments");
+  assert.equal(V2_SAVED_LINE, "I've sent it to the ScoutDesk team. They check every lead pipeline before anything runs.");
+  assert.equal(homeworkVisible({ phase: "homework", status: "running" }), true);
+  assert.equal(homeworkVisible({ phase: "homework", status: "running", reply: "Doing some homework on your business…" }), true);
+  assert.equal(homeworkVisible({ phase: "homework", status: "running", reply: "What's Qualintro's website address?" }), false);
+  assert.equal(homeworkVisible({ phase: "homework", status: "done", reply: "What's Qualintro's website address?" }), false);
+  assert.equal(homeworkVisible({ phase: "thinking", status: "running" }), false);
+  const prompt = buildV2SystemPrompt({ context: { client: { name: "North" } }, websiteSummary: "Vans." });
+  assert.match(prompt, /direct answer to the question|answer to that question/);
+  assert.match(prompt, /I'll add more/);
+  assert.match(prompt, /client's own words/);
+  assert.match(prompt, /Change them \(`set_meta`\) only when the client asks to rename the lead pipeline and says the new name/);
+  assert.match(prompt, /UK B2B firms/);
+  assert.equal(prompt.includes("Tell me more"), false);
+  assert.match(prompt, /ScoutDesk/);
+  assert.equal(prompt.includes("Scout Desk"), false);
+  assert.match(prompt, /Are you ready to start\?/);
+  assert.match(prompt, /What will we cover\?/);
+  assert.match(prompt, /Not just now/);
+  assert.match(prompt, /Move 1 runs on the next turn/);
+  assert.match(prompt, /Have I got that right, and who are two or three of your best customers\?/);
+  assert.match(prompt, /\["Yes, that's us","Close, but…","Not really"\]/);
+  assert.match(prompt, /What do you sell, and who are two or three of your best customers\? A website address is a help if you have one\./);
+  assert.match(prompt, /\["I'll paste the website","I'll describe it","We don't have a site"\]/);
+  assert.match(prompt, /shown: true/);
+  assert.equal(prompt.split(V2_LOCKED_INTRO).length - 1, 1);
+  const audience = alignHandoff({
+    settings: { start_mode: "audience_led", watchlist_action: "wait_for_signal" },
+    steps: [{ type: "watchlist", lane: "good_fit", client_label: "Care providers", client_settings: { summary: "Yorkshire care providers" }, internal: { audience: { description: "Ltd care providers" } } }],
+  });
+  assert.equal(audience.error, null);
+  assert.equal((audience.sequence.steps as Array<{ lane: string }>)[0].lane, "buying_moments");
+  assert.equal(alignHandoff({ settings: {}, steps: [{ type: "signal", client_label: "Hiring" }] }).error, null);
+  const marked = alignHandoff({
+    settings: { start_mode: "event_led" },
+    steps: [
+      { key: "b_cert", type: "signal", lane: "buying_moments", client_label: "Cyber certificate" },
+      { type: "signal", lane: "buying_moments", client_label: "Company in insolvency" },
+      { type: "signal", lane: "buying_moments", client_label: "Companies entering administration" },
+      { key: "g_co", type: "company_check", lane: "get_to_know_them", client_label: "Check the company" },
+      { key: "x_dissolved", type: "signal", lane: "buying_moments", client_label: "Skip" },
+      { key: "s_hold", type: "signal", lane: "suppressor", client_label: "Hold" },
+      { key: "b_status", type: "signal", lane: "buying_moments", role: "trigger", client_label: "Company in insolvency" },
+    ],
+  });
+  const markedSteps = marked.sequence.steps as Array<{ role?: string; client_label?: string; key?: string }>;
+  assert.equal(markedSteps[0].role, undefined);
+  assert.equal(markedSteps[1].role, undefined);
+  assert.equal(markedSteps[1].client_label, "Company in insolvency");
+  assert.equal(markedSteps[2].role, undefined);
+  assert.equal(markedSteps[2].client_label, "Companies entering administration");
+  assert.equal(markedSteps[3].role, undefined);
+  assert.equal(markedSteps[4].role, "suppressor");
+  assert.equal(markedSteps[4].client_label, "Skip");
+  assert.equal(markedSteps[5].role, "suppressor");
+  assert.equal(markedSteps[6].role, "trigger");
+  assert.equal(markedSteps[6].client_label, "Company in insolvency");
+  assert.match(alignHandoff({ settings: { start_mode: "soon" }, steps: [] }).error || "", /start_mode/);
+  assert.match(String(V2_TOOLS.find((tool) => tool.name === "submit_sequences")?.description), /watchlist/);
+  assert.deepEqual(V2_TOOLS.map((tool) => tool.name), ["search_signals", "update_draft", "set_industry", "submit_sequences", "propose_memory_update", "confirm_memory_update", "research_company"]);
+});
+
+test("a typical v2 handoff coerces source notes and copies source refs before save", async () => {
+  const handoff = {
+    name: "Care providers",
+    client_label: "New care locations",
+    audience_summary: "Ltd care providers in Yorkshire",
+    settings: { start_mode: "event_led", tone: { voice: "plain" } },
+    internal_settings: {
+      source_notes: "Planning is not connected yet.",
+      readiness: "Check the care register.",
+      scout_rationale: "A new location means they are hiring.",
+      open_questions: "Confirm the area.",
+    },
+    steps: [{
+      key: "s_location",
+      lane: "buying_moments",
+      type: "signal",
+      client_label: "New care location",
+      client_settings: { region: "Yorkshire" },
+      internal: { signal_ids: ["sig_plan"] },
+    }],
+  };
+  const aligned = alignHandoff(handoff);
+  assert.equal(aligned.error, null);
+  const notes = (aligned.sequence.internal_settings as { source_notes: { note: string }; readiness: { note: string }; open_questions: string[] }).source_notes;
+  assert.deepEqual(notes, { note: "Planning is not connected yet." });
+  const resolved = await resolveSignalIds({
+    supabase: {
+      schema: () => ({
+        rpc: async () => ({ data: [{ signal_id: "sig_plan", source_refs: ["src_cqc"] }], error: null }),
+      }),
+    } as never,
+    clientId: "client-1",
+  }, signalIdsIn(aligned.sequence));
+  const saved = applySignalResolution(aligned.sequence, resolved);
+  const step = (saved.steps as Array<{ internal: { directory_codes: string[] } }>)[0];
+  assert.deepEqual(step.internal.directory_codes, ["src_cqc"]);
+  assert.equal(handoffSaveIssue(saved), null);
+  assert.equal(handoffSaveIssue({ internal_settings: { source_notes: "still a string" } }), "internal_settings.source_notes must be a JSON object or array.");
+  const secret = 424242;
+  const coerced = coerceInternalSettings({
+    source_notes: secret,
+    readiness: false,
+    scout_rationale: "Hiring.",
+    open_questions: "Which towns?",
+    gone: undefined,
+    kept: { already: true },
+  }) as Record<string, unknown>;
+  assert.deepEqual(coerced.source_notes, { note: "424242" });
+  assert.deepEqual(coerced.readiness, { note: "false" });
+  assert.deepEqual(coerced.scout_rationale, { note: "Hiring." });
+  assert.deepEqual(coerced.open_questions, ["Which towns?"]);
+  assert.equal("gone" in coerced, false);
+  assert.deepEqual(coerced.kept, { already: true });
+  assert.equal(handoffSaveIssue({ internal_settings: coerced }), null);
+  assert.equal(handoffSaveIssue({ internal_settings: { readiness: secret } }), "internal_settings.readiness must be a JSON object.");
+  assert.equal(handoffSaveIssue({ internal_settings: { readiness: ["s1"] } }), "internal_settings.readiness must be a JSON object.");
+  assert.equal(handoffSaveIssue({ internal_settings: { source_notes: ["one note"] } }), null);
+  assert.equal(handoffSaveIssue({ internal_settings: { scout_rationale: ["because"] } }), null);
+  assert.deepEqual(coerceInternalSettings({ readiness: ["s1", "s2"], source_notes: ["kept"], scout_rationale: [{ note: "kept" }] }), {
+    readiness: { items: ["s1", "s2"] },
+    source_notes: ["kept"],
+    scout_rationale: [{ note: "kept" }],
+  });
+  assert.equal(saveIssueForModel("internal_settings.readiness must be a JSON object"), "Fix before saving: internal_settings.readiness must be a JSON object");
+  assert.equal(jsonValueType(secret), "number");
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = ((line?: unknown) => {
+    if (typeof line === "string") lines.push(line);
+  }) as typeof console.error;
+  try {
+    logRejectedInternalField({ internal_settings: { source_notes: secret } }, "internal_settings.source_notes must be a JSON object or array");
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(lines, ["internal_settings.source_notes type=number"]);
+  assert.equal(lines.join(" ").includes(String(secret)), false);
+  const calls: string[] = [];
+  const logged: string[] = [];
+  console.error = ((line?: unknown) => {
+    if (typeof line === "string") logged.push(line);
+  }) as typeof console.error;
+  let blocked: { error: string | null };
+  let shaped: { error: string | null };
+  try {
+    blocked = await saveEditDraft(async (name) => {
+      calls.push(name);
+      return { data: null, error: null };
+    }, {
+      entry: { internal_settings: { source_notes: secret } },
+      sequenceId: "seq-1",
+      expectedVersion: 2,
+      versionId: "ver-2",
+      actAs: null,
+      reload: async () => null,
+    });
+    shaped = await saveEditDraft(async (name) => {
+      calls.push(name);
+      return { data: null, error: { code: "22023", message: "internal_settings.source_notes must be a JSON object or array" } };
+    }, {
+      entry: { internal_settings: { source_notes: { note: "already an object" } } },
+      sequenceId: "seq-1",
+      expectedVersion: 2,
+      versionId: "ver-2",
+      actAs: null,
+      reload: async () => null,
+    });
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(calls, ["save_sequence_draft"]);
+  assert.equal(blocked.error, "internal_settings.source_notes must be a JSON object or array.");
+  assert.equal(saveIssueForModel(blocked.error || ""), "Fix before saving: internal_settings.source_notes must be a JSON object or array.");
+  assert.equal(saveIssueForModel(shaped.error || ""), "Fix before saving: internal_settings.source_notes must be a JSON object or array");
+  assert.deepEqual(logged, ["internal_settings.source_notes type=number", "internal_settings.source_notes type=object"]);
+  assert.equal(logged.join(" ").includes(String(secret)), false);
+  assert.equal(logged.join(" ").includes("already an object"), false);
+});
+
+test("an edit keeps the lead pipeline name unless the client says the new one", async () => {
+  const stored = { name: "Care homes needing a new cleaning service", clientLabel: "Care homes needing a new cleaning service" };
+  const renamed = { name: "Care homes after a poor inspection", client_label: "Care homes after a poor inspection" };
+  assert.equal(retainPipelineName(renamed, stored, "Yes, send that").client_label, stored.clientLabel);
+  assert.equal(retainPipelineName(renamed, stored, "Please rename it to Care homes after a poor inspection").client_label, renamed.client_label);
+  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const supabase = {
+    schema: () => ({
+      rpc: async (name: string, args: Record<string, unknown> = {}) => {
+        calls.push({ name, args });
+        if (name === "get_my_profile") return { data: { memberships: [{ client_id: "c1" }] }, error: null };
+        if (name === "scout_get_context") {
+          return {
+            data: {
+              client: { website: null },
+              purpose: "edit_sequence",
+              pipeline_context: {
+                sequence: { sequence_id: "seq-1", name: stored.name, client_label: stored.clientLabel },
+                structure: { latest: { version: 2, version_id: "ver-2" } },
+              },
+              history: { messages: [{ message_id: 1, role: "user", content: "Yes, send that", suggestions: null, client_msg_id: "22222222-2222-4222-8222-222222222222" }], has_more: false },
+            },
+            error: null,
+          };
+        }
+        if (name === "save_sequence_draft") return { data: { version_id: "ver-3", ref: "SEQ-1" }, error: null };
+        if (name === "submit_sequence_for_approval") return { data: { applied: true }, error: null };
+        return { data: null, error: null };
+      },
+    }),
+  } as never;
+  const shared = {
+    supabase,
+    userId: "rename-user",
+    skipRateLimit: true,
+    env: { SCOUT_PLAYBOOK: "v2", SCOUT_HISTORY_ENABLED: "true", SCOUT_LLM_API_KEY: "test-key", SCOUT_LLM_PROVIDER: "anthropic" },
+    body: { messages: [], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
+  };
   await runScoutTurn({
     ...shared,
     fetchImpl: async () => new Response(JSON.stringify({
