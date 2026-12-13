@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { CompanyCheckCard, CompanyMatchHeader, CompanyMatchSettings } from "@/components/admin/company-checks";
+import { adminResolveCompanyReview } from "@/lib/admin/api";
 import {
   adminCompanyMatchScores,
   adminCompanyMatchSummary,
@@ -13,6 +14,15 @@ import {
 } from "@/lib/admin/company-match-api";
 import {
   COMPANY_MATCH_SCORE_LIMIT,
+  bestCandidateNumber,
+  chNumberIssue,
+  foundCompanies,
+  leadSide,
+  matchAction,
+  normaliseChNumber,
+  reasonPhrase,
+  resolveInput,
+  resolvedMessage,
   agreementLine,
   companyCheckDomId,
   companyMatchErrorMessage,
@@ -194,8 +204,9 @@ test("a check renders the reason and signal labels as text, with the proposed nu
   assert.match(html, /name matches exactly/);
   assert.match(html, /company is dissolved/);
   assert.match(html, /no website to compare/);
-  assert.match(html, /Score 90/);
-  assert.match(html, /Proposed/);
+  assert.match(html, /Score<\/dt><dd[^>]*>90</);
+  assert.match(html, /best match/);
+  assert.match(html, /Match to Acme Ltd/);
   assert.match(html, /value="12345678"/);
   assert.match(html, /Do &lt;b&gt;not&lt;\/b&gt; render this/);
   assert.match(html, /Acme &lt;script&gt;alert\(1\)&lt;\/script&gt;/);
@@ -360,4 +371,143 @@ test("matching calls stay on the staff session and preview before a platform sav
   assert.equal(logic.includes("service_role"), false);
   assert.equal(api.includes("schema(\"core\")"), false);
   assert.equal(api.includes("fetch("), false);
+});
+
+const HARINGEY_ROW = {
+  review_id: REVIEW,
+  company_name: "Haringey GP Federation",
+  postcode: "N22 7TY",
+  reason: "similar_name_same_postcode",
+  status: "open",
+  created_at: "2026-12-09T08:10:00.000Z",
+  query: { q: "Haringey GP Federation", postcode: "N22 7TY" },
+  candidates: [
+    { ch_number: "10180486", title: "HARINGEY GP GROUP LTD", postcode: "N22 7TY", address: "Bounds Green Group Practice, Gordon Road, London, N11 2PF", status: "active", active: true, date_of_creation: "2016-05-11" },
+    { ch_number: "SC123456", title: "HARINGEY HEALTH LTD", postcode: "N22 6UJ", address: { address_line_1: "1 High Road", locality: "London" }, status: "dissolved", active: false },
+  ],
+  waiting_leads: [{ lead_id: "l1", client: "Dawsongroup Vans", state: "on_hold" }],
+};
+
+function haringeyScore(partial: Record<string, unknown> = {}): CompanyMatchScore {
+  return score({
+    outcome: "grey",
+    proposed_decision: null,
+    proposed_ch_number: null,
+    proposed_title: null,
+    reason: "Needs a person: best is HARINGEY GP GROUP LTD (10180486), score 40.",
+    candidates: [
+      { ch_number: "SC123456", title: "HARINGEY HEALTH LTD", postcode: "N22 6UJ", score: 12, rank: 2, signals: [] },
+      { ch_number: "10180486", title: "HARINGEY GP GROUP LTD", postcode: "N22 7TY", score: 40, rank: 1, signals: [
+        { signal: "name", points: -10, label: "names only partly overlap" },
+        { signal: "postcode", points: 30, label: "same postcode" },
+      ] },
+    ],
+    ...partial,
+  });
+}
+
+test("the best candidate's number is filled in, even when a person still has to decide", () => {
+  const companies = foundCompanies(HARINGEY_ROW, haringeyScore());
+  assert.equal(companies[0].ch_number, "10180486");
+  assert.equal(companies[0].best, true);
+  assert.equal(companies[0].address, "Bounds Green Group Practice, Gordon Road, London, N11 2PF");
+  assert.equal(companies[0].status, "Active");
+  assert.equal(companies[1].address, "1 High Road, London");
+  assert.equal(bestCandidateNumber(haringeyScore(), companies), "10180486");
+  assert.equal(bestCandidateNumber(haringeyScore({ proposed_ch_number: "SC123456" }), companies), "SC123456");
+  // With no score and several candidates nothing is guessed; with one it is filled in.
+  assert.equal(bestCandidateNumber(null, foundCompanies(HARINGEY_ROW, null)), null);
+  assert.equal(bestCandidateNumber(null, [{ ch_number: "10180486", score: null }]), "10180486");
+  const html = renderToStaticMarkup(
+    <CompanyCheckCard row={HARINGEY_ROW} score={haringeyScore()} canResolve focused={false} onResolve={async () => undefined} />,
+  );
+  assert.match(html, /value="10180486"/);
+  assert.match(html, /Match to HARINGEY GP GROUP LTD/);
+  assert.match(html, /Other possible matches/);
+  assert.match(html, /Match to HARINGEY HEALTH LTD/);
+  assert.match(html, /Similar name, same postcode/);
+  assert.equal(html.includes("similar_name_same_postcode"), false);
+  assert.match(html, /md:grid-cols-2/);
+  assert.match(html, /aria-label="Lead"/);
+  assert.match(html, /1 lead for Dawsongroup Vans/);
+  assert.match(html, /Not on Companies House/);
+  assert.match(html, /Not a company/);
+  assert.equal(/<button[^>]*type="submit"[^>]*disabled/.test(html), false);
+  assert.ok(html.indexOf('aria-label="Lead"') < html.indexOf("Company we found"));
+});
+
+test("typing a different number changes what the button matches to", () => {
+  const companies = foundCompanies(HARINGEY_ROW, haringeyScore());
+  assert.deepEqual(
+    { label: matchAction("10180486", companies).label, number: matchAction("10180486", companies).number },
+    { label: "Match to HARINGEY GP GROUP LTD", number: "10180486" },
+  );
+  assert.equal(matchAction("01234567", companies).label, "Match to 01234567");
+  assert.equal(matchAction(" sc 123456 ", companies).label, "Match to HARINGEY HEALTH LTD");
+  assert.equal(matchAction("1234567", companies).number, "01234567");
+  assert.equal(normaliseChNumber("sc-123 456"), "SC123456");
+});
+
+test("an invalid number blocks the match button and says why", () => {
+  assert.equal(chNumberIssue("10180486"), null);
+  assert.equal(chNumberIssue("SC123456"), null);
+  assert.match(chNumberIssue("") ?? "", /Enter a Companies House number/);
+  assert.match(chNumberIssue("ABC12345") ?? "", /8 characters/);
+  assert.match(chNumberIssue("123456789") ?? "", /8 characters/);
+  assert.match(chNumberIssue("S1234567") ?? "", /8 characters/);
+  const companies = foundCompanies(HARINGEY_ROW, haringeyScore());
+  assert.equal(matchAction("ABC", companies).issue !== null, true);
+  assert.equal(matchAction("ABC", companies).label, "Match");
+  // No best match and nothing typed: the button starts disabled.
+  const html = renderToStaticMarkup(
+    <CompanyCheckCard row={{ ...HARINGEY_ROW, candidates: [] }} score={null} canResolve focused={false} onResolve={async () => undefined} />,
+  );
+  assert.match(html, /value=""/);
+  assert.match(html, /<button[^>]*type="submit"[^>]*disabled/);
+});
+
+test("one-tap match sends the review, decision and tidied number to admin_resolve_company_review", async () => {
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const supabase = {
+    schema(name: string) {
+      assert.equal(name, "sales");
+      return {
+        rpc: async (rpcName: string, args: Record<string, unknown>) => {
+          calls.push({ name: rpcName, args });
+          return { data: { company_id: "c1", decision: args.p_decision, leads_requeued: 1 }, error: null };
+        },
+      };
+    },
+  } as unknown as SupabaseClient;
+  const match = resolveInput(REVIEW, "match", " 10180486 ", "  ");
+  const result = await adminResolveCompanyReview(supabase, match);
+  assert.deepEqual(calls[0], { name: "admin_resolve_company_review", args: { p_review_id: REVIEW, p_decision: "match", p_ch_number: "10180486" } });
+  assert.equal(resolvedMessage("match", result, { title: "HARINGEY GP GROUP LTD", number: "10180486" }), "Matched to HARINGEY GP GROUP LTD (10180486). 1 held lead is back in the lead pipeline.");
+  await adminResolveCompanyReview(supabase, resolveInput(REVIEW, "match", "sc123456", "Checked the address"));
+  assert.deepEqual(calls[1].args, { p_review_id: REVIEW, p_decision: "match", p_ch_number: "SC123456", p_note: "Checked the address" });
+});
+
+test("not found and not a company still work, with no number sent", async () => {
+  const calls: Record<string, unknown>[] = [];
+  const supabase = {
+    schema() {
+      return { rpc: async (_name: string, args: Record<string, unknown>) => { calls.push(args); return { data: { leads_requeued: 0 }, error: null }; } };
+    },
+  } as unknown as SupabaseClient;
+  await adminResolveCompanyReview(supabase, resolveInput(REVIEW, "not_found", "10180486", ""));
+  await adminResolveCompanyReview(supabase, resolveInput(REVIEW, "not_a_company", "", "A GP surgery, not a company"));
+  assert.deepEqual(calls[0], { p_review_id: REVIEW, p_decision: "not_found" });
+  assert.deepEqual(calls[1], { p_review_id: REVIEW, p_decision: "not_a_company", p_note: "A GP surgery, not a company" });
+  assert.equal(resolvedMessage("not_found", { leads_requeued: 0 }, null), "Marked as not on Companies House.");
+  assert.equal(resolvedMessage("not_a_company", { leads_requeued: 2 }, null), "Marked as not a company. 2 held leads are back in the lead pipeline.");
+});
+
+test("review reasons read as plain phrases and the lead box uses what the engine returns", () => {
+  assert.equal(reasonPhrase("similar_name_same_postcode"), "Similar name, same postcode");
+  assert.equal(reasonPhrase("multiple_active_same_name"), "Several active companies share this name");
+  assert.equal(reasonPhrase("some_new_reason"), "Some new reason");
+  const lead = leadSide({ ...HARINGEY_ROW, query: { q: "Haringey GP Fed" } });
+  assert.equal(lead.searchedAs, "Haringey GP Fed");
+  assert.equal(lead.status, "Open");
+  assert.equal(leadSide(HARINGEY_ROW).searchedAs, "");
 });

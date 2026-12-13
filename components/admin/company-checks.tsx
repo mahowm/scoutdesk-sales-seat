@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useSearchParams } from "next/navigation";
 import { canSignoff } from "@/lib/admin/access";
 import { adminCompanyReviews, adminResolveCompanyReview } from "@/lib/admin/api";
@@ -14,16 +14,22 @@ import {
   THRESHOLD_FIELDS,
   clientOverrideLines,
   companyCheckDomId,
+  chNumberIssue,
   configSaveAllowed,
   draftFromConfig,
   draftPayload,
-  initialResolution,
+  foundCompanies,
+  leadSide,
+  matchAction,
+  normaliseChNumber,
   matchSummaryLines,
   nextStatusForFocus,
   noteIssue,
   outcomeChip,
   outcomeChipClass,
   reviewFocusId,
+  resolveInput,
+  resolvedMessage,
   reviewInRows,
   scoreForReview,
   showMatchSettings,
@@ -32,6 +38,8 @@ import {
   type CompanyMatchConfig,
   type CompanyMatchScore,
   type CompanyMatchSummary,
+  type FoundCompany,
+  type ResolveDecision,
   type MatchDraft,
 } from "@/lib/admin/company-match";
 import { useAdmin } from "@/components/admin/context";
@@ -113,20 +121,9 @@ export function CompanyChecksScreen() {
     if (node instanceof HTMLElement) node.focus({ preventScroll: true });
   }, [focus, rows, status]);
 
-  async function resolve(reviewId: string, decision: "match" | "not_found" | "not_a_company", chNumber: string, note: string) {
-    setError(null);
-    setMessage(null);
-    if (decision === "match" && !chNumber.trim()) {
-      setError("A Companies House number is required for a match.");
-      return;
-    }
-    try {
-      await adminResolveCompanyReview(supabase, { reviewId, decision, chNumber, note });
-      setMessage("Review resolved.");
-      setTick((value) => value + 1);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "The review was not resolved.");
-    }
+  function resolve(reviewId: string, decision: ResolveDecision, chNumber: string, note: string) {
+    // Errors and the confirmation show on the card itself, next to the button that was tapped.
+    return adminResolveCompanyReview(supabase, { reviewId, decision, chNumber, note });
   }
 
   const focusMissing = Boolean(focus && rows && !loading && !reviewInRows(rows, focus) && (status === "all" || widened.current));
@@ -199,87 +196,213 @@ export function CompanyCheckCard({
   score: CompanyMatchScore | null;
   canResolve: boolean;
   focused: boolean;
-  onResolve: (reviewId: string, decision: "match" | "not_found" | "not_a_company", chNumber: string, note: string) => Promise<void>;
+  onResolve: (reviewId: string, decision: ResolveDecision, chNumber: string, note: string) => Promise<unknown>;
 }) {
   const reviewId = typeof row.review_id === "string" ? row.review_id : "";
-  const starting = initialResolution(score);
-  const [decision, setDecision] = useState(starting.decision);
-  const [chNumber, setChNumber] = useState(starting.chNumber);
+  const lead = leadSide(row);
+  const companies = foundCompanies(row, score);
+  const best = companies[0]?.best ? companies[0] : null;
+  const others = best ? companies.slice(1) : companies;
+  const [chNumber, setChNumber] = useState(best ? normaliseChNumber(best.ch_number) : "");
+  const [touched, setTouched] = useState(false);
   const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<string | null>(null);
   const chip = score ? outcomeChip(score) : null;
+  const action = matchAction(chNumber, companies);
+  const open = row.status === "open";
+  const domId = reviewId ? companyCheckDomId(reviewId) : undefined;
+
+  async function submit(decision: ResolveDecision, number: string, target: { title: string; number: string } | null) {
+    if (busy) return;
+    if (decision === "match") {
+      const issue = chNumberIssue(number);
+      if (issue) {
+        setTouched(true);
+        setError(issue);
+        return;
+      }
+    }
+    const input = resolveInput(reviewId, decision, number, note);
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await onResolve(input.reviewId, input.decision, input.chNumber ?? "", input.note ?? "");
+      setDone(resolvedMessage(decision, result, target));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "That company check was not resolved. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const frame = cx("card scroll-mt-24 p-4 text-sm outline-none", focused && "ring-2 ring-copper");
+  if (done) {
+    return (
+      <article id={domId} data-review-id={reviewId || undefined} tabIndex={focused ? -1 : undefined} className={frame} aria-live="polite">
+        <p className="[overflow-wrap:anywhere]">
+          <span className="font-semibold">{lead.name || "Company"}</span>
+          <span className="text-muted"> · Done</span>
+        </p>
+        <p className="mt-1 rounded-xl bg-moss px-3 py-2 text-pine [overflow-wrap:anywhere]" role="status">{done}</p>
+      </article>
+    );
+  }
+
   return (
-    <article
-      id={reviewId ? companyCheckDomId(reviewId) : undefined}
-      data-review-id={reviewId || undefined}
-      tabIndex={focused ? -1 : undefined}
-      className={cx("card scroll-mt-24 p-4 text-sm outline-none", focused && "ring-2 ring-copper")}
-    >
-      <h2 className="font-semibold [overflow-wrap:anywhere]">{String(row.company_name || "Company")}</h2>
-      <p className="text-muted [overflow-wrap:anywhere]">
-        {String(row.postcode || "No postcode")} · {String(row.reason || "")} · {String(row.status || "")} · opened {formatWhen(typeof row.created_at === "string" ? row.created_at : null)}
-      </p>
-      {score ? (
-        <div className="mt-3 grid gap-2">
-          {chip ? <p><span className={cx("inline-flex min-h-8 items-center rounded-full px-2 text-xs font-semibold", outcomeChipClass(score.outcome))}>{chip}</span></p> : null}
-          {score.reason ? <p className="[overflow-wrap:anywhere]">{score.reason}</p> : null}
-          {score.apply_error ? <p className="text-danger [overflow-wrap:anywhere]">{score.apply_error}</p> : null}
-          <ul className="grid gap-2">
-            {score.candidates.map((candidate, candidateIndex) => {
-              const proposed = score.outcome === "accept" && candidate.ch_number !== "" && candidate.ch_number === score.proposed_ch_number;
-              return (
-                <li key={`${candidate.ch_number}-${candidate.rank ?? candidateIndex}`} className="grid gap-1">
-                  <p className="[overflow-wrap:anywhere]">
-                    <span className="font-semibold">{candidate.title || candidate.ch_number || "Candidate"}</span>
-                    {candidate.ch_number ? <span> {candidate.ch_number}</span> : null}
-                    {candidate.postcode ? <span className="text-muted"> · {candidate.postcode}</span> : null}
-                    {candidate.score != null ? <span> · Score {candidate.score}</span> : null}
-                    {proposed ? <span> · Proposed</span> : null}
-                  </p>
-                  {candidate.signals.length > 0 ? (
-                    <ul className="flex flex-wrap gap-1">
-                      {candidate.signals.map((signal, index) => (
-                        <li key={`${signal.signal}-${index}`} className={cx("rounded-full px-2 py-1 text-xs", signalClass(signal.points))}>
-                          {signal.label}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ) : (
-        <p className="mt-1">{String(row.candidate_count ?? 0)} candidates</p>
-      )}
-      {canResolve && row.status === "open" ? (
+    <article id={domId} data-review-id={reviewId || undefined} tabIndex={focused ? -1 : undefined} className={frame}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="font-semibold [overflow-wrap:anywhere]">{lead.name || "Company"}</h2>
+        {chip && score ? <span className={cx("inline-flex min-h-8 items-center rounded-full px-2 text-xs font-semibold", outcomeChipClass(score.outcome))}>{chip}</span> : null}
+      </div>
+      {score?.reason ? <p className="mt-1 text-muted [overflow-wrap:anywhere]">{score.reason}</p> : null}
+      {score?.apply_error ? <p className="mt-1 text-danger [overflow-wrap:anywhere]">{score.apply_error}</p> : null}
+
+      <div className="mt-3 grid gap-3 md:grid-cols-2" data-testid="match-compare">
+        <CompareBox heading="Lead">
+          <CompareRow label="Name" value={lead.name} strong />
+          <CompareRow label="Postcode" value={lead.postcode} />
+          <CompareRow label="Address" value="" />
+          {lead.searchedAs ? <CompareRow label="Searched as" value={lead.searchedAs} /> : null}
+          <CompareRow label="Why it needs a check" value={lead.why} />
+          <CompareRow label="Status" value={lead.status} />
+          <CompareRow label="Opened" value={lead.opened ? formatWhen(lead.opened) : ""} />
+          {lead.waiting ? <CompareRow label="Waiting" value={lead.waiting} /> : null}
+        </CompareBox>
+        {best ? (
+          <FoundBox company={best} heading="Company we found" />
+        ) : (
+          <CompareBox heading="Company we found">
+            <p className="text-muted">
+              {companies.length > 0 ? "No single best match. Pick one below, or enter a number." : `${String(row.candidate_count ?? 0)} candidates. Enter a number if you know the right company.`}
+            </p>
+          </CompareBox>
+        )}
+      </div>
+
+      {canResolve && open ? (
         <form
           className="mt-3 grid gap-2"
+          aria-label="Resolve this company check"
           onSubmit={(event) => {
             event.preventDefault();
-            void onResolve(reviewId, decision, chNumber, note);
+            void submit("match", action.number, { title: action.target?.title ?? "", number: action.number });
           }}
         >
-          <Field label="Decision">
-            <select className="select" value={decision} onChange={(event) => setDecision(event.target.value as typeof decision)}>
-              <option value="match">Match</option>
-              <option value="not_found">Not found</option>
-              <option value="not_a_company">Not a company</option>
-            </select>
+          <Field
+            label="Companies House number"
+            hint={best ? "Filled in from the company we found. Change it if that is the wrong company." : "8 characters, like 01234567 or SC123456."}
+            error={touched && action.issue ? action.issue : null}
+          >
+            <input
+              className="input"
+              inputMode="text"
+              autoCapitalize="characters"
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={Boolean(touched && action.issue)}
+              value={chNumber}
+              disabled={busy}
+              onChange={(event) => {
+                setChNumber(event.target.value);
+                setTouched(true);
+                setError(null);
+              }}
+            />
           </Field>
-          {decision === "match" ? (
-            <Field label="Companies House number">
-              <input className="input" value={chNumber} onChange={(event) => setChNumber(event.target.value)} required />
-            </Field>
+          <Field label="Note" hint="Optional.">
+            <textarea className="textarea" value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} />
+          </Field>
+          <Button type="submit" disabled={busy || Boolean(action.issue)} className="w-full [overflow-wrap:anywhere]">
+            {busy ? "Saving…" : action.label}
+          </Button>
+          {error ? <p className="text-sm text-danger [overflow-wrap:anywhere]" role="alert">{error}</p> : null}
+
+          {others.length > 0 ? (
+            <div className="mt-2 grid gap-2">
+              <h3 className="font-semibold">{best ? "Other possible matches" : "Possible matches"}</h3>
+              {others.map((company, index) => {
+                const number = normaliseChNumber(company.ch_number);
+                const usable = !chNumberIssue(number);
+                return (
+                  <div key={`${company.ch_number}-${index}`} className="grid gap-2">
+                    <FoundBox company={company} heading="Possible match" />
+                    <Button
+                      variant="secondary"
+                      disabled={busy || !usable}
+                      className="w-full [overflow-wrap:anywhere]"
+                      onClick={() => void submit("match", number, { title: company.title, number })}
+                    >
+                      {`Match to ${company.title || number}`}
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
           ) : null}
-          <Field label="Note">
-            <textarea className="textarea" value={note} onChange={(event) => setNote(event.target.value)} />
-          </Field>
-          <Button type="submit">Resolve</Button>
+
+          <details className="mt-2 rounded-xl border border-line p-3">
+            <summary className="cursor-pointer font-semibold">Not this company?</summary>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <Button variant="secondary" disabled={busy} onClick={() => void submit("not_found", "", null)}>Not on Companies House</Button>
+              <Button variant="secondary" disabled={busy} onClick={() => void submit("not_a_company", "", null)}>Not a company</Button>
+            </div>
+            <p className="mt-2 text-xs text-muted">Either one closes the check and sends any held leads back into the lead pipeline without a number.</p>
+          </details>
         </form>
       ) : null}
     </article>
   );
+}
+
+function CompareBox({ heading, children, extra }: { heading: string; children: ReactNode; extra?: ReactNode }) {
+  return (
+    <section className="grid content-start gap-2 rounded-xl border border-line p-3" aria-label={heading}>
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">{heading}</h3>
+      <dl className="grid gap-1">{children}</dl>
+      {extra}
+    </section>
+  );
+}
+
+function CompareRow({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
+  return (
+    <div className="grid grid-cols-[8.5rem_1fr] gap-2">
+      <dt className="text-muted">{label}</dt>
+      <dd className={cx("[overflow-wrap:anywhere]", strong && "font-semibold", !value && "text-muted")}>{value || "Not held"}</dd>
+    </div>
+  );
+}
+
+function FoundBox({ company, heading }: { company: FoundCompany; heading: string }) {
+  return (
+    <CompareBox
+      extra={company.signals.length > 0 ? (
+        <ul className="mt-1 flex flex-wrap gap-1">
+          {company.signals.map((signal, index) => (
+            <li key={`${signal.signal}-${index}`} className={cx("rounded-full px-2 py-1 text-xs", signalClass(signal.points))}>
+              {signal.label}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      heading={company.best ? `${heading} · best match` : heading}>
+      <CompareRow label="Name" value={company.title} strong />
+      <CompareRow label="Postcode" value={company.postcode} />
+      <CompareRow label="Address" value={company.address} />
+      <CompareRow label="Companies House number" value={company.ch_number} />
+      <CompareRow label="Status" value={company.status} />
+      {company.incorporated ? <CompareRow label="Incorporated" value={formatDay(company.incorporated)} /> : null}
+      {company.score != null ? <CompareRow label="Score" value={String(company.score)} /> : null}
+    </CompareBox>
+  );
+}
+
+function formatDay(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Europe/London" });
 }
 
 export function CompanyMatchSettings({

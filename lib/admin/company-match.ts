@@ -477,3 +477,220 @@ export function parseCompanyMatchConfig(value: unknown): CompanyMatchConfig {
     checked_at: optionalText(row?.checked_at),
   };
 }
+
+/* ---------- Company check card: lead box, found company box, one-tap match ---------- */
+
+export type ResolveDecision = "match" | "not_found" | "not_a_company";
+
+/** UK Companies House number once tidied: 8 digits, or 2 letters and 6 digits (like SC123456). */
+export const CH_NUMBER_PATTERN = /^(?:\d{8}|[A-Z]{2}\d{6})$/;
+
+/** Mirrors core.normalise_ch_number: upper case, letters and digits only, a digits-only number padded to 8. */
+export function normaliseChNumber(raw: string): string {
+  const cleaned = String(raw ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (/^\d{1,7}$/.test(cleaned)) return cleaned.padStart(8, "0");
+  return cleaned;
+}
+
+export function chNumberIssue(raw: string): string | null {
+  const value = normaliseChNumber(raw);
+  if (!value) return "Enter a Companies House number to match.";
+  if (!CH_NUMBER_PATTERN.test(value)) return "A Companies House number is 8 characters: 8 digits, or 2 letters and 6 digits (like SC123456).";
+  return null;
+}
+
+const REASON_PHRASES: Record<string, string> = {
+  similar_name_same_postcode: "Similar name, same postcode",
+  clean_name_no_postcode: "Name found, but no postcode to check against",
+  multiple_active_same_name: "Several active companies share this name",
+  only_dissolved_same_name: "Only dissolved companies share this name",
+};
+
+/** A plain phrase for a review reason code. Unknown codes are tidied, never shown raw. */
+export function reasonPhrase(code: unknown): string {
+  const value = text(code);
+  if (!value) return "";
+  if (REASON_PHRASES[value]) return REASON_PHRASES[value];
+  const words = value.replace(/[_-]+/g, " ").trim().toLowerCase();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
+}
+
+export function companyStatusText(status: string, active: boolean | null): string {
+  const value = status.replace(/[_-]+/g, " ").trim().toLowerCase();
+  if (value) return value.charAt(0).toUpperCase() + value.slice(1);
+  if (active === true) return "Active";
+  if (active === false) return "Not active";
+  return "";
+}
+
+export type FoundCompany = {
+  ch_number: string;
+  title: string;
+  postcode: string;
+  address: string;
+  status: string;
+  incorporated: string | null;
+  score: number | null;
+  signals: MatchSignal[];
+  best: boolean;
+};
+
+export type LeadSide = {
+  name: string;
+  postcode: string;
+  searchedAs: string;
+  why: string;
+  status: string;
+  opened: string | null;
+  waiting: string;
+};
+
+function addressText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  const row = asRecord(value);
+  if (!row) return "";
+  const keys = ["premises", "address_line_1", "address_line_2", "locality", "region", "postal_code", "country"];
+  return keys.map((key) => text(row[key])).filter(Boolean).join(", ");
+}
+
+type RawCandidate = { ch_number: string; title: string; postcode: string; address: string; status: string; active: boolean | null; incorporated: string | null };
+
+function rawCandidates(row: Record<string, unknown>): RawCandidate[] {
+  const list = Array.isArray(row.candidates) ? row.candidates : [];
+  return list.flatMap((item) => {
+    const value = asRecord(item);
+    if (!value) return [];
+    const chNumber = text(value.ch_number);
+    const title = text(value.title);
+    if (!chNumber && !title) return [];
+    return [{
+      ch_number: chNumber,
+      title,
+      postcode: text(value.postcode),
+      address: addressText(value.address),
+      status: text(value.status),
+      active: value.active === true ? true : value.active === false ? false : null,
+      incorporated: optionalText(value.date_of_creation),
+    }];
+  });
+}
+
+/** The lead as we hold it, from admin_company_reviews. */
+export function leadSide(row: Record<string, unknown>): LeadSide {
+  const name = text(row.company_name);
+  const query = asRecord(row.query);
+  const searched = text(query?.q);
+  const leads = Array.isArray(row.waiting_leads) ? row.waiting_leads.flatMap((item) => { const lead = asRecord(item); return lead ? [lead] : []; }) : [];
+  const clients = uniqueMessages(leads.map((lead) => text(lead.client)));
+  const waiting = leads.length === 0
+    ? ""
+    : `${leads.length} ${leads.length === 1 ? "lead" : "leads"}${clients.length ? ` for ${clients.join(", ")}` : ""}`;
+  const status = text(row.status);
+  return {
+    name,
+    postcode: text(row.postcode),
+    searchedAs: searched && searched.toLowerCase() !== name.toLowerCase() ? searched : "",
+    why: reasonPhrase(row.reason),
+    status: status ? status.charAt(0).toUpperCase() + status.slice(1) : "",
+    opened: optionalText(row.created_at),
+    waiting,
+  };
+}
+
+/**
+ * Companies we found, best first. Scored candidates come from admin_company_match_scores;
+ * address, status and incorporation date are joined from the review's own candidates by number.
+ */
+export function foundCompanies(row: Record<string, unknown>, score: CompanyMatchScore | null): FoundCompany[] {
+  const raw = rawCandidates(row);
+  const byNumber = new Map(raw.filter((item) => item.ch_number).map((item) => [normaliseChNumber(item.ch_number), item]));
+  const scored = score?.candidates ?? [];
+  const base: FoundCompany[] = scored.length > 0
+    ? scored.map((candidate) => {
+        const extra = candidate.ch_number ? byNumber.get(normaliseChNumber(candidate.ch_number)) : undefined;
+        return {
+          ch_number: candidate.ch_number,
+          title: candidate.title || extra?.title || "",
+          postcode: candidate.postcode || extra?.postcode || "",
+          address: extra?.address ?? "",
+          status: companyStatusText(candidate.status || extra?.status || "", candidate.status || extra?.status ? null : candidate.active),
+          incorporated: extra?.incorporated ?? null,
+          score: candidate.score,
+          signals: candidate.signals,
+          best: false,
+        };
+      })
+    : raw.map((item) => ({
+        ch_number: item.ch_number,
+        title: item.title,
+        postcode: item.postcode,
+        address: item.address,
+        status: companyStatusText(item.status, item.active),
+        incorporated: item.incorporated,
+        score: null,
+        signals: [],
+        best: false,
+      }));
+  const bestNumber = bestCandidateNumber(score, base);
+  const ordered = [...base];
+  if (bestNumber) {
+    const at = ordered.findIndex((item) => normaliseChNumber(item.ch_number) === bestNumber);
+    if (at > 0) ordered.unshift(...ordered.splice(at, 1));
+    if (at >= 0) ordered[0] = { ...ordered[0], best: true };
+  }
+  return ordered;
+}
+
+/**
+ * The number to fill in: the scorer's proposed number, else its top-scoring candidate.
+ * With no score, only a single candidate is filled in, so a guess is never pre-filled.
+ */
+export function bestCandidateNumber(score: Pick<CompanyMatchScore, "proposed_ch_number"> | null, candidates: Array<{ ch_number: string; score: number | null }>): string | null {
+  const numbered = candidates.filter((item) => CH_NUMBER_PATTERN.test(normaliseChNumber(item.ch_number)));
+  const proposed = score?.proposed_ch_number ? normaliseChNumber(score.proposed_ch_number) : "";
+  if (proposed && numbered.some((item) => normaliseChNumber(item.ch_number) === proposed)) return proposed;
+  if (score) {
+    let top: { ch_number: string; score: number | null } | null = null;
+    for (const item of numbered) {
+      if (item.score == null) continue;
+      if (!top || (top.score ?? -Infinity) < item.score) top = item;
+    }
+    if (top) return normaliseChNumber(top.ch_number);
+    if (proposed && CH_NUMBER_PATTERN.test(proposed)) return proposed;
+  }
+  if (numbered.length === 1) return normaliseChNumber(numbered[0].ch_number);
+  return null;
+}
+
+/** What the main match button does for the number in the box. */
+export function matchAction(input: string, companies: FoundCompany[]): { number: string; label: string; issue: string | null; target: FoundCompany | null } {
+  const number = normaliseChNumber(input);
+  const issue = chNumberIssue(input);
+  const target = issue ? null : companies.find((item) => normaliseChNumber(item.ch_number) === number) ?? null;
+  const label = issue ? "Match" : target?.title ? `Match to ${target.title}` : `Match to ${number}`;
+  return { number, label, issue, target };
+}
+
+/** Arguments for adminResolveCompanyReview. A match always carries a tidied number; a note is optional. */
+export function resolveInput(reviewId: string, decision: ResolveDecision, chNumber: string, note: string): {
+  reviewId: string;
+  decision: ResolveDecision;
+  chNumber?: string;
+  note?: string;
+} {
+  const out: { reviewId: string; decision: ResolveDecision; chNumber?: string; note?: string } = { reviewId, decision };
+  if (decision === "match") out.chNumber = normaliseChNumber(chNumber);
+  const trimmed = note.trim();
+  if (trimmed) out.note = trimmed;
+  return out;
+}
+
+export function resolvedMessage(decision: ResolveDecision, result: unknown, target: { title: string; number: string } | null): string {
+  const row = asRecord(result);
+  const requeued = countOf(row?.leads_requeued);
+  const first = decision === "match"
+    ? target?.title ? `Matched to ${target.title} (${target?.number}).` : `Matched to ${target?.number ?? "that company"}.`
+    : decision === "not_found" ? "Marked as not on Companies House." : "Marked as not a company.";
+  if (requeued === 0) return first;
+  return `${first} ${requeued === 1 ? "1 held lead is" : `${requeued} held leads are`} back in the lead pipeline.`;
+}
