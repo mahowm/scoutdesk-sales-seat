@@ -65,8 +65,13 @@ type ChannelContact = {
   opted_out?: boolean | null;
 };
 
-export function visibleEmail(emailPermitted: boolean, contact: ChannelContact): string | null {
-  if (!emailPermitted || contact.opted_out) return null;
+/**
+ * The address the engine returned for a verified contact. Since 0189 the engine
+ * keeps an address back only when the lead's company filter says so
+ * (`email_withheld_reason`), so `email_permitted = false` no longer hides it.
+ */
+export function visibleEmail(contact: ChannelContact): string | null {
+  if (contact.opted_out) return null;
   const email = contact.email?.trim();
   if (!email) return null;
   if (!VERIFIED_EMAIL.has(contact.email_status ?? "")) return null;
@@ -88,18 +93,22 @@ export function staffVerifiedEmail(contact: ChannelContact): string | null {
   return null;
 }
 
-export function emailHiddenReason(emailPermitted: boolean, contact: ChannelContact): string | null {
-  if (visibleEmail(emailPermitted, contact)) return null;
+/** True when the lead's company filter holds the address back (individual or unknown company type). */
+export function emailWithheldByFilter(contact: Pick<ChannelContact, "email_withheld_reason">): boolean {
+  return contact.email_withheld_reason === "not_corporate_subscriber" || contact.email_withheld_reason === "company_type_unknown";
+}
+
+export function emailHiddenReason(contact: ChannelContact): string | null {
+  if (visibleEmail(contact)) return null;
   if (contact.opted_out) return "Opted out. The address stays hidden.";
-  if (!emailPermitted) return "Email stays hidden for this company type.";
   if (contact.email_withheld_reason === "not_verified" || contact.email_status === "unverified") {
     return "Email stays hidden until it is verified.";
   }
   if (contact.email_withheld_reason === "not_corporate_subscriber") {
-    return "Email stays hidden: not a corporate subscriber.";
+    return "Email held back: this is a partnership or sole trader, and emails here go to limited companies only.";
   }
   if (contact.email_withheld_reason === "company_type_unknown") {
-    return "Email stays hidden until the company type is known.";
+    return "Email held back until we have confirmed what type of company this is.";
   }
   if (contact.email_withheld_reason === "opted_out_or_suppressed" || contact.email_status === "opted_out") {
     return "Email stays hidden because the address is suppressed.";

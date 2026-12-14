@@ -50,6 +50,7 @@ import {
 } from "@/lib/admin/staff-pipeline";
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { MatchStrictnessControl } from "@/components/admin/match-strictness";
+import { CompanyFilterPanel } from "@/components/admin/company-filter";
 import {
   draftVersionSettings,
   parseDraftMatchWrite,
@@ -58,7 +59,7 @@ import {
   type StaffMatchStatus,
 } from "@/lib/admin/match-strictness";
 import { INSOLVENCY_INACTIVE_LINE, INSOLVENCY_STEP_KEY } from "@/lib/scout/v2/pipeline-settings";
-import { plainAwardBlock, plainQueueRequest, plainSecretLine } from "@/lib/admin/staff-wording";
+import { plainEnrolRefusal, plainQueueRequest, plainSecretLine } from "@/lib/admin/staff-wording";
 import { staffKeyLine, staffQueueRequests } from "@/lib/scout/v2/setup";
 import { BuildPlanList, RunnabilityStatusChip } from "@/components/admin/runnability-notice";
 import { RemovalTicks, SequenceDiffList } from "@/components/admin/sequence-diff";
@@ -495,6 +496,7 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
           }}
         />
       ) : null}
+      {sequenceId ? <CompanyFilterPanel supabase={supabase} scope={{ sequenceId }} disabled={busy} /> : null}
       <div className="grid gap-3 lg:grid-cols-2">
         <StepColumn title="Live" steps={baseSteps} raw={[]} showSources={false} insolvencySourcesActive={insolvencySourcesActive} statuses={[]} />
         <StepColumn title="This version" steps={steps} raw={reviewRaw} showSources={showSources} insolvencySourcesActive={insolvencySourcesActive} statuses={buildPlan && buildPlan.length > 0 ? buildPlan : mapRunnability(runnability)} />
@@ -759,7 +761,7 @@ function StepColumn({
               <p className="text-sm font-semibold">{step.client_label}{status ? <> <RunnabilityStatusChip status={status.status} team={status.team} /></> : null}</p>
               {dormant ? <p className="text-xs text-warn">Not yet active. Not connected.</p> : null}
               {dormant ? null : queues.map((badge, index) => {
-                const award = badge.queueRequest ? plainAwardBlock(badge.queueRequest) : null;
+                const award = badge.queueRequest ? plainEnrolRefusal(badge.queueRequest) : null;
                 const queue = badge.queueRequest ? plainQueueRequest(badge.queueRequest) : null;
                 const queueText = award || queue || (badge.queueRequest && !/custom:|\|/.test(badge.queueRequest) ? `queue ${badge.queueRequest}` : badge.queueId && !/custom:|\|/.test(badge.queueId) ? `queue ${badge.queueId}` : "");
                 const key = plainSecretLine(staffKeyLine(badge) || "");

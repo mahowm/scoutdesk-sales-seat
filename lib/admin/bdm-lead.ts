@@ -425,6 +425,8 @@ export function projectAdminLead(payload: Record<string, unknown>): BdmProjectio
     company_type: text(company.company_type) ?? text(leadRow.company_type),
     email_permitted: emailPermittedRaw !== false,
     company_card: companyCard ?? undefined,
+    company_facts: record(payload.company_facts) ?? record(record(payload.client_view)?.company_facts) ?? undefined,
+    lead_warnings: Array.isArray(record(payload.client_view)?.lead_warnings) ? record(payload.client_view)?.lead_warnings : undefined,
     headline: text(leadRow.headline),
     why_now: research ?? undefined,
     talking_points: talking ?? undefined,

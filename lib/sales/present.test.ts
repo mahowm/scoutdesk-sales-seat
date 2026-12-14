@@ -30,14 +30,13 @@ test("allocation warnings sit at 80 and 60 days left", () => {
   assert.equal(allocationTone(40, true), "closed");
 });
 
-test("email is shown only when permitted and verified", () => {
+test("email is shown when the engine returned it and it is verified", () => {
   const verified = { email: "ada@example.com", email_status: "provider_verified" };
-  assert.equal(visibleEmail(true, verified), "ada@example.com");
-  assert.equal(visibleEmail(true, { ...verified, email_status: "published" }), "ada@example.com");
-  assert.equal(visibleEmail(false, verified), null);
-  assert.equal(visibleEmail(true, { ...verified, email_status: "unverified" }), null);
-  assert.equal(visibleEmail(true, { ...verified, opted_out: true }), null);
-  assert.equal(visibleEmail(true, { email: "  ", email_status: "provider_verified" }), null);
+  assert.equal(visibleEmail(verified), "ada@example.com");
+  assert.equal(visibleEmail({ ...verified, email_status: "published" }), "ada@example.com");
+  assert.equal(visibleEmail({ ...verified, email_status: "unverified" }), null);
+  assert.equal(visibleEmail({ ...verified, opted_out: true }), null);
+  assert.equal(visibleEmail({ email: "  ", email_status: "provider_verified" }), null);
 });
 
 test("phone is shown only when the lead is TPS/CTPS clear", () => {

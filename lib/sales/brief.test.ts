@@ -3,6 +3,14 @@ import test from "node:test";
 import { glanceFromLoadedLead, rankedContacts } from "./brief";
 import type { LeadDetail } from "./types";
 
+test("an individual subscriber's verified email still counts, because the engine returned it", () => {
+  const lead = {
+    email_permitted: false,
+    contacts: [{ person_id: "a", name: "Ada", rank: 1, email: "ada@example.com", email_status: "provider_verified" }],
+  } as LeadDetail;
+  assert.equal(glanceFromLoadedLead(lead).verifiedEmails, 1);
+});
+
 test("a locked lead keeps decision-maker names and hides the other counts", () => {
   const lead = {
     locked: true,

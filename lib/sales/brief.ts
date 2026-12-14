@@ -76,7 +76,6 @@ export function glanceFromLoadedLead(lead: LeadDetail): GlanceCounts {
   if (lead.locked) {
     return { decisionMakers: people.length, linkedin: 0, verifiedEmails: 0, callableMobiles: 0, switchboards: 0, withheldPhones: 0 };
   }
-  const permitted = lead.email_permitted !== false;
   let linkedin = 0;
   let verifiedEmails = 0;
   let callableMobiles = 0;
@@ -84,7 +83,7 @@ export function glanceFromLoadedLead(lead: LeadDetail): GlanceCounts {
   let withheldPhones = 0;
   for (const contact of people) {
     if (safeLinkedInProfileUrl(contact.linkedin_url)) linkedin += 1;
-    if (visibleEmail(permitted, contact)) verifiedEmails += 1;
+    if (visibleEmail(contact)) verifiedEmails += 1;
     for (const handset of labelledHandsets(contact)) {
       if (handset.text === "Withheld") withheldPhones += 1;
       else if (handset.label === "Office switchboard") switchboards += 1;
