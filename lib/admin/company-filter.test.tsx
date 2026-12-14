@@ -249,7 +249,9 @@ test("the Company filter panel is on the admin side only", async () => {
   };
   for (const dir of ["app", "components", "lib"]) walk(path.join(root, dir));
   for (const file of hits) {
-    assert.equal(/^(app\/admin|components\/admin|lib\/admin)\//.test(file), true, file);
+    // The panel and its reads are admin only. lib/scout/v2 holds Scout's own plain-data checks of the same vocabulary, no screen.
+    assert.equal(/^(app\/admin|components\/admin|lib\/admin|lib\/scout\/v2)\//.test(file), true, file);
+    if (file.startsWith("lib/scout/v2/")) assert.equal(/\.tsx$/.test(file), false, file);
   }
   assert.ok(hits.length >= 3);
 });

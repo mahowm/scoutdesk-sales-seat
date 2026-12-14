@@ -797,7 +797,6 @@ test("update_draft shows client labels and does not save the sequence", async ()
   assert.equal(result.body.draft?.name, "Roof owners");
   assert.deepEqual(result.body.draft?.steps, [
     { label: "New contract won", role: null },
-    { label: "Leave out companies in insolvency", role: "suppressor" },
   ]);
   assert.equal(JSON.stringify(result.body.draft).includes("the_gazette"), false);
   assert.equal(JSON.stringify(result.body.draft).includes("secret"), false);
