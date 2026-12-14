@@ -1,6 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import sampleHandoff from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
 import { clientStepLabels, extractHandoff, handoffPayloads, type HandoffSequence } from "@/lib/scout/handoff";
+import { draftStepLabel, draftStepSummary, refusedDraftFields } from "@/lib/scout/v2/draft-refusal";
 import { scoutHttpError } from "@/lib/scout/http";
 import { supabaseWithSignal } from "@/lib/scout/abort";
 import { ScoutCallTimeout, SCOUT_TIMEOUT_LINE } from "@/lib/scout/statement-retry";
@@ -149,7 +150,12 @@ function stepKeyOf(step: unknown): string {
   return typeof key === "string" ? key.trim() : "";
 }
 
-/** A later update_draft merges onto the stored draft. Omitted fields, including steps, stay. */
+/**
+ * A later update_draft merges onto the stored draft. Omitted fields, including steps, stay.
+ * A step is matched by key. A re-sent step whose key matches no stored step (a new key or none)
+ * is matched by its client label instead and keeps the stored key, so re-sending the draft never
+ * doubles its steps.
+ */
 export function mergeDraftPatch(previous: HandoffSequence | null, patch: HandoffSequence): HandoffSequence {
   if (!previous) return patch;
   const merge = (base: unknown, next: unknown, key = ""): unknown => {
@@ -157,13 +163,33 @@ export function mergeDraftPatch(previous: HandoffSequence | null, patch: Handoff
     if (key === "steps" && Array.isArray(next)) {
       const prior = Array.isArray(base) ? base : [];
       const used = new Set<number>();
-      const merged = prior.map((step) => {
+      const matched = new Set<number>();
+      const priorKeys = new Set(prior.map(stepKeyOf).filter(Boolean));
+      const merged = prior.map((step, priorIndex) => {
         const stepKey = stepKeyOf(step);
         if (!stepKey) return step;
         const index = next.findIndex((item, itemIndex) => !used.has(itemIndex) && stepKeyOf(item) === stepKey);
         if (index < 0) return step;
         used.add(index);
+        matched.add(priorIndex);
         return merge(step, next[index]);
+      });
+      next.forEach((item, index) => {
+        if (used.has(index)) return;
+        const itemKey = stepKeyOf(item);
+        if (itemKey && priorKeys.has(itemKey)) return;
+        const label = draftStepLabel(item);
+        if (!label) return;
+        const priorIndex = prior.findIndex((step, at) => !matched.has(at) && draftStepLabel(step) === label);
+        if (priorIndex < 0) return;
+        used.add(index);
+        matched.add(priorIndex);
+        const stored = merged[priorIndex];
+        const kept = stepKeyOf(stored);
+        const combined = merge(stored, item);
+        merged[priorIndex] = kept && combined && typeof combined === "object" && !Array.isArray(combined)
+          ? { ...(combined as Record<string, unknown>), key: kept }
+          : combined;
       });
       next.forEach((step, index) => {
         if (!used.has(index)) merged.push(step);
@@ -1015,9 +1041,10 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
             if (tool.name === "set_industry") return key ? { ok: true, industry_key: key } : { ok: false };
           }
           if (playbook === "v2" && tool.name === "update_draft") {
-            if (await ready.cancelled?.()) return { ok: false, shown: false, error: "cancelled" };
             const prior = lastDefinition;
-            const sequence = keepExistingName(mergeDraftPatch(prior, draftSequence(tool.input)));
+            const patch = draftSequence(tool.input);
+            if (await ready.cancelled?.()) return { ok: false, shown: false, error: "cancelled", ...refusedDraftFields(prior, patch) };
+            const sequence = keepExistingName(mergeDraftPatch(prior, patch));
             const priorRules = asRecord(asRecord(prior?.settings)?.qualification_rules);
             const priorSpec = asRecord(priorRules?.list_spec) ?? homework?.listSpec ?? null;
             const preview = await loadStepRunnability(supabase, sequence, actAs);
@@ -1049,10 +1076,10 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
                 new Promise((resolve) => setTimeout(resolve, 4000)),
               ]);
             }
-            if (aligned.error) return { ok: false, shown: false, error: aligned.error, issues, ...info, ...runnability, ...(keptSpec ? { list_spec: keptSpec } : {}) };
+            if (aligned.error) return { ok: false, shown: false, error: aligned.error, issues, ...refusedDraftFields(prior, patch), ...info, ...runnability, ...(keptSpec ? { list_spec: keptSpec } : {}) };
             const parsed = visibleDraft(aligned.sequence);
-            if (!parsed.draft) return { ok: false, shown: false, error: parsed.error, issues, ...info, ...runnability };
-            if (await ready.cancelled?.()) return { ok: false, shown: false, error: "cancelled" };
+            if (!parsed.draft) return { ok: false, shown: false, error: parsed.error, issues, ...refusedDraftFields(prior, patch), ...info, ...runnability };
+            if (await ready.cancelled?.()) return { ok: false, shown: false, error: "cancelled", ...refusedDraftFields(prior, patch) };
             lastDefinition = aligned.sequence;
             if (homework && ready.sessionId && ready.homeworkMemory) {
               homework = { ...homework, sequence: aligned.sequence, ...(keptSpec ? { listSpec: keptSpec } : {}) };
@@ -1060,7 +1087,7 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
             }
             liveDraft = parsed.draft;
             hooks?.onDraft?.(parsed.draft);
-            return { ok: true, shown: true, issues, draft: parsed.draft, ...info, ...runnability, ...(keptSpec ? { list_spec: keptSpec } : {}), ...(industryState.key ? { industry_key: industryState.key } : {}) };
+            return { ok: true, shown: true, changed: true, issues, draft: parsed.draft, current_steps: draftStepSummary(aligned.sequence), ...info, ...runnability, ...(keptSpec ? { list_spec: keptSpec } : {}), ...(industryState.key ? { industry_key: industryState.key } : {}) };
           }
           if (playbook === "v2" && (tool.name === "propose_memory_update" || tool.name === "confirm_memory_update")) {
             const row = asRecord(tool.input);
