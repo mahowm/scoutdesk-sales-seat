@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { callRequestGuidance } from "@/lib/scout/call-request";
+import { storedCompanyFilter } from "@/lib/scout/v2/company-filter";
 import { CLASSIFIED_INDUSTRY_KEYS } from "@/lib/scout/v2/research-record";
 import { industryShortlist, type SignalHit } from "@/lib/scout/v2/signals";
 
@@ -84,7 +85,12 @@ export function effectivePipelineNote(context: unknown): string {
   const effective = asRecord(asRecord(asRecord(context)?.pipeline_settings)?.effective);
   if (!effective) return "";
   const lines = ["CURRENT LEAD PIPELINE SETTINGS (already in force):"];
-  if (typeof effective.refuse_insolvent === "boolean") lines.push(`refuse_insolvent: ${effective.refuse_insolvent}`);
+  // The engine reports refuse_insolvent true with source 'default' when nothing is stored. That is not a choice.
+  if (typeof effective.refuse_insolvent === "boolean" && effective.refuse_insolvent_source !== "default") {
+    lines.push(`refuse_insolvent: ${effective.refuse_insolvent}`);
+  }
+  const stored = storedCompanyFilter(asRecord(asRecord(asRecord(context)?.pipeline_settings)?.explicit)?.company_filter);
+  if (stored) lines.push(`company_filter: ${JSON.stringify(stored)}`);
   const match = text(effective.match_strictness);
   if (match) lines.push(`match_strictness: ${match}`);
   if (typeof effective.daily_intake_limit === "number") lines.push(`daily_intake_limit: ${effective.daily_intake_limit}`);

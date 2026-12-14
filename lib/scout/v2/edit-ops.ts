@@ -8,6 +8,7 @@ import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
 import { CLIENT_NOT_RUNNING_LINE, INSOLVENCY_STEP_KEY, SCOUT_MATCH_STRICTNESS } from "@/lib/scout/v2/pipeline-settings";
 import type { ResolvedSignals } from "@/lib/scout/v2/signals";
 import { applySignalResolution, contactOrderRejected, ensureInsolvencySources, signalIdsIn } from "@/lib/scout/v2/submit";
+import { companyFilterSettingIssue } from "@/lib/scout/v2/company-filter";
 import type { SeqVocabulary } from "@/lib/scout/v2/vocabulary";
 import { fallbackVocabulary } from "@/lib/scout/v2/vocabulary";
 
@@ -103,8 +104,10 @@ function sourceRemoved(op: EditOp): boolean {
   return false;
 }
 
-function pipelineSettingIssue(path: string[], value: unknown): string | null {
+function pipelineSettingIssue(path: string[], value: unknown, mode?: string, vocabulary?: SeqVocabulary, kind = "set_setting"): string | null {
   const joined = path.join(".");
+  const filterIssue = kind === "set_setting" ? companyFilterSettingIssue(path, value, mode, vocabulary) : null;
+  if (filterIssue) return filterIssue;
   if (joined === "settings.pipeline_settings.refuse_insolvent" && typeof value !== "boolean") return "refuse_insolvent must be true or false.";
   if (joined === "settings.pipeline_settings.match_strictness") {
     const match = text(value).toLowerCase();
@@ -221,7 +224,7 @@ export function validateEditOps(input: unknown, options: { vocabulary?: SeqVocab
       const path = pathOf(op.path);
       const pathIssue = settingPathIssue(path);
       if (pathIssue) issues.push(pathIssue);
-      const settingIssue = pipelineSettingIssue(path, op.value);
+      const settingIssue = pipelineSettingIssue(path, op.value, text(op.mode) || undefined, vocabulary, kind);
       if (settingIssue) issues.push(settingIssue);
     }
     if (kind === "set_meta" && !text(op.name) && !text(op.client_label) && !text(op.audience_summary)) {

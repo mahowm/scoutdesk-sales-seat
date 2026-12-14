@@ -1,3 +1,4 @@
+import { companyFilterStaffValue } from "@/lib/scout/v2/company-filter";
 import { SALES_PIPELINE_RPC, SALES_PIPELINE_RPC_ENABLED } from "@/lib/scout/v2/pipeline-settings";
 import { isMissingSequenceRpc } from "@/lib/sequences/model";
 import type { RpcClient } from "@/lib/scout/v2/vocabulary";
@@ -443,7 +444,8 @@ export function targetListReadback(spec: unknown): string[] {
 
 export type StaffChoiceRow = { label: string; value: string; flag: string | null };
 
-export function staffChoiceRows(settings: unknown, internal: unknown): StaffChoiceRow[] {
+/** steps is optional. An x_insolvency step with no refuse_insolvent key reads as true. */
+export function staffChoiceRows(settings: unknown, internal: unknown, steps?: unknown): StaffChoiceRow[] {
   const pipeline = record(record(settings)?.pipeline_settings) ?? {};
   const bag = record(internal) ?? {};
   const defaults = Array.isArray(bag.defaults_applied) ? bag.defaults_applied.filter((item): item is string => typeof item === "string") : [];
@@ -454,14 +456,20 @@ export function staffChoiceRows(settings: unknown, internal: unknown): StaffChoi
     open: "Open: as many fitting firms as possible",
     strict: "Strict (staff only): wait until every step is ready",
   };
+  const hasInsolvencyStep = Array.isArray(steps) && steps.some((step) => record(step)?.key === "x_insolvency");
+  const insolvencyValue = pipeline.refuse_insolvent === false
+    ? "Include companies in an insolvency process"
+    : pipeline.refuse_insolvent === true || hasInsolvencyStep
+      ? "Leave them out"
+      : "Not left out (warning shown)";
   const staffFlag = bag.staff_strict_preserved === true || match === "strict" ? "Staff set this. A Scout draft cannot replace it." : null;
   return [
     {
       label: "Insolvency",
-      value: pipeline.refuse_insolvent === false ? "Include companies in an insolvency process" : "Leave them out",
+      value: insolvencyValue,
       flag: defaults.includes("refuse_insolvent") ? "Default applied" : null,
     },
-    { label: "Dissolved and struck-off", value: "Always left out", flag: null },
+    { label: "Company filter", value: companyFilterStaffValue(pipeline.company_filter), flag: null },
     {
       label: "How closely a lead must match",
       value: matchValue[match] || match,
