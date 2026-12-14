@@ -29,6 +29,48 @@ export type StepTypeRunnability = {
   reason: string;
 };
 
+/** From sales.seq_vocabulary().pipeline_settings.company_filter.values (migration 0189). */
+export type CompanyFilterVocabulary = {
+  entity_types: string[];
+  company_status: string[];
+  email_policy: string[];
+};
+
+export function fallbackCompanyFilterVocabulary(): CompanyFilterVocabulary {
+  return {
+    entity_types: [
+      "ltd", "guarantee", "cic", "plc", "llp", "partnership", "scottish_partnership", "sole_trader", "charity",
+      "registered_society", "public_body", "overseas", "unlimited", "unincorporated", "other_corporate", "unknown",
+    ],
+    company_status: ["active", "dormant", "dissolved", "insolvent", "strike_off_proposed", "other", "unknown"],
+    email_policy: ["show_all", "corporate_only"],
+  };
+}
+
+/** The vocabulary's own company-filter values, or the portal copy above. */
+export function companyFilterVocabulary(vocabulary?: SeqVocabulary | null): CompanyFilterVocabulary {
+  return vocabulary?.company_filter ?? fallbackCompanyFilterVocabulary();
+}
+
+function companyFilterFromPayload(pipelineSettings: unknown): CompanyFilterVocabulary | undefined {
+  const settings = pipelineSettings && typeof pipelineSettings === "object" && !Array.isArray(pipelineSettings) ? pipelineSettings as Record<string, unknown> : null;
+  const filter = settings?.company_filter;
+  const filterRow = filter && typeof filter === "object" && !Array.isArray(filter) ? filter as Record<string, unknown> : null;
+  const values = filterRow?.values;
+  const row = values && typeof values === "object" && !Array.isArray(values) ? values as Record<string, unknown> : null;
+  if (!row) return undefined;
+  const base = fallbackCompanyFilterVocabulary();
+  const entity = stringList(row.entity_types);
+  const status = stringList(row.company_status);
+  const policy = stringList(row.email_policy);
+  if (!entity.length && !status.length && !policy.length) return undefined;
+  return {
+    entity_types: entity.length ? entity : base.entity_types,
+    company_status: status.length ? status : base.company_status,
+    email_policy: policy.length ? policy : base.email_policy,
+  };
+}
+
 export type SeqVocabulary = {
   lanes: string[];
   step_types: string[];
@@ -41,6 +83,8 @@ export type SeqVocabulary = {
   insolvency_sources_active: boolean;
   /** Omitted when the vocabulary has no step_type_runnability yet. */
   step_type_runnability?: Record<string, StepTypeRunnability>;
+  /** Omitted when the vocabulary has no pipeline_settings.company_filter yet (before migration 0189). */
+  company_filter?: CompanyFilterVocabulary;
 };
 
 const TTL_MS = 10 * 60 * 1000;
@@ -167,6 +211,7 @@ export function vocabularyFromPayload(data: unknown): SeqVocabulary | null {
   const actions = stringList(row.watchlist_actions ?? row.watchlistActions);
   const links = stringList(row.link_kinds ?? row.linkKinds);
   const stepTypeRunnability = stepTypeRunnabilityFrom(row.step_type_runnability);
+  const companyFilter = companyFilterFromPayload(row.pipeline_settings);
   return {
     lanes: lanes.length ? lanes : base.lanes,
     step_types: stepTypes,
@@ -177,6 +222,7 @@ export function vocabularyFromPayload(data: unknown): SeqVocabulary | null {
     providers: providersFrom(row.providers, base.providers),
     insolvency_sources_active: row.insolvency_sources_active === true,
     ...(stepTypeRunnability ? { step_type_runnability: stepTypeRunnability } : {}),
+    ...(companyFilter ? { company_filter: companyFilter } : {}),
   };
 }
 

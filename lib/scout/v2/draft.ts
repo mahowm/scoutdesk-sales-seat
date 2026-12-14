@@ -35,7 +35,9 @@ export function exclusionLabel(label: string): string {
   if (/struck[-\s]?off|strike[-\s]?off/.test(lower)) return "Leaves out struck-off companies";
   if (/winding[-\s]?up|wound up/.test(lower)) return "Leaves out companies being wound up";
   if (/\breceivership\b|\bbankrupt/.test(lower)) return "Leaves out companies in insolvency";
-  const body = raw.charAt(0).toLowerCase() + raw.slice(1);
+  // A label that already says "Leave out ..." or "Leaves out ..." must not be doubled.
+  const bare = raw.replace(/^(?:please\s+)?(?:leaves?|leaving)\s+out\s+/i, "").replace(/^(?:exclude|excludes|excluding|omit|omits|omitting)\s+/i, "");
+  const body = bare.charAt(0).toLowerCase() + bare.slice(1);
   return `Leaves out ${body}`;
 }
 
@@ -98,7 +100,7 @@ export function visibleDraft(input: unknown): { draft: ScoutDraft | null; error:
     })
     .filter((step) => step.label && !clientSurfaceLeak(step.label))
     .slice(0, 40);
-  const choices = draftChoiceLines(sequence.settings).filter((line) => !clientSurfaceLeak(line)).slice(0, 4);
+  const choices = draftChoiceLines(sequence.settings).filter((line) => !clientSurfaceLeak(line)).slice(0, 6);
   if (!name && !audience && steps.length === 0) {
     return { draft: null, error: "The draft needs a name, an audience, or a step." };
   }

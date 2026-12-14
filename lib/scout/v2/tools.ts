@@ -21,11 +21,25 @@ export const listSpecSchema = {
   },
 } as const;
 
+/** Only when the client asks to leave out, or keep only, kinds of company. Values are checked against the vocabulary when the lead pipeline is saved. */
+export const companyFilterSchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    entity_types: { type: "array", items: { type: "string" } },
+    exclude_entity_types: { type: "array", items: { type: "string" } },
+    company_status: { type: "array", items: { type: "string" } },
+    exclude_company_status: { type: "array", items: { type: "string" } },
+    email_policy: { type: "string" },
+  },
+} as const;
+
 export const pipelineSettingsSchema = {
   type: "object",
   additionalProperties: false,
   properties: {
     refuse_insolvent: { type: "boolean" },
+    company_filter: companyFilterSchema,
     match_strictness: { type: "string", enum: [...SCOUT_MATCH_STRICTNESS] },
     daily_intake_limit: { type: "integer", minimum: 0, maximum: 1000 },
   },
@@ -127,7 +141,7 @@ export function buildV2Tools(vocabulary: SeqVocabulary = fallbackVocabulary()) {
   };
   const submit = {
     ...SUBMIT_SEQUENCES_TOOL,
-    description: `Save the one lead pipeline the client has just confirmed. Step type is one of: ${vocabulary.step_types.join(", ")}. watchlist is the audience-led start and belongs in buying_moments, with internal.audience. Exclusion steps must carry role suppressor. settings.start_mode is event_led or audience_led. settings.watchlist_action is wait_for_signal or enrich_now, and only for audience_led. settings.pipeline_settings.refuse_insolvent is true or false. settings.pipeline_settings.match_strictness is events_only, signals_only or open. Never send strict. settings.pipeline_settings.daily_intake_limit is a whole number from 0 to 1000. The usual number is 50. 0 pauses intake. Only send it when the client asks for a different number. When refuse_insolvent is true, include a signal step with key x_insolvency, role suppressor and the client label for leaving out companies in insolvency. The portal attaches that step's sources only when they are active. settings.qualification_rules.list_spec is the target list: sector codes, areas, company types, age, size and exclusions. Do not send tier keys. internal_settings.source_notes is an object { note } or an array of strings, never a bare string. internal_settings.coverage is the staff note { level, weak_steps, fallback, note }. List each source ref or directory code once per step. Call this once. Do not say anything is saved until this tool returns ok. A step that is not connected yet is still a valid choice. Never mention connection status.`,
+    description: `Save the one lead pipeline the client has just confirmed. Step type is one of: ${vocabulary.step_types.join(", ")}. watchlist is the audience-led start and belongs in buying_moments, with internal.audience. Exclusion steps must carry role suppressor. settings.start_mode is event_led or audience_led. settings.watchlist_action is wait_for_signal or enrich_now, and only for audience_led. settings.pipeline_settings.refuse_insolvent is true or false, and is only sent when the client chose; leave it out otherwise. settings.pipeline_settings.company_filter is only sent when the client asks to leave out, or keep only, kinds of company; it holds the lists entity_types, exclude_entity_types, company_status and exclude_company_status. settings.pipeline_settings.match_strictness is events_only, signals_only or open. Never send strict. settings.pipeline_settings.daily_intake_limit is a whole number from 0 to 1000. The usual number is 50. 0 pauses intake. Only send it when the client asks for a different number. When refuse_insolvent is true, include a signal step with key x_insolvency, role suppressor and the client label for leaving out companies in insolvency. The portal attaches that step's sources only when they are active. settings.qualification_rules.list_spec is the target list: sector codes, areas, company types, age, size and exclusions. Do not send tier keys. internal_settings.source_notes is an object { note } or an array of strings, never a bare string. internal_settings.coverage is the staff note { level, weak_steps, fallback, note }. List each source ref or directory code once per step. Call this once. Do not say anything is saved until this tool returns ok. A step that is not connected yet is still a valid choice. Never mention connection status.`,
     input_schema: {
       ...SUBMIT_SEQUENCES_TOOL.input_schema,
       properties: {
