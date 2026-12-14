@@ -171,13 +171,13 @@ export function submitFailedReport(input: { where: string; code: string; version
   };
 }
 
-export function turnCrashedReport(input: { where: string; code: string; clientId?: string | null; sequenceId?: string | null; versionId?: string | null; actAsSession?: string | null }): ReportInput {
+export function turnCrashedReport(input: { where: string; code: string; note?: string | null; clientId?: string | null; sequenceId?: string | null; versionId?: string | null; actAsSession?: string | null }): ReportInput {
   return {
     kind: "scout_turn_crashed",
     where: input.where,
     code: input.code,
     title: "A Scout chat turn did not finish",
-    body: `Scout could not finish a reply (${input.where.replace(/_/g, " ")}, code ${input.code}). The client was shown a plain message asking them to try again.`,
+    body: `Scout could not finish a reply (${input.where.replace(/_/g, " ")}, code ${input.code}). The client was shown a plain message asking them to try again.${input.note ? " " + input.note : ""}`,
     clientId: input.clientId ?? null,
     sequenceId: input.sequenceId ?? null,
     versionId: input.versionId ?? null,

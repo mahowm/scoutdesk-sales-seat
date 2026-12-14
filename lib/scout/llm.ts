@@ -653,6 +653,15 @@ export function toolNeedsAnotherTurn(result: unknown): boolean {
   return false;
 }
 
+/** update_draft came back with the draft unchanged: either refused, or a re-send that matched nothing new. */
+export function draftCallChangedNothing(name: string, result: unknown): boolean {
+  if (name !== "update_draft") return false;
+  return record(result)?.changed === false;
+}
+
+const RETRY_DRAFT =
+  "The draft did not change. Look at current_steps in that result, name each step you want to change by its key, send only those steps with their new client_label, and call update_draft once more. If it still cannot be done, tell the client plainly that it did not go through. Never say the draft is updated unless it changed.";
+
 function resultMustFix(result: unknown): boolean {
   const row = record(result);
   if (!row) return false;
@@ -738,6 +747,7 @@ export async function completeScout(input: {
     let draftNudged = false;
     let oweDraftSpeech = false;
     let forcedDraftSpeech = false;
+    let draftRetried = false;
     const deadlineAt = input.deadlineAt ?? Number.POSITIVE_INFINITY;
     const now = () => input.clock?.() ?? Date.now();
     const outOfTime = () => input.signal?.aborted === true || deadlineAt - now() < MIN_CALL_MS;
@@ -905,6 +915,7 @@ export async function completeScout(input: {
       let saved = false;
       let needsWords = false;
       let mustFix = false;
+      let retryDraft = false;
       for (const tool of turn.tools) {
         if (await input.cancelled?.()) {
           finish = "cancelled";
@@ -915,6 +926,7 @@ export async function completeScout(input: {
         toolMs.push({ name: tool.name, ms: Date.now() - toolStarted });
         if (submitSucceeded(tool.name, result)) saved = true;
         else if (resultMustFix(result)) mustFix = true;
+        else if (draftCallChangedNothing(tool.name, result) && !draftRetried) retryDraft = true;
         else if (toolNeedsAnotherTurn(result)) needsWords = true;
         results.push({
           type: "tool_result",
@@ -937,9 +949,14 @@ export async function completeScout(input: {
         break;
       }
       const canTool = roomForToolRound(now(), deadlineAt);
+      const retrying = retryDraft && !mustFix && canTool && !draftRetried;
+      if (retrying) draftRetried = true;
       if (mustFix) {
         pendingWords = false;
         results.push({ type: "text", text: FIX_THEN_SPEAK });
+      } else if (retrying) {
+        pendingWords = false;
+        results.push({ type: "text", text: RETRY_DRAFT });
       } else if (!lastText.trim() && (drafted || stopForTool && !canTool)) {
         pendingWords = true;
         wordsPrompt = needsWords ? SPEAK_AFTER_ISSUES : SPEAK_NOW;
@@ -953,7 +970,7 @@ export async function completeScout(input: {
           results.push({ type: "text", text: wordsPrompt });
         }
       }
-      if (!mustFix && (oweDraftSpeech || !canTool) && !lastText.trim()) pendingWords = true;
+      if (!mustFix && !retrying && (oweDraftSpeech || !canTool) && !lastText.trim()) pendingWords = true;
       conversation = [...conversation, { role: "assistant", content: turn.blocks }, { role: "user", content: results }];
     }
     console.info(JSON.stringify({

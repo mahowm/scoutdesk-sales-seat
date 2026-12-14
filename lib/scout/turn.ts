@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import sampleHandoff from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
 import { clientStepLabels, extractHandoff, handoffPayloads, type HandoffSequence } from "@/lib/scout/handoff";
-import { draftStepLabel, draftStepSummary, refusedDraftFields } from "@/lib/scout/v2/draft-refusal";
+import { DRAFT_NOT_APPLIED_LINE, DRAFT_UNCHANGED_NOTE, draftStepLabel, draftStepSummary, draftWithKeys, normaliseDraftPatch, refusedDraftFields, unplacedPatchSteps } from "@/lib/scout/v2/draft-refusal";
 import { describeTurnFailure, DRAFT_UPDATED_LINE } from "@/lib/scout/v2/turn-failure";
 import { scoutHttpError } from "@/lib/scout/http";
 import { supabaseWithSignal } from "@/lib/scout/abort";
@@ -58,14 +58,14 @@ import { getServerSeqVocabulary } from "@/lib/scout/v2/provider-fallback";
 import { appendDraftFence, latestStoredDraft, type ScoutDraft, splitStoredDraft, visibleDraft } from "@/lib/scout/v2/draft";
 import { classifiedIndustryKey, recordV2Research, sessionIndustryKey, setSessionIndustry, toolIndustryKey } from "@/lib/scout/v2/research-record";
 import { loadIndustryShortlist, researchCompany, resolveSignalIds, searchSignals } from "@/lib/scout/v2/signals";
-import { applySignalResolution, clientVisibleStep, contactOrderRejected, ensureInsolvencySources, placeContactsAfterQualify, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
+import { alignHandoff, applySignalResolution, clientVisibleStep, contactOrderRejected, ensureInsolvencySources, placeContactsAfterQualify, signalIdsIn, submitCountIssue } from "@/lib/scout/v2/submit";
 import { confirmMemoryArgs, confirmMemoryUpdate, MEMORY_CARRY_ON, proposeMemoryArgs, proposeMemoryUpdate } from "@/lib/scout/v2/memory";
 const CONFIRMATION = "Your lead pipeline is with our team for a final check.";
 
 function draftSequence(input: unknown): HandoffSequence {
   const root = asRecord(input) ?? {};
   const listed = Array.isArray(root.sequences) ? asRecord(root.sequences[0]) : null;
-  return (listed ?? asRecord(root.sequence) ?? root) as HandoffSequence;
+  return normaliseDraftPatch((listed ?? asRecord(root.sequence) ?? root) as HandoffSequence);
 }
 
 function sequenceNames(sequences: Array<{ label?: string; ref?: string }>): string[] {
@@ -855,7 +855,7 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
       context: promptContextForScout,
       websiteSummary,
       memory,
-      draft: storedDraft ?? ready.draft,
+      draft: draftWithKeys(storedDraft ?? ready.draft, homework?.sequence),
       callRequest: ready.callRequest,
       shortlist,
       pipelineContext: pipelineForPrompt,
@@ -874,13 +874,16 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
   );
   const attachSession = historyOn ? ready.sessionId : null;
   let liveDraft: ScoutDraft | null = storedDraft;
-  /** update_draft changed the draft in this turn. The turn must then answer, whatever else goes wrong. */
+  /** The draft the client sees differs from the one at the start of this turn. Compared, not assumed. */
   let draftChanged = false;
+  /** update_draft ran at least once in this turn, whether or not it changed anything. */
+  let draftTouched = false;
   let modelOutcome: { finish: string; emptyReasons: string[] } | null = null;
-  const alertTurn = (where: string, code: string) => reportPortalError(ready.supabase, turnCrashedReport({ where, code, clientId, actAsSession: actAs }));
+  const alertTurn = (where: string, code: string, note = "") => reportPortalError(ready.supabase, turnCrashedReport({ where, code, note, clientId, actAsSession: actAs }));
+  /** What a turn says when the model said nothing usable: true to what happened to the draft. */
   const draftedAnswer = (): ScoutTurnResult => ({
     status: 200,
-    body: withEngine(withSuggestions(DRAFT_UPDATED_LINE, { handoff: false, manual: false })),
+    body: withEngine(withSuggestions(draftChanged ? DRAFT_UPDATED_LINE : DRAFT_NOT_APPLIED_LINE, { handoff: false, manual: false })),
   });
   let lastDefinition: HandoffSequence | null = homework?.sequence ?? null;
   const rememberReply = async (rows: Array<{ ref: string; label: string; steps: string[] }>) => {
@@ -1053,6 +1056,7 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
           if (playbook === "v2" && tool.name === "update_draft") {
             const prior = lastDefinition;
             const patch = draftSequence(tool.input);
+            const unplaced = unplacedPatchSteps(prior, patch);
             if (await ready.cancelled?.()) return { ok: false, shown: false, error: "cancelled", ...refusedDraftFields(prior, patch) };
             const sequence = keepExistingName(mergeDraftPatch(prior, patch));
             const priorRules = asRecord(asRecord(prior?.settings)?.qualification_rules);
@@ -1065,8 +1069,12 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
               mode: "draft",
               previousListSpec: priorSpec,
             });
+            const unplacedError = unplaced.length
+              ? "I could not find " + unplaced.map((label) => '"' + label + '"').join(", ") + " in the draft. Name each existing step by its key from current_steps, or give a new step its lane and type."
+              : null;
+            const alignError = aligned.error ?? unplacedError;
             const issues = [...aligned.issues];
-            if (aligned.error && !issues.includes(aligned.error)) issues.unshift(aligned.error);
+            if (alignError && !issues.includes(alignError)) issues.unshift(alignError);
             for (const line of preview.issues) {
               const shownLine = contactOrderRejected(line) ? fixBeforeSaving(line) : line;
               if (shownLine && !issues.includes(shownLine)) issues.push(shownLine);
@@ -1078,7 +1086,7 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
             const runnability = mapped.length ? { runnability: mapped } : {};
             const info = mapped.some((item) => clientRunnabilityLine(item.status)) ? { notes: [CLIENT_NOT_RUNNING_LINE] } : {};
             const blockingCount = issues.filter((line) => /^fix before saving/i.test(line)).length;
-            const shown = !aligned.error && Boolean(visibleDraft(aligned.sequence).draft);
+            const shown = !alignError && Boolean(visibleDraft(aligned.sequence).draft);
             const keptSpec = asRecord(asRecord(asRecord(aligned.sequence.settings)?.qualification_rules)?.list_spec);
             if (Date.now() <= deadlineAt) {
               await Promise.race([
@@ -1086,7 +1094,7 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
                 new Promise((resolve) => setTimeout(resolve, 4000)),
               ]);
             }
-            if (aligned.error) return { ok: false, shown: false, error: aligned.error, issues, ...refusedDraftFields(prior, patch), ...info, ...runnability, ...(keptSpec ? { list_spec: keptSpec } : {}) };
+            if (alignError) return { ok: false, shown: false, error: alignError, issues, ...refusedDraftFields(prior, patch), ...info, ...runnability, ...(keptSpec ? { list_spec: keptSpec } : {}) };
             const parsed = visibleDraft(aligned.sequence);
             if (!parsed.draft) return { ok: false, shown: false, error: parsed.error, issues, ...refusedDraftFields(prior, patch), ...info, ...runnability };
             if (await ready.cancelled?.()) return { ok: false, shown: false, error: "cancelled", ...refusedDraftFields(prior, patch) };
@@ -1101,10 +1109,16 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
                 console.error(JSON.stringify({ event: "scout_homework_not_kept", error: why.name, message: why.message }));
               }
             }
-            draftChanged = true;
+            draftTouched = true;
+            // changed is what the client will see, compared with what they saw before. Not "the call returned ok".
+            const visibleChanged = JSON.stringify(liveDraft) !== JSON.stringify(parsed.draft);
+            // Settings the client does not see can still change. Both sides go through the same normaliser, so its own edits are not "a change".
+            const settled = (definition: HandoffSequence | null) => JSON.stringify(definition ? alignHandoff(definition, { mode: "draft" }).sequence : null);
+            const changed = visibleChanged || settled(prior) !== settled(aligned.sequence);
+            if (visibleChanged) draftChanged = true;
             liveDraft = parsed.draft;
             hooks?.onDraft?.(parsed.draft);
-            return { ok: true, shown: true, changed: true, issues, draft: parsed.draft, current_steps: draftStepSummary(aligned.sequence), ...info, ...runnability, ...(keptSpec ? { list_spec: keptSpec } : {}), ...(industryState.key ? { industry_key: industryState.key } : {}) };
+            return { ok: true, shown: true, changed, ...(changed ? {} : { note: DRAFT_UNCHANGED_NOTE }), issues, draft: parsed.draft, current_steps: draftStepSummary(aligned.sequence), ...info, ...runnability, ...(keptSpec ? { list_spec: keptSpec } : {}), ...(industryState.key ? { industry_key: industryState.key } : {}) };
           }
           if (playbook === "v2" && (tool.name === "propose_memory_update" || tool.name === "confirm_memory_update")) {
             const row = asRecord(tool.input);
@@ -1379,10 +1393,11 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
       status: why.status,
       message: why.message,
       draft_changed: draftChanged,
+      draft_touched: draftTouched,
     }));
-    await alertTurn("turn_model_error", why.code);
+    await alertTurn("turn_model_error", why.code, "Draft changed this turn: " + (draftChanged ? "yes" : "no") + ".");
     await closeResearch(industryState.key, industryState.set);
-    if (draftChanged && liveDraft && !saveRefused && !submitFailureLine && !blocking) return draftedAnswer();
+    if (draftTouched && liveDraft && !saveRefused && !submitFailureLine && !blocking) return draftedAnswer();
     if (saveRefused) {
       return { status: 200, body: withEngine(withSuggestions(saveRefused, { handoff: false, manual: true })) };
     }
@@ -1450,9 +1465,14 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
         finish,
         empty_reason: outcome?.emptyReasons ?? [],
         draft_changed: draftChanged,
+        draft_touched: draftTouched,
       }));
-      await alertTurn("turn_no_reply", ("empty_" + finish).slice(0, 40));
-      if (draftChanged && liveDraft) spoken = DRAFT_UPDATED_LINE;
+      await alertTurn(
+        "turn_no_reply",
+        ("empty_" + finish).slice(0, 40),
+        "Why the model said nothing: " + ((outcome?.emptyReasons ?? []).join(", ") || "not recorded") + ". Draft changed this turn: " + (draftChanged ? "yes" : "no") + ".",
+      );
+      if (liveDraft && (draftChanged || draftTouched)) spoken = draftedAnswer().body.reply || spoken;
     }
     if (blocking) {
       return { status: 200, body: withDraft(withSuggestions(spoken, { handoff: false, manual: true })) };

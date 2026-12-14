@@ -84,3 +84,57 @@ export function refusedDraftFields(previous: HandoffSequence | null | undefined,
     ...(added.length ? { added_as_new: added } : {}),
   };
 }
+
+/** Said when a turn could not change the draft and the model has nothing usable to say. The chat stays usable. */
+export const DRAFT_NOT_APPLIED_LINE = "Sorry, that change didn't go through. Could you tell me again what you'd like changed?";
+
+export const DRAFT_UNCHANGED_NOTE =
+  "Nothing changed: the draft on screen is exactly as it was. If the client asked for a change, name the step by its key from current_steps and send only that step with its new client_label. Do not say the draft is updated.";
+
+/**
+ * A patch step may arrive as a bare label, or with "label" (the shape of the draft the model reads back
+ * from the chat) instead of "client_label". Both mean the client label.
+ */
+export function normaliseDraftPatch(patch: HandoffSequence): HandoffSequence {
+  if (!Array.isArray(patch.steps)) return patch;
+  const steps = patch.steps.map((step) => {
+    if (typeof step === "string") return step.trim() ? { client_label: step.trim() } : step;
+    const row = record(step);
+    if (!row) return step;
+    if (typeof row.client_label !== "string" && typeof row.label === "string" && row.label.trim()) {
+      const { label, ...rest } = row;
+      return { ...rest, client_label: label };
+    }
+    return step;
+  });
+  return { ...patch, steps };
+}
+
+/**
+ * Steps in a patch that match no stored step by key or label and carry no step type. A new step needs a
+ * type, so these are renames or edits of a step the call could not find. They are refused, not added.
+ */
+export function unplacedPatchSteps(previous: HandoffSequence | null | undefined, patch: HandoffSequence | null | undefined): string[] {
+  if (!previous) return [];
+  const prior = Array.isArray(previous.steps) ? previous.steps : [];
+  const next = Array.isArray(patch?.steps) ? patch.steps : [];
+  const keys = new Set(prior.map(draftStepKey).filter(Boolean));
+  const labels = new Set(prior.map(draftStepLabel).filter(Boolean));
+  return next.flatMap((step) => {
+    const key = draftStepKey(step);
+    if (key && keys.has(key)) return [];
+    const label = draftStepLabel(step);
+    if (label && labels.has(label)) return [];
+    const row = record(step);
+    if (row && typeof row.type === "string" && row.type.trim()) return [];
+    const shown = typeof row?.client_label === "string" ? row.client_label.trim() : key;
+    return [(shown || "a step").slice(0, 120)];
+  });
+}
+
+/** The draft as the model reads it next turn: the labels the client sees, plus each step's key. */
+export function draftWithKeys<T>(draft: T, sequence: HandoffSequence | null | undefined): T | (T & { current_steps: DraftStepSummary[] }) {
+  const steps = draftStepSummary(sequence);
+  if (!steps.length || !draft || typeof draft !== "object" || Array.isArray(draft)) return draft;
+  return { ...(draft as object), current_steps: steps } as T & { current_steps: DraftStepSummary[] };
+}
