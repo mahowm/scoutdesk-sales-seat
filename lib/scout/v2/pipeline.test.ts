@@ -54,10 +54,11 @@ test("alignHandoff fills defaults, rejects bad enums, and keeps staff strict", (
     steps: [signal("s_award", "main", "New contract won")],
   });
   assert.equal(filled.error, null);
-  const pipeline = (filled.sequence.settings as { pipeline_settings: { refuse_insolvent: boolean; match_strictness: string; daily_intake_limit: number } }).pipeline_settings;
-  assert.equal(pipeline.refuse_insolvent, true);
+  const pipeline = (filled.sequence.settings as { pipeline_settings: { refuse_insolvent?: boolean; match_strictness: string; daily_intake_limit: number } }).pipeline_settings;
+  assert.equal("refuse_insolvent" in pipeline, false, "no default insolvency limit");
+  assert.equal((filled.sequence.steps as Array<{ key?: string }>).some((item) => item.key === "x_insolvency"), false, "no automatic x_insolvency step");
   assert.equal(pipeline.match_strictness, "signals_only");
-  assert.deepEqual((filled.sequence.internal_settings as { defaults_applied: string[] }).defaults_applied, ["refuse_insolvent", "match_strictness", "daily_intake_limit"]);
+  assert.deepEqual((filled.sequence.internal_settings as { defaults_applied: string[] }).defaults_applied, ["match_strictness", "daily_intake_limit"]);
   assert.equal(pipeline.daily_intake_limit, 50);
   assert.equal(alignHandoff({ settings: { pipeline_settings: { match_strictness: "events_only", refuse_insolvent: true } }, steps: [signal("s1", "main", "Hiring")] }).error, null);
   assert.match(alignHandoff({ settings: { pipeline_settings: { match_strictness: "strict", refuse_insolvent: true } }, steps: [signal("s1", "main", "Hiring")] }).error || "", /strict is not available/);
@@ -472,7 +473,7 @@ test("the client draft, a client notification and the chat reply stay free of st
 
 test("the served prompt has the Move 4b chips and the same locked opening", () => {
   const prompt = buildV2SystemPrompt({ context: { client: { name: "North" } }, websiteSummary: "Roofs." });
-  assert.match(prompt, /\["Yes, leave them out","No, include them","You decide"\]/);
+  assert.match(prompt, /\["Leave them out","Keep them in","You decide"\]/);
   assert.match(prompt, /\["Only when something has happened","Fitting firms too, that's fine","As many fitting firms as possible","You decide"\]/);
   assert.equal(prompt.split(V2_LOCKED_INTRO).length - 1, 1);
   assert.match(prompt, /48-hour setup/);
@@ -503,12 +504,12 @@ test("three scripted chats settle the pipeline without a live model", async () =
     ],
   });
   assert.equal(roofing.error, null);
-  const roofPipeline = (roofing.sequence.settings as { pipeline_settings: { refuse_insolvent: boolean; match_strictness: string }; qualification_rules: { list_spec: { sic_prefixes: string[]; postcode_areas: string[] } } });
-  assert.equal(roofPipeline.pipeline_settings.refuse_insolvent, true);
+  const roofPipeline = (roofing.sequence.settings as { pipeline_settings: { refuse_insolvent?: boolean; match_strictness: string }; qualification_rules: { list_spec: { sic_prefixes: string[]; postcode_areas: string[] } } });
+  assert.equal(roofPipeline.pipeline_settings.refuse_insolvent, undefined);
   assert.equal(roofPipeline.pipeline_settings.match_strictness, "signals_only");
   assert.deepEqual(roofPipeline.qualification_rules.list_spec.sic_prefixes, ["4120", "4321"]);
   assert.deepEqual(roofPipeline.qualification_rules.list_spec.postcode_areas, ["B", "WV"]);
-  assert.ok((roofing.sequence.steps as Array<{ key: string }>).some((item) => item.key === "x_insolvency"));
+  assert.equal((roofing.sequence.steps as Array<{ key: string }>).some((item) => item.key === "x_insolvency"), false);
   assert.deepEqual(profileQuestions({ area: "West Midlands", linkedin: "" }, roofing.sequence.steps as Array<{ type?: string }>), { area: false, linkedin: true });
 
   const insolvency = alignHandoff({
