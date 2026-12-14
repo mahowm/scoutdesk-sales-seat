@@ -546,6 +546,14 @@ type RoundLog = {
   empty_reason?: string;
 };
 
+/** What the model reads when a tool throws. Nothing is claimed, and the model still speaks. */
+export const TOOL_THREW_RESULT = {
+  ok: false,
+  shown: false,
+  changed: false,
+  error: "That step failed, so nothing changed. The client still sees the previous draft. Do not say it worked or is on its way. Tell the client in plain words that it did not go through, and offer to try again.",
+} as const;
+
 /** Stop a tool before the words round, and cancel its RPC when the job signal fires. */
 async function runBoundedTool(
   onTool: (tool: ToolUse, signal: AbortSignal) => Promise<unknown>,
@@ -578,6 +586,19 @@ async function runBoundedTool(
       onTool(tool, child.signal).then((value) => {
         finished = true;
         return value;
+      }, (err: unknown) => {
+        finished = true;
+        // A time-out or a cancelled turn belongs to the turn. Anything else a tool throws is told to
+        // the model as a failed call, so the turn can still answer and the chat is not left stuck.
+        const name = err instanceof Error ? err.name : "";
+        if (name === "ScoutCallTimeout" || parent?.aborted || callWasAborted(err)) throw err;
+        console.error(JSON.stringify({
+          event: "scout_tool_threw",
+          tool: tool.name.slice(0, 40),
+          error: name.slice(0, 40) || "Error",
+          message: (err instanceof Error ? err.message : "").replace(/\s+/g, " ").slice(0, 160),
+        }));
+        return TOOL_THREW_RESULT;
       }),
       timed,
     ]);
@@ -702,6 +723,8 @@ export async function completeScout(input: {
   clock?: () => number;
   /** Test overrides for the abort timers. */
   limits?: { toolMs?: number; idleMs?: number };
+  /** Told how the model loop ended, and why a words round came back empty. */
+  onOutcome?: (outcome: { finish: string; emptyReasons: string[] }) => void;
 }): Promise<string> {
   const fetchImpl = input.fetchImpl ?? fetch;
   const messages = input.messages.length > 0 ? input.messages : [{ role: "user" as const, content: "The client opened Talk to Scout." }];
@@ -950,6 +973,11 @@ export async function completeScout(input: {
       ...(roundLog.some((item) => item.empty_reason) ? { empty_reason: roundLog.flatMap((item) => item.empty_reason ? [item.empty_reason] : []) } : {}),
       text_len: lastText.trim().length,
     }));
+    try {
+      input.onOutcome?.({ finish, emptyReasons: roundLog.flatMap((item) => item.empty_reason ? [item.empty_reason] : []) });
+    } catch {
+      // A report that cannot be made never changes the turn.
+    }
     return lastText;
   }
   const response = await fetchImpl("https://api.openai.com/v1/chat/completions", {

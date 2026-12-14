@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import sampleHandoff from "@/lib/scout/__fixtures__/qualintro-roof-owners.json";
 import { clientStepLabels, extractHandoff, handoffPayloads, type HandoffSequence } from "@/lib/scout/handoff";
 import { draftStepLabel, draftStepSummary, refusedDraftFields } from "@/lib/scout/v2/draft-refusal";
+import { describeTurnFailure, DRAFT_UPDATED_LINE } from "@/lib/scout/v2/turn-failure";
 import { scoutHttpError } from "@/lib/scout/http";
 import { supabaseWithSignal } from "@/lib/scout/abort";
 import { ScoutCallTimeout, SCOUT_TIMEOUT_LINE } from "@/lib/scout/statement-retry";
@@ -873,6 +874,14 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
   );
   const attachSession = historyOn ? ready.sessionId : null;
   let liveDraft: ScoutDraft | null = storedDraft;
+  /** update_draft changed the draft in this turn. The turn must then answer, whatever else goes wrong. */
+  let draftChanged = false;
+  let modelOutcome: { finish: string; emptyReasons: string[] } | null = null;
+  const alertTurn = (where: string, code: string) => reportPortalError(ready.supabase, turnCrashedReport({ where, code, clientId, actAsSession: actAs }));
+  const draftedAnswer = (): ScoutTurnResult => ({
+    status: 200,
+    body: withEngine(withSuggestions(DRAFT_UPDATED_LINE, { handoff: false, manual: false })),
+  });
   let lastDefinition: HandoffSequence | null = homework?.sequence ?? null;
   const rememberReply = async (rows: Array<{ ref: string; label: string; steps: string[] }>) => {
     if (!attachSession || !ready.jobId) return;
@@ -990,6 +999,7 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
         jobLogId: hashJobId(ready.jobId || ""),
         requireTool: playbook === "v2" && !editing && clientWantsDraft(ready.latestUser) && !storedDraft && !lastDefinition ? "update_draft" : undefined,
         cancelled: ready.cancelled,
+        onOutcome: (outcome) => { modelOutcome = outcome; },
         tools: vocabulary ? toolsForScoutChat(vocabulary, editing && playbook === "v2") : undefined,
         onText: hooks?.onText,
         onHeartbeat: hooks?.onHeartbeat,
@@ -1083,8 +1093,15 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
             lastDefinition = aligned.sequence;
             if (homework && ready.sessionId && ready.homeworkMemory) {
               homework = { ...homework, sequence: aligned.sequence, ...(keptSpec ? { listSpec: keptSpec } : {}) };
-              await ready.homeworkMemory.remember(ready.userId, ready.sessionId, homework);
+              try {
+                await ready.homeworkMemory.remember(ready.userId, ready.sessionId, homework);
+              } catch (err) {
+                // The draft is still shown. A note that was not kept only costs the next turn a re-read.
+                const why = describeTurnFailure(err);
+                console.error(JSON.stringify({ event: "scout_homework_not_kept", error: why.name, message: why.message }));
+              }
             }
+            draftChanged = true;
             liveDraft = parsed.draft;
             hooks?.onDraft?.(parsed.draft);
             return { ok: true, shown: true, changed: true, issues, draft: parsed.draft, current_steps: draftStepSummary(aligned.sequence), ...info, ...runnability, ...(keptSpec ? { list_spec: keptSpec } : {}), ...(industryState.key ? { industry_key: industryState.key } : {}) };
@@ -1353,7 +1370,19 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
       });
   } catch (err) {
     if (err instanceof ScoutCallTimeout) throw err;
+    const why = describeTurnFailure(err);
+    console.error(JSON.stringify({
+      event: "scout_turn_failed",
+      where: "model_loop",
+      ...(ready.jobId ? { job: hashJobId(ready.jobId) } : {}),
+      error: why.name,
+      status: why.status,
+      message: why.message,
+      draft_changed: draftChanged,
+    }));
+    await alertTurn("turn_model_error", why.code);
     await closeResearch(industryState.key, industryState.set);
+    if (draftChanged && liveDraft && !saveRefused && !submitFailureLine && !blocking) return draftedAnswer();
     if (saveRefused) {
       return { status: 200, body: withEngine(withSuggestions(saveRefused, { handoff: false, manual: true })) };
     }
@@ -1410,7 +1439,21 @@ async function finishScoutTurnBody(ready: ScoutReady, hooks?: ScoutHooks): Promi
     }));
     const withDraft = (body: ScoutTurnResult["body"]): ScoutTurnResult["body"] => withEngine(body);
     const hasDraft = liveDraft !== null || storedDraft !== null || ready.draft != null;
-    const spoken = replyAfterDraft(reply, hasDraft, !llm.stub);
+    let spoken = replyAfterDraft(reply, hasDraft, !llm.stub);
+    if ((!spoken.trim() || spoken === EMPTY_REPLY) && !blocking && !(done && done.saved.length > 0)) {
+      const outcome = modelOutcome as { finish: string; emptyReasons: string[] } | null;
+      const finish = outcome?.finish ?? "unknown";
+      console.error(JSON.stringify({
+        event: "scout_turn_failed",
+        where: "no_reply",
+        ...(ready.jobId ? { job: hashJobId(ready.jobId) } : {}),
+        finish,
+        empty_reason: outcome?.emptyReasons ?? [],
+        draft_changed: draftChanged,
+      }));
+      await alertTurn("turn_no_reply", ("empty_" + finish).slice(0, 40));
+      if (draftChanged && liveDraft) spoken = DRAFT_UPDATED_LINE;
+    }
     if (blocking) {
       return { status: 200, body: withDraft(withSuggestions(spoken, { handoff: false, manual: true })) };
     }
