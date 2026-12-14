@@ -1,3 +1,4 @@
+import { DRAFT_UPDATED_LINE } from "@/lib/scout/v2/turn-failure";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -544,7 +545,8 @@ test("the opening question is not saved once a draft is on screen", async () => 
     },
     body: { messages: [{ role: "user", content: "Yes, let's go. We are a commercial solar installer in Bristol." }], clientId: "c1", sessionId: "11111111-1111-4111-8111-111111111111" },
   });
-  assert.equal(result.body.reply, "");
+  // The opening question is dropped. The draft did change, so the turn says so instead of coming back empty.
+  assert.equal(result.body.reply, DRAFT_UPDATED_LINE);
   assert.ok(result.body.draft);
   assert.equal((result.body.reply || "").includes(OPENING_QUESTION), false);
   resetSeqVocabularyCacheForTests();

@@ -43,9 +43,9 @@ const VOCABULARY_PAYLOAD = {
   },
 };
 
-test("r56 prompt is the one served, with the recorded md5", () => {
+test("r57 prompt is the one served, with the recorded md5", () => {
   const file = readFileSync(new URL("./system-prompt.md", import.meta.url));
-  assert.equal(createHash("md5").update(file).digest("hex"), "2ef6033e139086f7d1d4023a05ddc5f6");
+  assert.equal(createHash("md5").update(file).digest("hex"), "209fb7be4e90f44219f952d7f04a4f4f");
   const prompt = buildV2SystemPrompt({ context: { client: { name: "North" } } });
   assert.match(prompt, /WE FIND AND ENRICH; WE DO NOT FILTER BY DEFAULT/);
   assert.match(prompt, /\["Leave them out","Keep them in","You decide"\]/);
