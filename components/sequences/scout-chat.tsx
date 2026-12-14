@@ -19,6 +19,9 @@ import {
   parseMessagePage,
   SCOUT_HISTORY_RPC,
   sessionIdFromOpen,
+  offerFreshStart,
+  UNFINISHED_CHAT_LINE,
+  NEW_CHAT_LINE,
   USER_MESSAGE_MAX,
   assistantClientMsgId,
   v2IntroClientMsgId,
@@ -196,6 +199,7 @@ export function ScoutChat({
   resumeSessionId,
   continuation,
   editDraft,
+  startNew,
 }: {
   supabase: SupabaseClient;
   userId: string;
@@ -209,6 +213,8 @@ export function ScoutChat({
   resumeSessionId?: string;
   /** Shown once when that chat has no messages yet. Null when the chat is being resumed. */
   continuation?: { line: string; chips: string[] } | null;
+  /** Opened from "Start a new lead pipeline": an unfinished chat is offered as start new or carry on. */
+  startNew?: boolean;
   /** Draft version from start_sequence_edit, so a save can name the version it expects. */
   editDraft?: { sequenceId: string; version: number | null; versionId: string | null; decisionNote: string | null } | null;
 }) {
@@ -239,11 +245,13 @@ export function ScoutChat({
   const [nextBefore, setNextBefore] = useState<string | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [confirmNew, setConfirmNew] = useState(false);
+  const [unfinished, setUnfinished] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
   const [engineBlock, setEngineBlock] = useState<string | null>(null);
   const [booting, setBooting] = useState(true);
   const [mounted, setMounted] = useState(false);
   const started = useRef(false);
+  const offeredFresh = useRef(false);
   const historyMode = useRef(false);
   const historySession = useRef<string | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
@@ -587,6 +595,7 @@ export function ScoutChat({
     const flagBody = await fetch("/api/scout").then((response) => response.json()).catch(() => ({})) as { playbook?: string };
     const flag = flagBody.playbook === "v2" ? "v2" : "v1";
     let id = resumeSessionId || "";
+    let reused: unknown = false;
     if (!id) {
       const opened = await supabase.schema("sales").rpc(SCOUT_HISTORY_RPC.open, openSessionArgs(clientId, actAsSession, flag));
       const openResult = historyError(opened.error, opened.data);
@@ -598,6 +607,7 @@ export function ScoutChat({
         return;
       }
       id = sessionIdFromOpen(openResult.data) || "";
+      reused = openResult.data.reused;
       if (!id) {
         setBanner("Scout could not open this chat.");
         setBusy(false);
@@ -649,6 +659,11 @@ export function ScoutChat({
     }
     setMessages(chat);
     messagesRef.current = chat;
+    if (offerFreshStart({ startNew: startNew && !offeredFresh.current, reused, messages: chat })) {
+      offeredFresh.current = true;
+      setUnfinished(true);
+      setConfirmNew(true);
+    }
     await releaseFinishedTurn(chat);
     } catch {
       setBanner("Scout could not open this chat.");
@@ -717,6 +732,7 @@ export function ScoutChat({
   async function startFresh() {
     const id = historySession.current;
     setConfirmNew(false);
+    setUnfinished(false);
     if (!id) return;
     switching.current = true;
     flightGen.current += 1;
@@ -1134,7 +1150,7 @@ export function ScoutChat({
             <Button type="button" variant="secondary" onClick={() => { setCallOpen((open) => !open); setCallNote(null); }}>Request a call</Button>
           ) : null}
           {historyFlag ? (
-            <button type="button" className="text-sm text-muted underline disabled:opacity-50" disabled={booting} onClick={() => setConfirmNew(true)}>Start a new lead pipeline</button>
+            <button type="button" className="text-sm text-muted underline disabled:opacity-50" disabled={booting} onClick={() => { setUnfinished(false); setConfirmNew(true); }}>Start a new lead pipeline</button>
           ) : null}
           {liveDraft && !draftOpen ? (
             <button type="button" className="hidden text-sm text-muted underline md:inline" onClick={() => setDraftOpen(true)}>Show lead pipeline</button>
@@ -1156,10 +1172,10 @@ export function ScoutChat({
       ) : null}
       {historyFlag && confirmNew ? (
         <div className="mx-4 mb-3 grid gap-2 rounded-xl border border-line bg-card p-3">
-          <p className="text-sm">Close this chat and start a new lead pipeline?</p>
+          <p className="text-sm">{unfinished ? UNFINISHED_CHAT_LINE : NEW_CHAT_LINE}</p>
           <div className="flex gap-2">
             <Button type="button" onClick={() => void startFresh()}>Start new</Button>
-            <Button type="button" variant="ghost" onClick={() => setConfirmNew(false)}>Cancel</Button>
+            <Button type="button" variant="ghost" onClick={() => { setConfirmNew(false); setUnfinished(false); }}>{unfinished ? "Carry on with this one" : "Cancel"}</Button>
           </div>
         </div>
       ) : null}

@@ -368,3 +368,18 @@ export async function recordAssistantTurn(input: {
   if (!result.ok) return { ok: false, closed: result.closed, message: result.message, code: result.code };
   return { ok: true, duplicate: result.data.duplicate === true };
 }
+
+/** Shown when "Start a new lead pipeline" on the list finds an unfinished chat. */
+export const UNFINISHED_CHAT_LINE = "You have an unfinished lead pipeline here. Start a new one instead?";
+export const NEW_CHAT_LINE = "Close this chat and start a new lead pipeline?";
+
+/**
+ * "Start a new lead pipeline" on the list opens the panel. The engine keeps one open new-pipeline chat
+ * per person (scout_open_session reuses it), so a reused chat that the client has already answered in
+ * is offered as a choice: start new (closes it; nothing is deleted) or carry on. An unused chat is
+ * already new.
+ */
+export function offerFreshStart(input: { startNew?: boolean; reused: unknown; messages: ReadonlyArray<{ role: string }> }): boolean {
+  if (!input.startNew || input.reused !== true) return false;
+  return input.messages.some((item) => item.role === "user");
+}

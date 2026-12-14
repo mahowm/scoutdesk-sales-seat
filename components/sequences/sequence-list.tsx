@@ -157,6 +157,7 @@ export function SequenceList() {
           onClose={() => setChat(false)}
           onManual={() => { setChat(false); setManual(true); }}
           onSaved={() => load()}
+          startNew
         />
       ) : null}
       {manual && clientId ? (
