@@ -51,6 +51,7 @@ import {
 import { REVIEW_REASONS, reviewDecisionIssue } from "@/lib/scout/v2/review";
 import { MatchStrictnessControl } from "@/components/admin/match-strictness";
 import { CompanyFilterPanel } from "@/components/admin/company-filter";
+import { filterPayload, loadCompanyFilter, type CompanyFilterState } from "@/lib/admin/company-filter";
 import {
   draftVersionSettings,
   parseDraftMatchWrite,
@@ -124,6 +125,7 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
   const [liveCoverage, setLiveCoverage] = useState<ThinCoverage | "unknown" | null>(null);
   const [snapshot, setSnapshot] = useState<ThinCoverage | null>(null);
   const [insolvencySourcesActive, setInsolvencySourcesActive] = useState(false);
+  const [filterRead, setFilterRead] = useState<CompanyFilterState | null>(null);
   const [runnability, setRunnability] = useState<Record<string, unknown> | null>(null);
   const [buildPlan, setBuildPlan] = useState<StepRunnabilityInfo[] | null>(null);
   const [heldByStep, setHeldByStep] = useState<Record<string, number>>({});
@@ -197,6 +199,13 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
           setHeldByStep(counts);
         });
         void getSeqVocabulary(supabase).then((vocabulary) => setInsolvencySourcesActive(vocabulary.insolvency_sources_active));
+        setFilterRead(null);
+        if (nextSequenceId) {
+          // The engine's labels, and the filter in force with its source. A failed read keeps the plain names.
+          void loadCompanyFilter(supabase, { sequenceId: nextSequenceId })
+            .then((next) => { if (ticket === loadGen.current) setFilterRead(next); })
+            .catch(() => undefined);
+        }
         if (review) {
           const staffSteps = parseStaffSteps(reviewVersion.steps);
           setSteps(staffSteps);
@@ -458,6 +467,8 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
         snapshot={snapshot}
         insolvencySourcesActive={insolvencySourcesActive || !steps.some((step) => step.key === INSOLVENCY_STEP_KEY)}
         steps={steps}
+        companyFilter={filterRead}
+        isLiveVersion={versionStatus === "live"}
       />
       {versionStatus ? (
         <MatchStrictnessControl
@@ -669,8 +680,13 @@ function PipelineStaffSummary({
   snapshot,
   insolvencySourcesActive,
   steps,
+  companyFilter,
+  isLiveVersion,
 }: {
   steps: Array<{ key?: string }>;
+  /** sales.admin_company_filter for this lead pipeline. Its effective filter is the live version's. */
+  companyFilter: CompanyFilterState | null;
+  isLiveVersion: boolean;
   settings: Record<string, unknown>;
   internal: Record<string, unknown>;
   live: ThinCoverage | "unknown" | null;
@@ -681,7 +697,10 @@ function PipelineStaffSummary({
     ? settings.qualification_rules as Record<string, unknown>
     : null;
   const hasChoices = !!settings.pipeline_settings && typeof settings.pipeline_settings === "object";
-  const rows = hasChoices ? staffChoiceRows(settings, internal, steps) : [];
+  const rows = hasChoices ? staffChoiceRows(settings, internal, steps, {
+    effective: isLiveVersion && companyFilter ? { ...filterPayload(companyFilter.effective), source: companyFilter.source } : undefined,
+    labels: companyFilter ?? undefined,
+  }) : [];
   const list = targetListReadback(rules?.list_spec);
   const note = internal.coverage && typeof internal.coverage === "object" ? (internal.coverage as Record<string, unknown>).note : null;
   const banner = staffCoverageBanner({

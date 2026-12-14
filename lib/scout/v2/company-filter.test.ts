@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { exclusionLabel } from "@/lib/scout/v2/draft";
-import { checkCompanyFilter, companyFilterClientLines, companyFilterSettingIssue, companyFilterStaffValue } from "@/lib/scout/v2/company-filter";
+import { parseCompanyFilter } from "@/lib/admin/company-filter";
+import { checkCompanyFilter, contextCompanyFilter, companyFilterClientLines, companyFilterSettingIssue, companyFilterStaffValue } from "@/lib/scout/v2/company-filter";
 import { clientSurfaceLeak } from "@/lib/scout/v2/guard";
 import { staffChoiceRows } from "@/lib/scout/v2/coverage";
 import { validateEditOps } from "@/lib/scout/v2/edit-ops";
@@ -219,4 +220,60 @@ test("a custom suppressor label is not doubled into 'Leaves out leave out'", () 
   assert.equal(exclusionLabel("Sole traders"), "Leaves out sole traders");
   assert.equal(exclusionLabel("Leave out companies in insolvency"), "Leaves out companies in insolvency");
   assert.equal(/leaves out leave/i.test(exclusionLabel("Leave out firms with a hiring freeze")), false);
+});
+
+// 0190: sales.scout_get_context effective.company_filter, as core.lead_company_filter returns it on staging.
+const EFFECTIVE_RULES = { source: "pipeline_rules", email_policy: "show_all", entity_types: ["ltd", "llp"], company_status: [], exclude_entity_types: [], exclude_company_status: [] };
+const EFFECTIVE_NONE = { source: "default", email_policy: "show_all", entity_types: [], company_status: [], exclude_entity_types: [], exclude_company_status: [] };
+
+test("0190: the company filter is read from effective with its source, and from explicit when effective has none", () => {
+  assert.deepEqual(contextCompanyFilter({ explicit: {}, effective: { company_filter: EFFECTIVE_RULES } }), { filter: { entity_types: ["ltd", "llp"] }, source: "pipeline_rules", from: "effective" });
+  assert.deepEqual(contextCompanyFilter({ explicit: { company_filter: { exclude_entity_types: ["sole_trader"] } }, effective: { company_filter: EFFECTIVE_NONE } }), { filter: null, source: "default", from: "effective" }, "effective wins when it is there");
+  assert.deepEqual(contextCompanyFilter({ explicit: { company_filter: { exclude_entity_types: ["sole_trader"] } }, effective: { refuse_insolvent: false } }), { filter: { exclude_entity_types: ["sole_trader"] }, source: "pipeline", from: "explicit" }, "before 0190 explicit is the fallback");
+  assert.deepEqual(contextCompanyFilter({ explicit: {} }), { filter: null, source: null, from: null });
+  assert.deepEqual(contextCompanyFilter(null), { filter: null, source: null, from: null });
+  const adjusted = contextCompanyFilter({ effective: { company_filter: { ...EFFECTIVE_NONE, source: "adjusted", company_status: ["active"], set_at: "2026-12-14T16:00:00Z", reason: "x" } } });
+  assert.deepEqual(adjusted.filter, { company_status: ["active"] });
+  assert.equal(adjusted.source, "adjusted");
+});
+
+test("0190: the edit-chat note uses the effective filter and says where it comes from, else the stored one", () => {
+  const rules = effectivePipelineNote({ pipeline_settings: { explicit: {}, effective: { refuse_insolvent: false, refuse_insolvent_source: "default", match_strictness: "open", company_filter: EFFECTIVE_RULES } } });
+  assert.match(rules, /company_filter: \{"entity_types":\["ltd","llp"\]\} \(from this lead pipeline's older rules/);
+  assert.equal(rules.includes("refuse_insolvent"), false, "unset reads false with source default and is not printed");
+  const stored = effectivePipelineNote({ pipeline_settings: { explicit: {}, effective: { match_strictness: "open", company_filter: { ...EFFECTIVE_NONE, source: "pipeline", exclude_entity_types: ["sole_trader"] } } } });
+  assert.match(stored, /company_filter: \{"exclude_entity_types":\["sole_trader"\]\}\n/);
+  const none = effectivePipelineNote({ pipeline_settings: { explicit: { company_filter: { exclude_entity_types: ["sole_trader"] } }, effective: { match_strictness: "open", company_filter: EFFECTIVE_NONE } } });
+  assert.equal(none.includes("company_filter"), false);
+  const legacy = effectivePipelineNote({ pipeline_settings: { explicit: { company_filter: { company_status: ["active"] } } } });
+  assert.match(legacy, /company_filter: \{"company_status":\["active"\]\}/, "explicit only, no effective");
+  assert.match(effectivePipelineNote({ pipeline_settings: { effective: { refuse_insolvent: false, refuse_insolvent_source: "pipeline" } } }), /refuse_insolvent: false/, "a stored false is still printed");
+});
+
+test("0190: the staff company-filter row uses the effective filter and source when given, else the version's own, with the engine's labels", () => {
+  const labels = parseCompanyFilter({
+    effective: { ...EFFECTIVE_NONE },
+    vocabulary: { entity_types: ["ltd", "sole_trader"], company_status: ["active"] },
+    vocabulary_labels: { entity_types: [{ value: "sole_trader", label: "Sole trader (not on the register)" }], email_policy: [{ value: "corporate_only", label: "Only show emails for corporate subscribers" }] },
+  })!;
+  const row = (pipeline: Record<string, unknown>, options?: Parameters<typeof staffChoiceRows>[3]) =>
+    staffChoiceRows({ pipeline_settings: pipeline }, {}, [], options).find((item) => item.label === "Company filter")!;
+  const effective = row({ company_filter: { exclude_entity_types: ["partnership"] } }, { effective: { ...EFFECTIVE_NONE, source: "adjusted", exclude_entity_types: ["sole_trader"] }, labels });
+  assert.equal(effective.value, "Leaves out: Sole trader (not on the register)");
+  assert.equal(effective.flag, "Set by our team on the live lead pipeline");
+  const fallback = row({ company_filter: { exclude_entity_types: ["sole_trader"], email_policy: "corporate_only" } }, { labels });
+  assert.equal(fallback.value, "Leaves out: Sole trader (not on the register). Emails: only show emails for corporate subscribers");
+  assert.equal(fallback.flag, null);
+  const plain = row({ company_filter: { exclude_entity_types: ["sole_trader"] } });
+  assert.equal(plain.value, "Leaves out: Sole trader");
+  assert.equal(row({}, { effective: EFFECTIVE_NONE }).value, "No company filter. Every company is found and tagged");
+});
+
+test("0190: refuse_insolvent unset still means nothing is left out, and a legacy x_insolvency step still reads as true", () => {
+  const rows = (pipeline: Record<string, unknown>, steps?: unknown) => staffChoiceRows({ pipeline_settings: pipeline }, {}, steps).find((item) => item.label === "Insolvency")?.value;
+  assert.equal(rows({}), "Not left out (warning shown)");
+  assert.equal(rows({}, [{ key: "x_insolvency" }]), "Leave them out");
+  const legacy = alignHandoff({ steps: [signal("s1", "main", "Hiring"), signal("x_insolvency", "suppressor", "Leave out companies in insolvency")] });
+  assert.equal(pipelineOf(legacy).refuse_insolvent, true);
+  assert.equal("refuse_insolvent" in pipelineOf(alignHandoff({ steps: [signal("s1", "main", "Hiring")] })), false);
 });

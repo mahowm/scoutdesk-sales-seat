@@ -110,6 +110,48 @@ test("the vocabulary can send its own labels", () => {
   assert.deepEqual(state?.entityOptions, [{ value: "ltd", label: "Limited company" }, { value: "llp", label: "Limited liability partnership" }]);
 });
 
+// The 0190 shape of vocabulary_labels, as core.company_filter_vocab_labels() returns it on staging.
+const LABELS_0190 = {
+  entity_types: [{ value: "ltd", label: "Private limited company" }, { value: "sole_trader", label: "Sole trader" }, { value: "unknown", label: "Not known" }],
+  company_status: [{ value: "active", label: "Active" }, { value: "insolvent", label: "Insolvent (liquidation, administration or receivership)" }],
+  email_policy: [
+    { value: "show_all", label: "Show all emails (with a PECR warning where it applies)" },
+    { value: "corporate_only", label: "Only show emails for corporate subscribers" },
+  ],
+  notes: { entity_types: "include list" },
+};
+
+test("0190: vocabulary_labels give the names, the codes-only vocabulary and plain names are the fallback", () => {
+  const labelled = parseCompanyFilter({ ...READ, vocabulary_labels: LABELS_0190 })!;
+  assert.equal(labelled.entityOptions.find((option) => option.value === "unknown")?.label, "Not known");
+  assert.equal(labelled.statusOptions.find((option) => option.value === "insolvent")?.label, "Insolvent (liquidation, administration or receivership)");
+  assert.equal(labelled.emailOptions.find((option) => option.value === "corporate_only")?.label, "Only show emails for corporate subscribers");
+  assert.equal(labelled.entityOptions.length, 16, "codes the labels leave out are still offered");
+  assert.equal(labelled.entityOptions.find((option) => option.value === "llp")?.label, "Limited liability partnership");
+  assert.deepEqual(labelled.entityOptions.slice(0, 3).map((option) => option.value), ["ltd", "sole_trader", "unknown"]);
+  assert.deepEqual(
+    describeFilter({ ...EMPTY_FILTER, excludeCompanyStatus: ["insolvent"], emailPolicy: "corporate_only" }, labelled),
+    ["Leaves out status: Insolvent (liquidation, administration or receivership)", "Emails: only show emails for corporate subscribers"],
+  );
+
+  const fallback = parseCompanyFilter(READ)!;
+  assert.equal(fallback.entityOptions.find((option) => option.value === "unknown")?.label, "Company type not known");
+  assert.equal(fallback.emailOptions.find((option) => option.value === "corporate_only")?.label, "Limited companies and other corporate subscribers only");
+  const noLists = parseCompanyFilter({ ...READ, vocabulary: {}, vocabulary_labels: null })!;
+  assert.deepEqual(noLists.emailOptions.map((option) => option.value), ["show_all", "corporate_only"]);
+  const broken = parseCompanyFilter({ ...READ, vocabulary_labels: { entity_types: "nope" } })!;
+  assert.equal(broken.entityOptions[0].label, "Private limited company");
+});
+
+test("0190: the panel uses the engine's names for company types and the email switch, with the plain words as fallback", () => {
+  const html = renderToStaticMarkup(createElement(CompanyFilterEditor, { state: parseCompanyFilter({ ...READ, vocabulary_labels: LABELS_0190 })!, onSave: async () => undefined }));
+  assert.match(html, /Only show emails for corporate subscribers/);
+  assert.match(html, /Not known/);
+  const plain = renderToStaticMarkup(createElement(CompanyFilterEditor, { state: parseCompanyFilter(READ)!, onSave: async () => undefined }));
+  assert.match(plain, /Limited companies and other corporate subscribers only/);
+  for (const code of ["corporate_only", "show_all", "sole_trader"]) assert.equal(html.includes(code), false, code);
+});
+
 test("a pipeline read sends its id, and a client-level read sends null and the client id", async () => {
   assert.deepEqual(companyFilterReadArgs({ sequenceId: "s1" }), { p_sequence_id: "s1" });
   assert.deepEqual(companyFilterReadArgs({ clientId: "c1" }), { p_sequence_id: null, p_client_id: "c1" });
