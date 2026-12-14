@@ -457,6 +457,7 @@ export function SequenceReview({ versionId, listHref = "/admin/lead-pipelines" }
         live={liveCoverage}
         snapshot={snapshot}
         insolvencySourcesActive={insolvencySourcesActive || !steps.some((step) => step.key === INSOLVENCY_STEP_KEY)}
+        steps={steps}
       />
       {versionStatus ? (
         <MatchStrictnessControl
@@ -667,7 +668,9 @@ function PipelineStaffSummary({
   live,
   snapshot,
   insolvencySourcesActive,
+  steps,
 }: {
+  steps: Array<{ key?: string }>;
   settings: Record<string, unknown>;
   internal: Record<string, unknown>;
   live: ThinCoverage | "unknown" | null;
@@ -678,7 +681,7 @@ function PipelineStaffSummary({
     ? settings.qualification_rules as Record<string, unknown>
     : null;
   const hasChoices = !!settings.pipeline_settings && typeof settings.pipeline_settings === "object";
-  const rows = hasChoices ? staffChoiceRows(settings, internal) : [];
+  const rows = hasChoices ? staffChoiceRows(settings, internal, steps) : [];
   const list = targetListReadback(rules?.list_spec);
   const note = internal.coverage && typeof internal.coverage === "object" ? (internal.coverage as Record<string, unknown>).note : null;
   const banner = staffCoverageBanner({
