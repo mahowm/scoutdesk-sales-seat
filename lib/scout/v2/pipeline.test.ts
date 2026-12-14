@@ -11,6 +11,7 @@ import {
   computeThinCoverage,
   loadVersionSourceCoverage,
   queueCoverageBadge,
+  staffChoiceRows,
   staffCoverageBanner,
   withCoverageSnapshot,
   type CoverageStep,
@@ -53,10 +54,11 @@ test("alignHandoff fills defaults, rejects bad enums, and keeps staff strict", (
     steps: [signal("s_award", "main", "New contract won")],
   });
   assert.equal(filled.error, null);
-  const pipeline = (filled.sequence.settings as { pipeline_settings: { refuse_insolvent: boolean; match_strictness: string; daily_intake_limit: number } }).pipeline_settings;
-  assert.equal(pipeline.refuse_insolvent, true);
+  const pipeline = (filled.sequence.settings as { pipeline_settings: { refuse_insolvent?: boolean; match_strictness: string; daily_intake_limit: number } }).pipeline_settings;
+  assert.equal("refuse_insolvent" in pipeline, false, "no default insolvency limit");
+  assert.equal((filled.sequence.steps as Array<{ key?: string }>).some((item) => item.key === "x_insolvency"), false, "no automatic x_insolvency step");
   assert.equal(pipeline.match_strictness, "signals_only");
-  assert.deepEqual((filled.sequence.internal_settings as { defaults_applied: string[] }).defaults_applied, ["refuse_insolvent", "match_strictness", "daily_intake_limit"]);
+  assert.deepEqual((filled.sequence.internal_settings as { defaults_applied: string[] }).defaults_applied, ["match_strictness", "daily_intake_limit"]);
   assert.equal(pipeline.daily_intake_limit, 50);
   assert.equal(alignHandoff({ settings: { pipeline_settings: { match_strictness: "events_only", refuse_insolvent: true } }, steps: [signal("s1", "main", "Hiring")] }).error, null);
   assert.match(alignHandoff({ settings: { pipeline_settings: { match_strictness: "strict", refuse_insolvent: true } }, steps: [signal("s1", "main", "Hiring")] }).error || "", /strict is not available/);
@@ -471,7 +473,7 @@ test("the client draft, a client notification and the chat reply stay free of st
 
 test("the served prompt has the Move 4b chips and the same locked opening", () => {
   const prompt = buildV2SystemPrompt({ context: { client: { name: "North" } }, websiteSummary: "Roofs." });
-  assert.match(prompt, /\["Yes, leave them out","No, include them","You decide"\]/);
+  assert.match(prompt, /\["Leave them out","Keep them in","You decide"\]/);
   assert.match(prompt, /\["Only when something has happened","Fitting firms too, that's fine","As many fitting firms as possible","You decide"\]/);
   assert.equal(prompt.split(V2_LOCKED_INTRO).length - 1, 1);
   assert.match(prompt, /48-hour setup/);
@@ -502,12 +504,12 @@ test("three scripted chats settle the pipeline without a live model", async () =
     ],
   });
   assert.equal(roofing.error, null);
-  const roofPipeline = (roofing.sequence.settings as { pipeline_settings: { refuse_insolvent: boolean; match_strictness: string }; qualification_rules: { list_spec: { sic_prefixes: string[]; postcode_areas: string[] } } });
-  assert.equal(roofPipeline.pipeline_settings.refuse_insolvent, true);
+  const roofPipeline = (roofing.sequence.settings as { pipeline_settings: { refuse_insolvent?: boolean; match_strictness: string }; qualification_rules: { list_spec: { sic_prefixes: string[]; postcode_areas: string[] } } });
+  assert.equal(roofPipeline.pipeline_settings.refuse_insolvent, undefined);
   assert.equal(roofPipeline.pipeline_settings.match_strictness, "signals_only");
   assert.deepEqual(roofPipeline.qualification_rules.list_spec.sic_prefixes, ["4120", "4321"]);
   assert.deepEqual(roofPipeline.qualification_rules.list_spec.postcode_areas, ["B", "WV"]);
-  assert.ok((roofing.sequence.steps as Array<{ key: string }>).some((item) => item.key === "x_insolvency"));
+  assert.equal((roofing.sequence.steps as Array<{ key: string }>).some((item) => item.key === "x_insolvency"), false);
   assert.deepEqual(profileQuestions({ area: "West Midlands", linkedin: "" }, roofing.sequence.steps as Array<{ type?: string }>), { area: false, linkedin: true });
 
   const insolvency = alignHandoff({
@@ -667,4 +669,38 @@ test("live wrappers: vocabulary, list spec, coverage and explicit settings", asy
   });
   assert.match(prompt, /refuse_insolvent: false/);
   assert.match(prompt, /match_strictness: events_only/);
+});
+
+test("the red coverage banner never says the target list has no sector codes when it has some", () => {
+  const none = (fields: Partial<{ list_spec_usable: boolean; fallback: "target_list" | "none" }>) => ({
+    thin: true,
+    level: "none" as const,
+    list_spec_usable: false,
+    fallback: "none" as const,
+    uncovered_steps: [],
+    computed_at: "2026-12-11T09:00:00Z",
+    ...fields,
+  });
+  const usable = staffCoverageBanner({ live: none({ list_spec_usable: true, fallback: "target_list" }), snapshot: null, listCodes: ["6910", "7022"] });
+  assert.equal(usable?.tone, "warn");
+  assert.match(usable?.text || "", /Leads start from the target list \(sector codes 6910, 7022\) only/);
+  assert.doesNotMatch(usable?.text || "", /no sector codes/);
+  const unused = staffCoverageBanner({ live: none({}), snapshot: null, listCodes: ["6910", "7022"] });
+  assert.equal(unused?.tone, "danger");
+  assert.match(unused?.text || "", /sector codes 6910, 7022\) is not being used/);
+  assert.doesNotMatch(unused?.text || "", /has no sector codes/);
+  const empty = staffCoverageBanner({ live: none({}), snapshot: null, listCodes: [] });
+  assert.match(empty?.text || "", /The target list has no sector codes/);
+  const stale = staffCoverageBanner({
+    live: none({ list_spec_usable: true, fallback: "target_list" }),
+    snapshot: null,
+    listCodes: ["6910"],
+    scoutNote: "No monitoring signal reports connected; client chose events_only so no target-list fallback leads until feeds are live.",
+    matchStrictness: "signals_only",
+  });
+  assert.equal(stale?.note, null, "a Scout note that says events only is dropped when the saved setting is signals only");
+  const agreeing = staffCoverageBanner({ live: none({}), snapshot: null, scoutNote: "client chose events_only", matchStrictness: "events_only" });
+  assert.match(agreeing?.note || "", /Scout's note when it saved this: client chose events_only/);
+  const rows = staffChoiceRows({ pipeline_settings: { match_strictness: "signals_only" } }, {});
+  assert.equal(rows.find((row) => row.label === "How closely a lead must match")?.value, "Signals only (default): fitting firms too, while the rest is set up");
 });

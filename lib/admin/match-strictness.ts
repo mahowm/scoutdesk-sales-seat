@@ -350,7 +350,8 @@ export function draftVersionSettings(review: unknown, reviewStatus: string): { s
     if (!version || !DRAFT_VERSIONS.has(text(version.status))) continue;
     const settings = record(version.settings) ?? record(version.client_settings);
     if (!settings) continue;
-    return { settings, internal: record(version.internal_settings) ?? {} };
+    // The engine nests it at internal.internal_settings; the top-level field is an older shape.
+    return { settings, internal: record(record(version.internal)?.internal_settings) ?? record(version.internal_settings) ?? {} };
   }
   return null;
 }

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { adminPipelineStages } from "@/lib/admin/api";
+import { DispatchRoutes } from "@/components/admin/pipeline-dispatch";
 import { useAdmin } from "@/components/admin/context";
 import { AdminPage } from "@/components/admin/ui";
 import { Notice } from "@/components/ui";
@@ -71,14 +72,13 @@ export default function AdminPipelinePage() {
                 {(Array.isArray(pathway.stages) ? pathway.stages : []).map((stage) => {
                   const row = stage as Record<string, unknown>;
                   const work = (row.work ?? {}) as Record<string, unknown>;
-                  const dispatch = (row.dispatch ?? {}) as Record<string, unknown>;
                   return (
                     <tr key={String(row.stage_id)} className="border-b border-line last:border-0">
                       <td className="px-3 py-3">{String(row.name || row.stage_key)}</td>
                       <td className="px-3 py-3">{String(row.position ?? "")}</td>
                       <td className="px-3 py-3">{String(row.owner_kind || "—")}</td>
                       <td className="px-3 py-3">{String(work.queued ?? 0)}</td>
-                      <td className="px-3 py-3">{dispatch.enabled ? "On" : "Off"}</td>
+                      <td className="px-3 py-3"><DispatchRoutes value={row.dispatch} /></td>
                     </tr>
                   );
                 })}

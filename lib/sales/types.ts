@@ -174,6 +174,10 @@ export type LeadDetail = {
   companies_house_number?: string | null;
   company_type?: string | null;
   email_permitted?: boolean;
+  /** 0189: kind, status and emailing note, computed live. */
+  company_facts?: unknown;
+  /** 0189: the facts' warnings as {code, level, message}. */
+  lead_warnings?: unknown;
   company_card?: unknown;
   headline?: string | null;
   why_now?: unknown;

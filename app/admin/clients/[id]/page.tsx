@@ -11,6 +11,8 @@ import { loadClientReadiness, type ClientReadiness } from "@/lib/admin/new-clien
 import { ActAsNow } from "@/components/admin/act-as-now";
 import { PreRegisterForm } from "@/components/admin/preregister-form";
 import { useAdmin } from "@/components/admin/context";
+import { StaffActionsPanel } from "@/components/admin/staff-actions";
+import { CompanyFilterPanel } from "@/components/admin/company-filter";
 import { AdminPage } from "@/components/admin/ui";
 import { Button, Field, Notice } from "@/components/ui";
 import { formatGbp } from "@/lib/format";
@@ -88,6 +90,7 @@ export default function AdminClientPage() {
   return (
     <AdminPage title={name} description="Branches, users and the settings an admin can change.">
       <Link href="/admin/clients" className="text-sm text-muted hover:text-ink">All clients</Link>
+      <StaffActionsPanel entityType="client" entityId={params.id} />
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {message ? <Notice tone="good">{message}</Notice> : null}
       <ClientReadinessPanel readiness={readiness} />
@@ -116,6 +119,7 @@ export default function AdminClientPage() {
         </table>
       </div>
       {canManageUsers(whoami.can) ? <AddBranchButton clientId={params.id} onDone={load} /> : null}
+      <CompanyFilterPanel supabase={supabase} scope={{ clientId: params.id }} title="Company filter for leads outside a lead pipeline" />
       <p className="text-sm">Spend this month {typeof data?.spend_this_month_gbp === "number" ? formatGbp(data.spend_this_month_gbp) : "—"}</p>
       <ClientUsers users={Array.isArray(data?.users) ? (data.users as Record<string, unknown>[]) : []} />
       {canManageUsers(whoami.can) ? <PreRegisterForm initialClientId={params.id} onDone={load} /> : null}

@@ -11,6 +11,7 @@ import { HeldLeadPageActions } from "@/components/admin/held-decisions";
 import { HeldLeadPanel } from "@/components/admin/held-research";
 import { LeadActions } from "@/components/admin/lead-actions";
 import { useAdmin } from "@/components/admin/context";
+import { StaffActionsPanel } from "@/components/admin/staff-actions";
 import { AdminPage } from "@/components/admin/ui";
 import { Notice } from "@/components/ui";
 import { formatGbp, formatWhen, stageLabel } from "@/lib/format";
@@ -19,6 +20,7 @@ export default function AdminLeadPage() {
   const params = useParams<{ id: string }>();
   const { supabase, whoami } = useAdmin();
   const [clientId, setClientId] = useState<string | null>(null);
+  const [clientName, setClientName] = useState<string | null>(null);
   const [name, setName] = useState("Lead");
   const [lead, setLead] = useState<Record<string, unknown> | null>(null);
   const [history, setHistory] = useState<Record<string, unknown>[]>([]);
@@ -35,6 +37,7 @@ export default function AdminLeadPage() {
         setLead(data);
         setName(text(company.legal_name) || text(company.name) || text(lead.company_name) || "Lead");
         setClientId(text(lead.client_id) || text(client.client_id));
+        setClientName(text(client.name) || text(client.client_name) || text(lead.client_name));
         setHistory(Array.isArray(data.state_history) ? (data.state_history as Record<string, unknown>[]) : []);
         const costs = (data.costs ?? {}) as Record<string, unknown>;
         setCost(typeof costs.total_gbp === "number" ? costs.total_gbp : null);
@@ -53,6 +56,7 @@ export default function AdminLeadPage() {
   return (
     <AdminPage title={name} description="This is the lead the client's BDM will see. Approving it does not publish it.">
       <Link href="/admin/leads" className="text-sm text-muted hover:text-ink">All leads</Link>
+      <StaffActionsPanel entityType="lead" entityId={params.id} />
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {lead ? (
         <HeldLeadPanel
@@ -76,7 +80,7 @@ export default function AdminLeadPage() {
         </ol>
       </section>
       <p className="text-sm">Cost to date {cost != null ? formatGbp(cost) : "—"}</p>
-      <LeadActions leadId={params.id} held={held} onDone={() => setTick((value) => value + 1)} />
+      <LeadActions leadId={params.id} clientName={clientName} held={held} onDone={() => setTick((value) => value + 1)} />
     </AdminPage>
   );
 }

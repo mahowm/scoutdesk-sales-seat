@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { collectDrafts, staffVerifiedEmail } from "../sales/present";
 import { labelledHandsets } from "../sales/phones";
-import { ADMIN_LEAD_GAPS, glanceFromRow, projectAdminLead, readClientView } from "./bdm-lead";
+import { ADMIN_LEAD_GAPS, glanceFromRow, projectAdminLead, readClientView, viewerVisibilityLine } from "./bdm-lead";
 
 const payload = {
   lead: {
@@ -85,6 +85,16 @@ test("admin_get_lead projects the seat lead and records the fields it does not h
   assert.match(JSON.stringify(projected.lead.public_source_urls), /contractsfinder/);
 });
 
+test("the 0189 company facts and warnings pass through from the admin lead and the client view", () => {
+  const facts = { entity_label: "Partnership", subscriber_class: "individual", warnings: [{ code: "pecr_individual_subscriber", level: "warning", message: "Partnership" }] };
+  const projected = projectAdminLead({ ...payload, company_facts: facts, client_view: { lead_warnings: facts.warnings } } as never);
+  assert.deepEqual(projected.lead.company_facts, facts);
+  assert.deepEqual(projected.lead.lead_warnings, facts.warnings);
+  const view = readClientView({ company_name: "Northwind", company_facts: facts, lead_warnings: facts.warnings, contacts: [], company_card: {} });
+  assert.ok(view && "lead" in view);
+  if (view && "lead" in view) assert.deepEqual(view.lead.lead_warnings, facts.warnings);
+});
+
 test("a client_view is the seat payload and an error is not mapped", () => {
   const view = readClientView({
     company_name: "Northwind",
@@ -102,6 +112,10 @@ test("a client_view is the seat payload and an error is not mapped", () => {
   assert.equal(view.lead.email_permitted, true);
   assert.equal(view.preview.viewer?.email, "andybrevo@icloud.com");
   assert.deepEqual(readClientView({ error: "no branch", sqlstate: "22023" }), { error: "no branch" });
+  assert.equal(viewerVisibilityLine(true), "Visible to this viewer.");
+  assert.equal(viewerVisibilityLine(false), "Not visible to this viewer.");
+  assert.equal(viewerVisibilityLine(undefined), null);
+  assert.equal(viewerVisibilityLine(null), null);
 });
 
 test("glance icons use decision_makers and ignore contacts, emails and callable_phones", () => {

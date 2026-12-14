@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { actAsPickerMessage, NO_CLIENT_USERS, STAFF_ONLY } from "./act-as-picker";
 import { branchChoices, clientChoices, defaultRole, preregisterFormError, preregisterRpcArgs, roleForKind } from "./preregister";
 import { signoffNoteError } from "./signoff";
 
@@ -28,12 +27,6 @@ test("client and branch choices show names, and the role follows the kind", () =
   assert.equal(defaultRole("client"), "member");
   assert.equal(roleForKind("staff", "member"), "admin");
   assert.equal(preregisterFormError({ email: "a@b.c", kind: "client", role: "member", clientId: "", branchId: "", allBranches: false }), "Choose a client.");
-});
-
-test("act-as explains an empty directory and a staff-only search", () => {
-  assert.equal(actAsPickerMessage({ search: "", rows: [], directoryHasClientUsers: false }).message, NO_CLIENT_USERS);
-  assert.equal(actAsPickerMessage({ search: "ada", rows: [{ type: "staff" }], directoryHasClientUsers: true }).message, STAFF_ONLY);
-  assert.equal(actAsPickerMessage({ search: "ada", rows: [{ type: "client_user" }], directoryHasClientUsers: true }).message, null);
 });
 
 test("approve needs no reason, and reject or send back needs five characters", () => {

@@ -165,7 +165,10 @@ export function sequenceErrorText(code?: string | null, message?: string | null,
   if (/read_only act-as/i.test(detail)) return "This session is read-only.";
   if (isMissingSequenceRpc(code, detail)) return SEQUENCES_LATER;
   if (code === "P0002") return "That lead pipeline could not be found.";
-  if (code === "22023") return detail || "That step, lane, or setting was not accepted.";
+  if (code === "22023") {
+    if (/silently remove/i.test(detail)) return detail;
+    return detail || "That step, lane, or setting was not accepted.";
+  }
   if (code === "42501") return "You cannot change this lead pipeline.";
   return detail || "The lead pipeline could not be saved.";
 }
@@ -393,9 +396,89 @@ export function placeStep(steps: SequenceStep[], activeKey: string, overId: stri
   }
   const overIndex = rest.findIndex((step) => step.key === overId);
   if (overIndex < 0) return steps;
+  // Dropping on a step further down the same lane puts the step after it. Anywhere else it goes before.
+  const sameLane = active.lane === targetLane;
+  const before = steps.findIndex((step) => step.key === activeKey) < steps.findIndex((step) => step.key === overId);
   const next = rest.slice();
-  next.splice(overIndex, 0, moved);
+  next.splice(sameLane && before ? overIndex + 1 : overIndex, 0, moved);
   return next;
+}
+
+/**
+ * One place up or down in the running order of the lanes. At the top or bottom of a lane the step
+ * crosses into the next lane (the end of the lane above, or the start of the lane below). Touch and
+ * keyboard users move steps with this instead of dragging. Returns the same array when it cannot move.
+ */
+export function nudgeStep(steps: SequenceStep[], key: string, direction: "up" | "down"): SequenceStep[] {
+  const ordered = orderedSteps(steps);
+  const index = ordered.findIndex((step) => step.key === key);
+  if (index < 0) return steps;
+  const step = ordered[index];
+  const laneIndex = LANES.findIndex((lane) => lane.id === step.lane);
+  const neighbour = ordered[direction === "up" ? index - 1 : index + 1];
+  if (neighbour && neighbour.lane === step.lane) {
+    const next = ordered.slice();
+    next[index] = neighbour;
+    next[direction === "up" ? index - 1 : index + 1] = step;
+    return next;
+  }
+  const targetLane = LANES[laneIndex + (direction === "up" ? -1 : 1)];
+  if (!targetLane) return steps;
+  const rest = ordered.filter((item) => item.key !== key);
+  const moved = { ...step, lane: targetLane.id };
+  if (direction === "up") {
+    const last = rest.reduce((found, item, at) => (item.lane === targetLane.id ? at : found), -1);
+    if (last < 0) {
+      const firstAfter = rest.findIndex((item) => LANES.findIndex((lane) => lane.id === item.lane) > laneIndex - 1);
+      rest.splice(firstAfter < 0 ? rest.length : firstAfter, 0, moved);
+    } else rest.splice(last + 1, 0, moved);
+  } else {
+    const first = rest.findIndex((item) => item.lane === targetLane.id);
+    if (first >= 0) rest.splice(first, 0, moved);
+    else {
+      const firstAfter = rest.findIndex((item) => LANES.findIndex((lane) => lane.id === item.lane) > laneIndex + 1);
+      rest.splice(firstAfter < 0 ? rest.length : firstAfter, 0, moved);
+    }
+  }
+  return rest;
+}
+
+const PAID_CONTACT_PROVIDERS = new Set(["fullenrich", "apollo", "hunter", "lusha"]);
+
+function looksUpPaidContacts(step: SequenceStep & { internal?: Record<string, unknown> | null }): boolean {
+  if (step.type === "find_contacts") return true;
+  const internal = step.internal;
+  if (!internal || typeof internal !== "object") return false;
+  const names: unknown[] = [];
+  if (Array.isArray(internal.providers)) names.push(...internal.providers);
+  if (typeof internal.provider === "string") names.push(internal.provider);
+  if (Array.isArray(internal.sources)) {
+    for (const source of internal.sources) {
+      if (source && typeof source === "object") names.push((source as Record<string, unknown>).provider);
+    }
+  }
+  return names.some((name) => typeof name === "string" && PAID_CONTACT_PROVIDERS.has(name.trim().toLowerCase()));
+}
+
+/**
+ * The engine refuses to save a lead pipeline that looks up paid contact details before it has checked
+ * the company is a good fit, so nobody pays for contacts at firms that do not match. This is the same
+ * rule in plain words, so it can be shown next to Save before the engine says no. Null when the order is fine.
+ */
+export function contactOrderIssue(steps: SequenceStep[]): string | null {
+  const ordered = orderedSteps(steps);
+  const firstFit = ordered.findIndex((step) => step.type === "qualify");
+  for (let index = 0; index < ordered.length; index += 1) {
+    const step = ordered[index];
+    if (!looksUpPaidContacts(step)) continue;
+    const name = `"${step.client_label.trim() || "Untitled step"}"`;
+    if (firstFit < 0) return `${name} finds contact details, so the pipeline needs a Qualify step before it. Add one above ${name}.`;
+    if (index <= firstFit) {
+      const fit = `"${ordered[firstFit].client_label.trim() || "Untitled step"}"`;
+      return `${name} finds contact details, so it has to come after ${fit}, which checks the company is a good fit. Move ${name} below ${fit}, or ${fit} above ${name}.`;
+    }
+  }
+  return null;
 }
 
 export function newStepKey(steps: SequenceStep[]): string {

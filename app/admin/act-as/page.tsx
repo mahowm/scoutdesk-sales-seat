@@ -1,7 +1,6 @@
-"use client";
+import { redirect } from "next/navigation";
 
-import { ActAsStart } from "@/components/act-as-admin";
-
+/** Old Act as links land on Users, where the recent list now sits. */
 export default function AdminActAsPage() {
-  return <ActAsStart />;
+  redirect("/admin/users");
 }

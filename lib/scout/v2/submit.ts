@@ -1,9 +1,9 @@
 import type { HandoffSequence } from "@/lib/scout/handoff";
 import { SCOUT_INTAKE_DEFAULT, SCOUT_INTAKE_MAX, wholeIntake } from "@/lib/sequences/intake";
+import { audienceSizeIssue, withNormalisedAudienceSize } from "@/lib/scout/v2/audience-size";
 import { audienceAgreementIssue, normaliseListSpec, syncWatchlistAudience } from "@/lib/scout/v2/list-spec";
 import {
   DEFAULT_MATCH_STRICTNESS,
-  DEFAULT_REFUSE_INSOLVENT,
   INSOLVENCY_CLIENT_LABEL,
   INSOLVENCY_DIRECTORY_CODES,
   INSOLVENCY_STEP_KEY,
@@ -11,6 +11,7 @@ import {
   STAFF_LIST_SPEC_KEYS,
   strictFromScoutMessage,
 } from "@/lib/scout/v2/pipeline-settings";
+import { checkCompanyFilter, COMPANY_FILTER_FIELD } from "@/lib/scout/v2/company-filter";
 import { clientSetupLine } from "@/lib/scout/v2/setup";
 import type { ResolvedSignals } from "@/lib/scout/v2/signals";
 import { withSuppressorRole } from "@/lib/scout/v2/suppressor";
@@ -136,15 +137,22 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
   const kept = (key: string) => explicit != null && Object.prototype.hasOwnProperty.call(explicit, key);
   const pipelineIn = asRecord(settings.pipeline_settings) ?? {};
   const defaults: string[] = [];
-  let refuse: boolean = DEFAULT_REFUSE_INSOLVENT;
+  // Nothing is left out by default (migration 0189). refuse_insolvent stays unset unless the client chose it.
+  let refuse: boolean | undefined;
   if (kept("refuse_insolvent")) {
     if (typeof explicit?.refuse_insolvent === "boolean") refuse = explicit.refuse_insolvent;
   } else if (pipelineIn.refuse_insolvent == null || pipelineIn.refuse_insolvent === "") {
-    defaults.push("refuse_insolvent");
+    refuse = undefined;
   } else if (typeof pipelineIn.refuse_insolvent !== "boolean") {
     return rejected(sequence, "refuse_insolvent must be true or false.");
   } else {
     refuse = pipelineIn.refuse_insolvent;
+  }
+  let companyFilter: Record<string, unknown> | null = null;
+  if (!kept(COMPANY_FILTER_FIELD)) {
+    const checked = checkCompanyFilter(pipelineIn.company_filter, vocabulary);
+    if (checked.error) return rejected(sequence, checked.error);
+    companyFilter = checked.filter;
   }
   let match: string = DEFAULT_MATCH_STRICTNESS;
   if (kept("match_strictness")) {
@@ -161,12 +169,18 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
       defaults.push("match_strictness");
     }
   }
-  const pipelineSettings: Record<string, unknown> = { refuse_insolvent: refuse, match_strictness: match, ...(explicit ?? {}) };
+  const pipelineSettings: Record<string, unknown> = {
+    ...(refuse === undefined ? {} : { refuse_insolvent: refuse }),
+    ...(companyFilter ? { [COMPANY_FILTER_FIELD]: companyFilter } : {}),
+    match_strictness: match,
+    ...(explicit ?? {}),
+  };
   if (typeof pipelineSettings.refuse_insolvent === "boolean") refuse = pipelineSettings.refuse_insolvent;
+  else delete pipelineSettings.refuse_insolvent;
   settings.pipeline_settings = pipelineSettings;
   const attachSources = options.attachInsolvencySources ?? vocabulary.insolvency_sources_active === true;
 
-  const steps = Array.isArray(sequence.steps) ? sequence.steps.map((step) => normaliseStep(step, sequence)) : [];
+  const steps = Array.isArray(sequence.steps) ? sequence.steps.map((step) => withNormalisedAudienceSize(normaliseStep(step, sequence))) : [];
   const hard = mode !== "draft";
   for (const step of steps) {
     const row = asRecord(step);
@@ -182,6 +196,11 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
       const message = laneError(lane, vocabulary);
       if (hard) return rejected(sequence, message);
       issues.push(message);
+    }
+    const sizeIssue = audienceSizeIssue(step);
+    if (sizeIssue) {
+      if (hard) return rejected(sequence, sizeIssue);
+      issues.push(sizeIssue);
     }
     const role = stepRole(step);
     if (role && role !== "trigger" && !vocabulary.signal_roles.includes(role)) {
@@ -205,10 +224,15 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
   }
 
   const insolvencyAt = steps.findIndex((step) => stepKey(step) === INSOLVENCY_STEP_KEY);
-  if (!refuse && insolvencyAt >= 0) {
+  // An x_insolvency step with no refuse_insolvent key reads as true.
+  if (refuse === undefined && insolvencyAt >= 0) {
+    refuse = true;
+    pipelineSettings.refuse_insolvent = true;
+  }
+  if (refuse === false && insolvencyAt >= 0) {
     return rejected(sequence, "Remove x_insolvency or set refuse_insolvent to true.");
   }
-  if (refuse && insolvencyAt < 0) {
+  if (refuse === true && insolvencyAt < 0) {
     steps.push({
       key: INSOLVENCY_STEP_KEY,
       lane: "buying_moments",
@@ -218,7 +242,7 @@ export function alignHandoff(sequence: HandoffSequence, options: AlignOptions = 
       internal: insolvencyInternal(null, attachSources),
     });
   }
-  if (refuse && insolvencyAt >= 0) {
+  if (refuse === true && insolvencyAt >= 0) {
     const row = asRecord(steps[insolvencyAt]) ?? {};
     steps[insolvencyAt] = {
       ...row,
@@ -369,6 +393,10 @@ function isJsonObject(value: unknown): boolean {
 
 /** What would make seq_check_settings reject the payload before it is sent. */
 export function handoffSaveIssue(sequence: HandoffSequence): string | null {
+  for (const step of Array.isArray(sequence.steps) ? sequence.steps : []) {
+    const sizeIssue = audienceSizeIssue(step);
+    if (sizeIssue) return sizeIssue;
+  }
   const internal = asRecord(sequence.internal_settings);
   if (!internal) return null;
   const readiness = internal.readiness;

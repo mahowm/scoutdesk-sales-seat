@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { GlanceCounts, GlanceKey, LinkedInProfile } from "@/lib/admin/bdm-lead";
+import { PageScrollLock } from "@/components/admin/scroll-lock";
 import { cx } from "@/components/ui";
 
 const LABELS: Record<GlanceKey, string> = {
@@ -24,8 +25,9 @@ export function GlanceIcons({ counts, profiles, personal = true }: { counts: Gla
       <Stat kind="switchboards" count={counts.switchboards} />
       {personal ? <Stat kind="withheldPhones" count={counts.withheldPhones} /> : null}
       {open ? (
-        <div className="fixed inset-0 z-50 grid place-items-end bg-ink/40 p-4 sm:place-items-center" role="presentation" onClick={() => setOpen(false)}>
-          <div role="dialog" aria-label="LinkedIn profiles" className="card max-h-[70vh] w-full max-w-md overflow-auto p-4" onClick={(event) => event.stopPropagation()}>
+        <div className="fixed inset-0 z-50 grid place-items-end overflow-y-auto overscroll-none bg-ink/40 p-4 touch-pan-y sm:place-items-center" role="presentation" onClick={() => setOpen(false)}>
+          <PageScrollLock />
+          <div role="dialog" aria-modal="true" aria-label="LinkedIn profiles" className="card max-h-[70vh] w-full max-w-md overflow-auto p-4" onClick={(event) => event.stopPropagation()}>
             <h3 className="font-semibold">LinkedIn profiles</h3>
             {profiles.length === 0 ? (
               <p className="mt-2 text-sm text-muted">The summary has a count, and the profile links load with the full lead.</p>

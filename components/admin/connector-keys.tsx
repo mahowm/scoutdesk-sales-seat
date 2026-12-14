@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { useAdmin } from "@/components/admin/context";
-import { Button, Notice } from "@/components/ui";
+import { Button, Notice, cx } from "@/components/ui";
+import { cardsInView, connectorCardId } from "@/lib/admin/staff-actions";
 import {
   loadConnectorAutoStatus,
   loadConnectorSecrets,
@@ -22,9 +23,11 @@ import {
   cardIntro,
   effectiveSentence,
   filterConnectorCards,
+  filterForConnector,
   healthDetails,
   healthTick,
   keyNameCount,
+  keyStatusOf,
   keySourceHost,
   keySourceHttps,
   mergeConnectorCards,
@@ -35,6 +38,7 @@ import {
   switchSentence,
   updatedLabel,
   type KeySourceSave,
+  type KeyStatusFilter,
   type ConnectorAutoPayload,
   type ConnectorCard,
   type ConnectorSecretsPayload,
@@ -64,7 +68,7 @@ async function readConnectorKeys(supabase: SupabaseClient): Promise<{
   };
 }
 
-export function ConnectorKeys() {
+export function ConnectorKeys({ focusConnector = null }: { focusConnector?: string | null }) {
   const { supabase } = useAdmin();
   const [secrets, setSecrets] = useState<ConnectorSecretsPayload | null>(null);
   const [status, setStatus] = useState<ConnectorAutoPayload | null>(null);
@@ -114,6 +118,7 @@ export function ConnectorKeys() {
       statusNote={statusNote}
       onChanged={reload}
       onKeySourceSaved={onKeySourceSaved}
+      focusConnector={focusConnector}
     />
   );
 }
@@ -127,7 +132,9 @@ export function ConnectorKeysPanel({
   statusNote,
   onChanged,
   onKeySourceSaved,
-  initialOnlyWithKeys = true,
+  initialKeyStatus = "not_set",
+  initialOpen = [],
+  focusConnector = null,
 }: {
   supabase: SupabaseClient;
   loading: boolean;
@@ -137,12 +144,30 @@ export function ConnectorKeysPanel({
   statusNote: string | null;
   onChanged: () => Promise<void>;
   onKeySourceSaved: (save: KeySourceSave) => void;
-  initialOnlyWithKeys?: boolean;
+  initialKeyStatus?: KeyStatusFilter;
+  initialOpen?: string[];
+  focusConnector?: string | null;
 }) {
   const cards = mergeConnectorCards(secrets, status);
   const [query, setQuery] = useState("");
-  const [onlyWithKeys, setOnlyWithKeys] = useState(initialOnlyWithKeys);
-  const visible = filterConnectorCards(cards, { query, onlyWithKeys });
+  const [chosenStatus, setChosenStatus] = useState<KeyStatusFilter | null>(null);
+  const [openCodes, setOpenCodes] = useState<string[]>(() => {
+    const codes = new Set(initialOpen);
+    if (focusConnector) codes.add(focusConnector);
+    return [...codes];
+  });
+  const focusCard = focusConnector ? cards.find((card) => card.connector_code === focusConnector) ?? null : null;
+  const keyStatus = chosenStatus ?? (focusCard ? filterForConnector(focusCard) : initialKeyStatus);
+  const visible = cardsInView(filterConnectorCards(cards, { query, keyStatus }), cards, focusConnector);
+  const focusVisible = Boolean(focusConnector && visible.some((card) => card.connector_code === focusConnector));
+  useEffect(() => {
+    if (!focusConnector) return;
+    setOpenCodes((current) => (current.includes(focusConnector) ? current : [...current, focusConnector]));
+  }, [focusConnector]);
+  useEffect(() => {
+    if (!focusConnector || !focusVisible) return;
+    document.getElementById(connectorCardId(focusConnector))?.scrollIntoView({ block: "center" });
+  }, [focusConnector, focusVisible]);
   const canSet = secrets?.can_set === true;
   const canEdit = status?.can_edit === true;
 
@@ -178,15 +203,23 @@ export function ConnectorKeysPanel({
           autoComplete="off"
           spellCheck={false}
         />
-        <label className="flex min-h-11 min-w-0 items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            className="h-5 w-5 shrink-0"
-            checked={onlyWithKeys}
-            onChange={(event) => setOnlyWithKeys(event.target.checked)}
-          />
-          Only connectors with keys
-        </label>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Key status">
+          {([
+            ["not_set", "Not set"],
+            ["set", "Set"],
+            ["all", "All"],
+          ] as const).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className={keyStatus === value ? "btn btn-primary min-h-11" : "btn btn-secondary min-h-11"}
+              aria-pressed={keyStatus === value}
+              onClick={() => setChosenStatus(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
       {!loading && cards.length === 0 && !secretsNote && !statusNote ? (
         <p className="text-sm text-muted">No connector keys are listed yet.</p>
@@ -197,7 +230,19 @@ export function ConnectorKeysPanel({
       <ul className="grid min-w-0 gap-3">
         {visible.map((card) => (
           <li key={card.connector_code} className="min-w-0">
-            <ConnectorCardView card={card} canSet={canSet} canEdit={canEdit} supabase={supabase} onChanged={onChanged} onKeySourceSaved={onKeySourceSaved} />
+            <ConnectorCardView
+              card={card}
+              focused={card.connector_code === focusConnector}
+              open={openCodes.includes(card.connector_code)}
+              onToggle={() => setOpenCodes((current) => current.includes(card.connector_code)
+                ? current.filter((code) => code !== card.connector_code)
+                : [...current, card.connector_code])}
+              canSet={canSet}
+              canEdit={canEdit}
+              supabase={supabase}
+              onChanged={onChanged}
+              onKeySourceSaved={onKeySourceSaved}
+            />
           </li>
         ))}
       </ul>
@@ -207,6 +252,9 @@ export function ConnectorKeysPanel({
 
 function ConnectorCardView({
   card,
+  focused,
+  open,
+  onToggle,
   canSet,
   canEdit,
   supabase,
@@ -214,6 +262,9 @@ function ConnectorCardView({
   onKeySourceSaved,
 }: {
   card: ConnectorCard;
+  focused: boolean;
+  open: boolean;
+  onToggle: () => void;
   canSet: boolean;
   canEdit: boolean;
   supabase: SupabaseClient;
@@ -231,10 +282,28 @@ function ConnectorCardView({
       health: auto.health,
     })
     : [];
+  const panelId = `${connectorCardId(card.connector_code)}-panel`;
+  const keyState = keyStatusOf(card);
+  const chip = keyState === "not_set" ? "Not set" : keyState === "set" ? "Set" : null;
   return (
-    <article className="card grid max-w-full min-w-0 gap-4 p-4">
+    <article id={connectorCardId(card.connector_code)} data-connector={card.connector_code} className={cx("card grid max-w-full min-w-0 scroll-mt-24 gap-4 p-4", focused && "ring-2 ring-copper")}>
+      <h2 className="sr-only">{card.connector_name}</h2>
+      <button
+        type="button"
+        className="flex min-h-11 w-full min-w-0 items-center justify-between gap-3 text-left"
+        aria-expanded={open}
+        aria-controls={panelId}
+        onClick={onToggle}
+      >
+        <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{card.connector_name}</span>
+        {chip ? (
+          <span className={chip === "Set" ? "inline-flex min-h-8 shrink-0 items-center rounded-full bg-moss px-3 text-sm font-semibold text-pine" : "inline-flex min-h-8 shrink-0 items-center rounded-full bg-warn-bg px-3 text-sm font-semibold text-warn"}>
+            {chip}
+          </span>
+        ) : null}
+      </button>
+      {open ? <div id={panelId} className="grid min-w-0 gap-4">
       <header className="grid min-w-0 gap-1">
-        <h2 className="font-serif text-2xl [overflow-wrap:anywhere]">{card.connector_name}</h2>
         <p className="text-sm text-muted [overflow-wrap:anywhere]">{card.connector_code}</p>
         <p className="text-sm [overflow-wrap:anywhere]">Status: {statusWords(card.connection_status || "unknown")}</p>
         {treated ? <p className="text-sm [overflow-wrap:anywhere]">{treated}</p> : null}
@@ -306,6 +375,7 @@ function ConnectorCardView({
           <HoldControl card={card} canEdit={canEdit} supabase={supabase} onChanged={onChanged} />
         </div>
       ) : null}
+      </div> : null}
     </article>
   );
 }

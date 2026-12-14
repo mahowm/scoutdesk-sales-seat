@@ -1,6 +1,8 @@
 import { getStore } from "@netlify/blobs";
+import { reportPortalError, turnCrashedReport } from "@/lib/errors/report";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { supabaseWithSignal } from "@/lib/scout/abort";
+import { ScoutCallTimeout, SCOUT_TIMEOUT_LINE } from "@/lib/scout/statement-retry";
 import { turnClock, TURN_BUDGET_MS, TURN_WATCHDOG_MS } from "@/lib/scout/deadline";
 import { hashJobId } from "@/lib/scout/log-id";
 import { saveMemoryFrom, websiteMemoryFrom, type ScoutStore } from "@/lib/scout/idempotency";
@@ -13,6 +15,7 @@ import { EMPTY_REPLY, isFailedReply, shouldPersistAssistantReply } from "@/lib/s
 import { finishScoutTurn, openScoutTurn, savedReviewConfirmation, type ScoutTurnResult } from "@/lib/scout/turn";
 import { appendDraftFence } from "@/lib/scout/v2/draft";
 import { homeworkMemoryFrom } from "@/lib/scout/v2/homework";
+import { editOpsMemoryFrom } from "@/lib/scout/v2/edit-ops";
 import { pipelineContextMemoryFrom } from "@/lib/scout/v2/pipeline-context";
 import { publicEnv } from "@/lib/supabase/env";
 
@@ -37,6 +40,12 @@ const MESSAGE_WRITE_MS = 3_000;
 /** The id the client should poll. A reused job wins over the id this request generated. */
 export function clientJobId(outcome: { jobId?: string }, requestedId: string): string {
   return outcome.jobId || requestedId;
+}
+
+/** A short, safe label for a thrown error: its name only. */
+export function errorCode(err: unknown): string {
+  const name = err instanceof Error ? err.name.replace(/[^A-Za-z0-9]/g, "").slice(0, 30) : "";
+  return name || "Error";
 }
 
 export type StartStage = "claim_get" | "claim_set" | "job_set" | "start" | "msg_set";
@@ -217,9 +226,18 @@ export async function beginScoutJob(input: {
   start: () => Promise<boolean>;
   now?: number;
   claimTimeoutMs?: number;
+  /** Called once when the turn could not be started and the caller gets a 503. */
+  onFailure?: (stage: StartStage, err: unknown) => void | Promise<void>;
 }): Promise<{ status: 202 | 409 | 503; jobId?: string }> {
   const now = input.now ?? Date.now();
   let stage: StartStage = "claim_set";
+  const tellFailure = async (where: StartStage, err: unknown) => {
+    try {
+      await input.onFailure?.(where, err);
+    } catch {
+      // A report that cannot be made never changes the answer.
+    }
+  };
   try {
     if (input.clientMsgId) {
       const prior = await readJobForMessage(input.store, input.userId, input.clientMsgId, now).catch(() => null);
@@ -234,7 +252,9 @@ export async function beginScoutJob(input: {
     stage = "start";
     const started = await input.start();
     if (!started) {
-      logStartFailure("start", new Error("not accepted"));
+      const notAccepted = new Error("not accepted");
+      logStartFailure("start", notAccepted);
+      await tellFailure("start", notAccepted);
       if (input.sessionId) await releaseSessionJob(input.store, input.userId, input.sessionId, input.jobId).catch((err) => logStartFailure("claim_set", err));
       await input.store.set(jobKey(input.userId, input.jobId), {
         ...input.job,
@@ -259,6 +279,7 @@ export async function beginScoutJob(input: {
     return { status: 202, jobId: input.jobId };
   } catch (err) {
     logStartFailure(stage, err);
+    await tellFailure(stage, err);
     return { status: 503 };
   }
 }
@@ -294,7 +315,15 @@ function jobWriteError(tag: string, err: unknown) {
   console.error(`${tag}: ${name} ${message.replace(/\s+/g, " ").slice(0, 160)}`);
 }
 
-export function createJobWriter(store: ScoutStore, key: string, userId: string, onCancel?: () => void, isCancelled?: () => Promise<boolean>) {
+export function createJobWriter(
+  store: ScoutStore,
+  key: string,
+  userId: string,
+  onCancel?: () => void,
+  isCancelled?: () => Promise<boolean>,
+  /** Called when the final write of a job, or the watchdog's write, could not be made. */
+  onFailure?: (where: "job_terminal_write" | "job_seal", err: unknown) => void,
+) {
   let chain = Promise.resolve();
   let finished = false;
   let sealed = false;
@@ -368,7 +397,10 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string, 
           return;
         }
         await store.set(key, { ...blank(), ...current, ...patch, userId, updatedAt: Date.now() });
-      }).catch((err) => jobWriteError("scout job terminal", err));
+      }).catch((err) => {
+        jobWriteError("scout job terminal", err);
+        onFailure?.("job_terminal_write", err);
+      });
     },
     /** The watchdog. Writes immediately so a stuck progress call cannot hold it. */
     async seal(patch: Partial<ScoutJob> = {}) {
@@ -395,6 +427,7 @@ export function createJobWriter(store: ScoutStore, key: string, userId: string, 
       } catch (err) {
         const message = err instanceof Error ? err.message : "timed out";
         console.error(`scout job seal failed: ${message.slice(0, 40)}`);
+        onFailure?.("job_seal", err);
       }
     },
   };
@@ -429,9 +462,15 @@ export async function executeScoutJob(input: {
   const supabase = supabaseWithSignal(rawSupabase, controller.signal);
   const store = storeWithTimeout(input.store, controller.signal);
   let writer: ReturnType<typeof createJobWriter> | null = null;
+  /** The unwrapped client, so a turn that was aborted can still tell staff about it. */
+  const reportCrash = (where: string, code: string, actAs: string | null = null, clientId: string | null = null) =>
+    reportPortalError(rawSupabase, turnCrashedReport({ where, code, clientId, actAsSession: actAs }));
   const expire = () => {
     controller.abort();
-    if (writer) void writer.seal();
+    if (writer) {
+      void writer.seal();
+      void reportCrash("turn_watchdog", "timeout");
+    }
   };
   let watchdog = setTimeout(expire, TURN_WATCHDOG_MS);
   let userId = "";
@@ -464,7 +503,9 @@ export async function executeScoutJob(input: {
       if (cancelled) noteCancel();
     }).catch(() => undefined);
   }, 1_000);
-  writer = createJobWriter(store, key, userId, noteCancel, seeCancel);
+  writer = createJobWriter(store, key, userId, noteCancel, seeCancel, (where, err) => {
+    void reportCrash(where, errorCode(err));
+  });
   const jobWriter = writer;
   const stillOpen = async () => {
     try {
@@ -490,6 +531,7 @@ export async function executeScoutJob(input: {
     websiteMemory: websiteMemoryFrom(input.store),
     homeworkMemory: homeworkMemoryFrom(input.store),
     pipelineMemory: pipelineContextMemoryFrom(input.store),
+    editOpsMemory: editOpsMemoryFrom(input.store),
     skipRateLimit: true,
   });
   if ("status" in opened) {
@@ -552,14 +594,16 @@ export async function executeScoutJob(input: {
         }).catch(() => undefined);
       },
     });
-  } catch {
+  } catch (err) {
+    const timedOut = err instanceof ScoutCallTimeout;
     await writer.terminal({
       status: "error",
       phase: "done",
-      error: STALE_JOB_ERROR,
+      error: timedOut ? SCOUT_TIMEOUT_LINE : STALE_JOB_ERROR,
       manual: true,
-      reply: STALE_JOB_ERROR,
+      reply: timedOut ? SCOUT_TIMEOUT_LINE : STALE_JOB_ERROR,
     });
+    await reportCrash(timedOut ? "turn_timeout" : "turn_crashed", timedOut ? "timeout" : errorCode(err), opened.actAs, opened.clientId);
     return;
   }
   if (writer.sealed) return;
@@ -576,7 +620,7 @@ export async function executeScoutJob(input: {
     );
     const stored = loaded.error ? null : parseMessagePage(loaded.data).messages;
     const mayStore = stored ? shouldPersistAssistantReply(stored, storedReply) : true;
-    if (mayStore) {
+    if (mayStore && !opened.historyWritten) {
       record = () => recordAssistantTurn({
         supabase,
         sessionId: opened.sessionId,
@@ -600,6 +644,9 @@ export async function executeScoutJob(input: {
     draft: result.body.draft ?? null,
     ...(result.body.blocking ? { blocking: result.body.blocking } : {}),
   }, record);
+  } catch (err) {
+    await reportCrash("turn_unhandled", errorCode(err));
+    throw err;
   } finally {
     clearTimeout(watchdog);
     if (cancelTimer) clearInterval(cancelTimer);

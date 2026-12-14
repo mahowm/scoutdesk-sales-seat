@@ -756,13 +756,34 @@ export function blockersBeyondTicks(input: {
   });
 }
 
+export type KeyStatusFilter = "not_set" | "set" | "all";
+
+/** Not set when any registered key is unset. Set when every registered key is set. */
+export function keyStatusOf(card: { secrets: { set: boolean }[] }): "not_set" | "set" | "none" {
+  if (card.secrets.length === 0) return "none";
+  return card.secrets.some((secret) => secret.set !== true) ? "not_set" : "set";
+}
+
+export function cardMatchesKeyStatus(card: { secrets: { set: boolean }[] }, filter: KeyStatusFilter): boolean {
+  if (filter === "all") return true;
+  return keyStatusOf(card) === filter;
+}
+
+/** The narrowest filter that still shows this connector. No keys means All. */
+export function filterForConnector(card: { secrets: { set: boolean }[] }): KeyStatusFilter {
+  const status = keyStatusOf(card);
+  return status === "none" ? "all" : status;
+}
+
 export function filterConnectorCards(
   cards: ConnectorCard[],
-  input: { query: string; onlyWithKeys: boolean },
+  input: { query: string; onlyWithKeys?: boolean; keyStatus?: KeyStatusFilter },
 ): ConnectorCard[] {
   const query = input.query.trim().toLowerCase();
   return cards.filter((card) => {
-    if (input.onlyWithKeys && keyNameCount(card) === 0) return false;
+    if (input.keyStatus) {
+      if (!cardMatchesKeyStatus(card, input.keyStatus)) return false;
+    } else if (input.onlyWithKeys && keyNameCount(card) === 0) return false;
     if (!query) return true;
     return card.connector_name.toLowerCase().includes(query) || card.connector_code.toLowerCase().includes(query);
   });

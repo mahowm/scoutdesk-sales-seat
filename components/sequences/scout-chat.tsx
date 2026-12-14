@@ -23,6 +23,7 @@ import {
   assistantClientMsgId,
   v2IntroClientMsgId,
 } from "@/lib/scout/history";
+import { SENT_TO_TEAM } from "@/lib/scout/statement-retry";
 import {
   clearPending,
   hiddenFetchIsPending,
@@ -866,6 +867,19 @@ export function ScoutChat({
         const result = historyError(appended.error, appended.data);
         if (!result.ok && result.code !== "23505") {
           if (switching.current) return;
+          if (result.message === SENT_TO_TEAM) {
+            const chat = [
+              ...next.map((item) => ({ ...item, suggestions: undefined })),
+              { role: "user" as const, content },
+              { role: "assistant" as const, content: SENT_TO_TEAM },
+            ];
+            setDraft("");
+            remember(chat);
+            forgetTurn();
+            setWaiting(false);
+            setBanner(null);
+            return;
+          }
           setBanner(result.message);
           if (result.closed) setConfirmNew(true);
           setWaiting(false);

@@ -9,6 +9,7 @@ test("get started cards link to existing actions and skip a LinkedIn step", () =
   assert.equal(open.some((card) => /linkedin/i.test(card.title)), false);
   assert.equal(open[0].href, "/profile");
   assert.equal(open[1].href, "/lead-pipelines?scout=1");
+  assert.equal(open[1].action, "Start a new lead pipeline");
   assert.equal(open[2].href, "/leads");
   assert.deepEqual(open.map((card) => card.done), [false, false, false]);
 

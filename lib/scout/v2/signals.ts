@@ -204,7 +204,7 @@ export async function searchSignals(input: SalesCall & {
       forModel: {
         results,
         total_matches: typeof row?.total_matches === "number" ? row.total_matches : results.length,
-        note: results.length === 0 ? "no close match" : null,
+        note: text(row?.note) || (results.length === 0 ? "no close match" : null),
       },
     };
   } catch {

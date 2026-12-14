@@ -35,6 +35,7 @@ import {
   WHY_THIS_MATTERS,
   contactById,
   emailHiddenReason,
+  emailWithheldByFilter,
   personName,
   phoneHiddenReason,
   staffVerifiedEmail,
@@ -43,8 +44,11 @@ import {
   type DraftView,
 } from "@/lib/sales/present";
 import { markSentResult } from "@/lib/sales/mark-sent";
+import { NOT_KNOWN, companyFactRows, companyStatusLabel, contactNote, leadCompanyFacts, warningBadges } from "@/lib/sales/enrichment";
+import { ContactNoteLine, WarningBadges } from "@/components/lead-enrichment";
 import { stageMovedTitle } from "@/lib/sales/stage-move";
 import type { Contact, LeadDetail, OutcomeEvent } from "@/lib/sales/types";
+import type { ContactNote } from "@/lib/sales/enrichment";
 import { seatStore, type SeatOutcome } from "@/lib/seat/store";
 import { listSenders, senderById } from "@/lib/sender";
 import type { SenderId } from "@/lib/sender/types";
@@ -309,9 +313,13 @@ export function LeadBrief({
   const signals = collectSignals(lead).filter((signal) => !textList(lead.why_now).includes(signal.text) && !textList(lead.talking_points).includes(signal.text));
   const facts = companyFacts(lead.company_card).filter((fact) => contacts === "open" || !/email|linkedin/i.test(fact.label));
   const summary = companySummary(lead.company_card);
+  const companyFacts0 = leadCompanyFacts(lead);
+  const factRows = companyFactRows(companyFacts0);
+  const badges = warningBadges(lead);
+  const note = contactNote(lead);
+  const kindLine = [companyFacts0?.entityLabel && companyFacts0.entityLabel !== NOT_KNOWN ? companyFacts0.entityLabel : null, companyStatusLabel(companyFacts0)].filter(Boolean).join(" · ");
   const switchboards = lead.locked ? [] : officeSwitchboards(lead);
   const sources = sourceLinks(lead);
-  const emailPermitted = lead.email_permitted !== false;
   const people = contacts === "open" ? rankedContacts(lead) : [];
   const points = textList(lead.talking_points);
   const suggested = textList(lead.suggested_message).filter((line) => contacts === "open" || !textRevealsContact(line));
@@ -320,7 +328,7 @@ export function LeadBrief({
   const counts = glanceForFit(glanceForBrief(lead, listLeadGlance(lead as unknown as Record<string, unknown>).counts), contacts === "open");
   const tone = allocationTone(lead.allocation?.days_left, Boolean(lead.allocation?.released_at));
   const state = lead.lead_state ?? "published";
-  const companyVisible = Boolean(summary) || facts.length > 0 || switchboards.length > 0;
+  const companyVisible = Boolean(summary) || facts.length > 0 || factRows.length > 0 || switchboards.length > 0;
   const whyVisible = briefing.length > 0 || signals.length > 0 || sources.length > 0 || points.length > 0;
   const pointsVisible = points.length > 0 || suggested.length > 0;
   const outreachVisible = drafts.length > 0;
@@ -350,6 +358,8 @@ export function LeadBrief({
       <section id="glance" className="scroll-mt-16 grid gap-3">
         <h2 className="font-serif text-3xl">{lead.company_name || "Company"}</h2>
         {lead.headline ? <p className="text-lg text-ink-soft">{lead.headline}</p> : null}
+        {kindLine ? <p className="text-sm text-muted">{kindLine}</p> : null}
+        <WarningBadges badges={badges} />
         <div className="flex flex-wrap gap-2">
           <span className="rounded-full bg-ink px-3 py-1 text-sm text-paper">{stageLabel(state)}</span>
           <span className={cx("rounded-full px-3 py-1 text-sm font-semibold", tone === "urgent" || tone === "closed" ? "bg-danger-bg text-danger" : tone === "watch" ? "bg-warn-bg text-warn" : "bg-moss text-pine")}>
@@ -401,8 +411,14 @@ export function LeadBrief({
         <section id="company" className="scroll-mt-16 card grid gap-3 p-4">
           <h2 className="font-serif text-2xl">Company</h2>
           {summary ? <p className="text-ink-soft">{summary}</p> : null}
-          {facts.length > 0 ? (
+          {facts.length > 0 || factRows.length > 0 ? (
             <dl className="grid gap-2 text-sm">
+              {factRows.map((fact) => (
+                <div key={fact.label}>
+                  <dt className="text-xs uppercase tracking-wide text-muted">{fact.label}</dt>
+                  <dd>{fact.value}</dd>
+                </div>
+              ))}
               {facts.map((fact) => (
                 <div key={fact.label}>
                   <dt className="text-xs uppercase tracking-wide text-muted">{fact.label}</dt>
@@ -433,7 +449,7 @@ export function LeadBrief({
             <ContactCard
               key={contact.person_id ?? index}
               contact={contact}
-              emailPermitted={emailPermitted}
+              emailNote={note}
               locked={Boolean(lead.locked)}
               readOnly={readOnly}
               interactive={interactive}
@@ -516,7 +532,7 @@ function SourceLink({ href }: { href: string }) {
 
 function ContactCard({
   contact,
-  emailPermitted,
+  emailNote,
   locked,
   readOnly,
   interactive = true,
@@ -525,7 +541,7 @@ function ContactCard({
   onBadData,
 }: {
   contact: Contact;
-  emailPermitted: boolean;
+  emailNote: ContactNote | null;
   locked: boolean;
   readOnly: boolean;
   interactive?: boolean;
@@ -538,8 +554,8 @@ function ContactCard({
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const seatEmail = locked ? null : visibleEmail(emailPermitted, contact);
-  const email = seatEmail ?? (showStaffNotes && !locked && emailPermitted ? staffVerifiedEmail(contact) : null);
+  const seatEmail = locked ? null : visibleEmail(contact);
+  const email = seatEmail ?? (showStaffNotes && !locked && !emailWithheldByFilter(contact) ? staffVerifiedEmail(contact) : null);
   const handsets = locked ? [] : labelledHandsets(contact);
   const profileUrl = locked ? null : safeLinkedInProfileUrl(contact.linkedin_url);
   const name = personName(contact.name);
@@ -572,7 +588,8 @@ function ContactCard({
         <div>
           <dt className="text-muted">Email</dt>
           <dd>
-            {email ?? (locked ? "Hidden because the lead has expired." : emailHiddenReason(emailPermitted, contact))}
+            {email ?? (locked ? "Hidden because the lead has expired." : emailHiddenReason(contact))}
+            {locked ? null : <ContactNoteLine note={emailNote} />}
             {showStaffNotes && contact.email_status ? <span className="mt-1 block text-muted">Verification · {contact.email_status}</span> : null}
           </dd>
         </div>
@@ -682,7 +699,7 @@ function DraftCard({
   onMarkSent?: () => Promise<unknown>;
 }) {
   const contact = contactById(lead, draft.personId);
-  const email = contact && lead.email_permitted ? visibleEmail(true, contact) : null;
+  const email = contact ? visibleEmail(contact) : null;
   const prepared =
     draft.asset === "linkedin_connect"
       ? { text: fitLinkedInConnectNote(draft.body) }

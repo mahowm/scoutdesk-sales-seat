@@ -26,15 +26,18 @@ export function HeldLeadPanel({
       return;
     }
     let cancelled = false;
-    void adminGetLead(supabase, leadId)
+    const controller = new AbortController();
+    void adminGetLead(supabase, leadId, controller.signal)
       .then((data) => {
         if (!cancelled) setLoaded(data);
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load the research.");
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "Could not load the research.");
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [supabase, leadId, payload]);
 

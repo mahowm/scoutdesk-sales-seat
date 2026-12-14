@@ -49,25 +49,26 @@ test("can{} gates sign-off, publish, lead actions, users and settings", () => {
   assert.equal(canEditSettings(admin), true);
 });
 
-test("the menu follows the contract and hides act-as from non-admins", () => {
+test("the menu follows the contract and has no Act as item", () => {
   const labels = (can: AdminCan, role: string) => menuFor(can, role).map((item) => item.label);
   assert.deepEqual(labels(admin, "admin"), [
     "Overview",
+    "Tasks",
     "Review queue",
     "Leads",
     "Company checks",
     "Pipeline",
     "Clients",
     "Users",
-    "Act as",
     "Spend",
     "Connections",
     "Lead pipelines",
     "Connector queue",
     "Settings",
     "Activity",
-    "Tasks",
+    "BDM tasks",
   ]);
+  assert.equal(labels(admin, "admin").includes("Act as"), false);
   assert.equal(labels(operator, "operator").includes("Act as"), false);
   assert.equal(labels(admin, "admin").includes("Bots"), false);
   assert.equal(menuFor(admin, "admin", { bots: true }).some((item) => item.href === "/admin/bots"), true);
@@ -80,7 +81,9 @@ test("the menu follows the contract and hides act-as from non-admins", () => {
 });
 
 test("publish and phone re-check require the contract confirm text", () => {
-  assert.match(actionConfirm("publish"), /visible to Dawsongroup BDMs immediately/);
+  assert.equal(actionConfirm("publish", "Qualintro"), "Publishing makes this lead visible to Qualintro users immediately.");
+  assert.equal(actionConfirm("publish"), "Publishing makes this lead visible to the client's users immediately.");
+  assert.equal(actionConfirm("publish", "  "), "Publishing makes this lead visible to the client's users immediately.");
   assert.match(actionConfirm("requeue_phones"), /spends FullEnrich credits/);
   assert.match(actionConfirm("revoke"), /Revoke this user's access/);
 });

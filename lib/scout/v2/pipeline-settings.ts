@@ -1,11 +1,13 @@
 /**
  * Per-pipeline choices Scout writes. The names are the ones Senior Developer
- * confirmed. A missing value means today's engine behaviour; the portal still
- * fills the defaults below when Scout omits them.
+ * confirmed. Nothing here filters companies by default (migration 0189): a
+ * missing refuse_insolvent or company_filter stays missing. The portal fills
+ * only match_strictness and daily_intake_limit when Scout omits them.
  *
  * Scout may send events_only, signals_only or open. strict is staff-only.
  */
 
+import { companyFilterClientLines } from "@/lib/scout/v2/company-filter";
 import { SCOUT_INTAKE_MAX, intakeDraftLine, wholeIntake } from "@/lib/sequences/intake";
 
 export const REFUSE_INSOLVENT_FIELD = "refuse_insolvent";
@@ -15,7 +17,6 @@ export const SCOUT_MATCH_STRICTNESS = ["events_only", "signals_only", "open"] as
 export type ScoutMatchStrictness = (typeof SCOUT_MATCH_STRICTNESS)[number];
 export type MatchStrictness = ScoutMatchStrictness | "strict";
 
-export const DEFAULT_REFUSE_INSOLVENT = true;
 export const DEFAULT_MATCH_STRICTNESS: ScoutMatchStrictness = "signals_only";
 
 /** Chip text from Move 4b, in the same order as the prompt. */
@@ -44,8 +45,6 @@ export const INSOLVENCY_CLIENT_LABEL = "Leave out companies in insolvency";
 export const INSOLVENCY_DIRECTORY_CODES = ["the_gazette", "companies_house_streaming_api"] as const;
 
 export const INSOLVENCY_INACTIVE_LINE = "Insolvency sources are not yet active. They are not connected.";
-
-export const DISSOLVED_ALWAYS_LEFT_OUT = "Dissolved and struck-off companies are always left out.";
 
 /** Scout must not write these. Staff own ranking and discovery limits. */
 export const STAFF_LIST_SPEC_KEYS = [
@@ -89,6 +88,7 @@ export function draftChoiceLines(settings: unknown): string[] {
   const lines: string[] = [];
   if (pipeline.refuse_insolvent === false) lines.push(INCLUDE_CLIENT_LINE);
   else if (pipeline.refuse_insolvent === true) lines.push(REFUSE_CLIENT_LINE);
+  lines.push(...companyFilterClientLines(pipeline.company_filter));
   const match = pipeline.match_strictness;
   if (match === "events_only" || match === "signals_only" || match === "open" || match === "strict") {
     lines.push(MATCH_CLIENT_LINE[match]);

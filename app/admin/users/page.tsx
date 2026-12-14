@@ -5,6 +5,7 @@ import { canManageUsers } from "@/lib/admin/access";
 import { adminListClients, adminListUsers, adminRevokeUser, type AdminUserRow } from "@/lib/admin/api";
 import { clientChoices, type NamedId } from "@/lib/admin/preregister";
 import { ActAsNow } from "@/components/admin/act-as-now";
+import { ActAsRecent } from "@/components/admin/act-as-recent";
 import { useAdmin } from "@/components/admin/context";
 import { ConfirmDialog } from "@/components/admin/confirm";
 import { PreRegisterForm } from "@/components/admin/preregister-form";
@@ -14,6 +15,7 @@ import { actionConfirm } from "@/lib/admin/access";
 import { SignupRequests } from "@/components/admin/signup-requests";
 import { isWebsiteBooking } from "@/lib/signup/flow";
 import { Field, Notice } from "@/components/ui";
+import { usersTab, type UsersTab } from "@/lib/admin/users-tab";
 import { formatWhen } from "@/lib/format";
 
 const TABS = [
@@ -24,7 +26,7 @@ const TABS = [
 
 export default function AdminUsersPage() {
   const { supabase, whoami } = useAdmin();
-  const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("staff");
+  const [tab, setTab] = useState<UsersTab>("client");
   const [search, setSearch] = useState("");
   const [applied, setApplied] = useState("");
   const [clientId, setClientId] = useState("");
@@ -41,6 +43,7 @@ export default function AdminUsersPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const preset = params.get("client") ?? "";
+    setTab(usersTab(params));
     if (preset) {
       setPresetClient(preset);
       setClientId(preset);
@@ -144,7 +147,7 @@ export default function AdminUsersPage() {
             role="tab"
             aria-selected={tab === item.id}
             className={tab === item.id ? "btn btn-primary" : "btn btn-secondary"}
-            onClick={() => setTab(item.id)}
+            onClick={() => setTab(item.id as UsersTab)}
           >
             {item.label}
           </button>
@@ -215,6 +218,7 @@ export default function AdminUsersPage() {
       ) : (
         <p className="text-sm text-muted">Pre-register and revoke are for staff admins.</p>
       )}
+      <ActAsRecent />
       {revoke ? (
         <ConfirmDialog
           message={actionConfirm("revoke")}

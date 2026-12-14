@@ -10,7 +10,7 @@ import { isFailedReply, shouldPersistAssistantReply } from "@/lib/scout/recover"
 import { completeScout, modelCallBudget, roomForToolRound, roomForWordsRound, TIME_CAP_REPLY, toolNeedsAnotherTurn, WORDS_ROUND_MS } from "@/lib/scout/llm";
 import { EMPTY_REPLY } from "@/lib/scout/recover";
 import { OPENING_QUESTION, replyAfterDraft, runScoutTurn } from "@/lib/scout/turn";
-import { jobPollDecision, shouldSetHomework } from "@/lib/scout/v2/playbook";
+import { jobPollDecision, shouldSetHomework, V2_SAVED_LINE } from "@/lib/scout/v2/playbook";
 import { withoutUnsavedClaims } from "@/lib/scout/tool";
 import { stripForClient, guardClientText } from "@/lib/scout/vendor-redact";
 import { splitStoredDraft } from "@/lib/scout/v2/draft";
@@ -319,9 +319,10 @@ test("a Qualintro save shows plain warnings, and a PT422 submit names the steps"
   }));
   const savedResult = await saved.run();
   assert.equal(savedCalls.some((item) => item.name === "scout_create_sequence"), true);
+  assert.equal(savedCalls.some((item) => item.name === "submit_sequence_for_approval"), true);
   assert.equal(savedCalls.some((item) => item.name === "seq_step_runnability"), true);
-  const savedTool = saved.toolResults.at(-1);
-  assert.deepEqual(savedTool?.warnings, [SALESPERSON_MESSAGE]);
+  assert.equal(saved.toolResults.length, 0);
+  assert.equal(savedResult.body.reply, V2_SAVED_LINE);
   assert.equal(JSON.stringify(savedResult.body).includes(SALESPERSON_MESSAGE), false);
   assert.equal(savedResult.body.handoff, true);
   assert.equal(savedResult.body.blocking, undefined);
@@ -335,17 +336,13 @@ test("a Qualintro save shows plain warnings, and a PT422 submit names the steps"
     submit: { data: null, error: refusal },
   }));
   const refusedResult = await refused.run();
-  const told = refused.toolResults.at(-1);
-  assert.equal(told?.error, undefined);
-  assert.equal(told?.ok, true);
-  assert.equal(told?.submitted, true);
-  const statuses = told?.runnability as Array<{ step_key: string; status: string }>;
-  assert.equal(statuses.some((step) => step.step_key === "salesperson_in_post" && step.status === "needs_build"), true);
-  assert.equal(JSON.stringify(told).includes("seq_step_not_runnable"), false);
+  assert.equal(refused.toolResults.length, 0);
+  assert.equal(refusedResult.body.reply, V2_SAVED_LINE);
   assert.equal(refusedResult.body.blocking, undefined);
   assert.equal(refusedResult.body.handoff, true);
   assert.equal((refusedResult.body.reply || "").includes(GENERIC), false);
   assert.equal(JSON.stringify(refusedResult.body).includes("salesperson_in_post"), false);
+  assert.equal(JSON.stringify(refusedResult.body).includes("seq_step_not_runnable"), false);
   const created = refusedCalls.find((item) => item.name === "scout_create_sequence");
   assert.equal(JSON.stringify(created?.args).includes("salesperson_in_post"), true);
   resetSeqVocabularyCacheForTests();
@@ -585,15 +582,8 @@ test("needs-building and waiting steps save and submit, and the result keeps eve
     submit: { data: { applied: true }, error: null },
   }));
   const result = await harness.run();
-  const told = harness.toolResults.at(-1);
-  assert.equal(told?.ok, true);
-  assert.equal(told?.submitted, true);
-  assert.equal(told?.error, undefined);
-  assert.deepEqual((told?.runnability as Array<{ step_key: string; status: string }>).map((step) => ({ step_key: step.step_key, status: step.status })), [
-    { step_key: "s_now", status: "runs_now" },
-    { step_key: "s_wait", status: "pending_connect" },
-    { step_key: "salesperson_in_post", status: "needs_build" },
-  ]);
+  assert.equal(harness.toolResults.length, 0);
+  assert.equal(result.body.reply, V2_SAVED_LINE);
   assert.equal(result.body.handoff, true);
   assert.equal(result.body.blocking, undefined);
   const created = calls.find((item) => item.name === "scout_create_sequence");

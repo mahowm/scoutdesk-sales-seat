@@ -1,5 +1,15 @@
 import type { HandoffSequence } from "@/lib/scout/handoff";
+import { readPipelineContext } from "@/lib/scout/v2/pipeline-context";
 import { handoffSaveIssue, internalSettingsShapeRejected, logRejectedInternalField } from "@/lib/scout/v2/submit";
+
+/** Shown when an edit chat must not take the save. Plain British English. */
+export const EDIT_SAVE_REFUSED_LINE = "That change couldn't be saved. Please try again.";
+
+/** Logged when a v1 turn tries to save an edit chat. */
+export const EDIT_V1_SAVE_TAG = "scout_edit_v1_save_refused";
+
+/** Logged when a save would drop step keys that are already on the draft. */
+export const EDIT_STEP_DROP_TAG = "scout_edit_step_drop_refused";
 
 /**
  * The client line when a colleague saved the draft between our read and our write.
@@ -35,6 +45,36 @@ export function retainPipelineName(
 /** A new chat still creates a lead pipeline. Only an edit chat saves the existing draft. */
 export function saveRoute(purpose: string | null): "draft" | "create" {
   return purpose === "edit_sequence" ? "draft" : "create";
+}
+
+/** Step keys on a definition, in order, without blanks or duplicates. */
+export function stepKeysFrom(steps: unknown): string[] {
+  if (!Array.isArray(steps)) return [];
+  const keys: string[] = [];
+  for (const step of steps) {
+    const row = asRecord(step);
+    const raw = row?.key ?? row?.step_key;
+    const key = typeof raw === "string" ? raw.trim() : "";
+    if (key && !keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
+/** Step keys on the draft this chat is editing. Latest structure wins, then the sequence. */
+export function storedDraftStepKeys(context: unknown): string[] {
+  const pipeline = asRecord(readPipelineContext(context).value);
+  const latest = stepKeysFrom(asRecord(asRecord(pipeline?.structure)?.latest)?.steps);
+  if (latest.length) return latest;
+  return stepKeysFrom(asRecord(pipeline?.sequence)?.steps);
+}
+
+/**
+ * Keys on the current draft that the outgoing definition does not keep.
+ * A save that sends the whole list, including an added step, drops nothing.
+ */
+export function droppedStepKeys(existing: string[], outgoing: unknown): string[] {
+  const next = new Set(stepKeysFrom(asRecord(outgoing)?.steps));
+  return existing.filter((key) => key && !next.has(key));
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

@@ -1,3 +1,5 @@
+import type { FilterLabels } from "@/lib/admin/company-filter";
+import { companyFilterSourceLine, companyFilterStaffValue, contextCompanyFilter } from "@/lib/scout/v2/company-filter";
 import { SALES_PIPELINE_RPC, SALES_PIPELINE_RPC_ENABLED } from "@/lib/scout/v2/pipeline-settings";
 import { isMissingSequenceRpc } from "@/lib/sequences/model";
 import type { RpcClient } from "@/lib/scout/v2/vocabulary";
@@ -240,7 +242,8 @@ export function withCoverageSnapshot<T extends { internal_settings?: unknown; se
 
 export function readStoredCoverage(version: unknown): ThinCoverage | null {
   const row = record(version);
-  const internal = record(row?.internal_settings);
+  // review_version nests it at internal.internal_settings; the top-level field is an older shape.
+  const internal = record(record(row?.internal)?.internal_settings) ?? record(row?.internal_settings);
   const snap = record(internal?.thin_coverage) ?? record(row?.thin_coverage);
   if (!snap) return null;
   if (snap.level !== "good" && snap.level !== "thin" && snap.level !== "none") return null;
@@ -335,9 +338,23 @@ const REASON_LABEL: Record<UncoveredStep["reason"], string> = {
   no_source: "no source",
 };
 
-export function coverageBannerText(coverage: ThinCoverage): { tone: "good" | "warn" | "danger"; text: string } {
+export function coverageBannerText(coverage: ThinCoverage, listCodes: string[] = []): { tone: "good" | "warn" | "danger"; text: string } {
   if (coverage.level === "good") return { tone: "good", text: "Coverage OK" };
   if (coverage.level === "none") {
+    const codes = listCodes.length ? ` (sector codes ${listCodes.join(", ")})` : "";
+    // The engine rates "none" when no step has a connected source. If the target list can start leads, say so.
+    if (coverage.list_spec_usable && coverage.fallback === "target_list") {
+      return {
+        tone: "warn",
+        text: `No buying moment is connected yet. Leads start from the target list${codes} only, until one is.`,
+      };
+    }
+    if (listCodes.length) {
+      return {
+        tone: "danger",
+        text: `No coverage. No buying moment is connected, and the target list${codes} is not being used to start leads. Nothing will reach this lead pipeline until a connector is fixed or the list is switched on.`,
+      };
+    }
     return {
       tone: "danger",
       text: "No coverage. The target list has no sector codes and no buying moment is connected. Nothing will reach this lead pipeline until the list or a connector is fixed.",
@@ -358,6 +375,10 @@ export function staffCoverageBanner(input: {
   snapshot: ThinCoverage | null;
   scoutNote?: string | null;
   insolvencySourcesActive?: boolean;
+  /** The target list's sector codes, so the banner never says there are none when there are. */
+  listCodes?: string[];
+  /** The saved match setting. A Scout note that says events only is dropped when the setting is something else. */
+  matchStrictness?: string | null;
 }): null | {
   tone: "good" | "warn" | "danger";
   text: string;
@@ -367,7 +388,7 @@ export function staffCoverageBanner(input: {
   const liveFigure = input.live && input.live !== "unknown" ? input.live : null;
   const figure = liveFigure ?? input.snapshot;
   if (!figure) return null;
-  const banner = coverageBannerText(figure);
+  const banner = coverageBannerText(figure, input.listCodes ?? []);
   let snapshotNote: string | null = null;
   if (liveFigure && input.snapshot && liveFigure.level !== input.snapshot.level) {
     const when = input.snapshot.computed_at
@@ -376,7 +397,9 @@ export function staffCoverageBanner(input: {
     snapshotNote = `When this was saved (${when}) the figure was ${input.snapshot.level}.`;
   }
   const inactive = input.insolvencySourcesActive === false ? "Insolvency sources are not yet active. They are not connected." : "";
-  const note = [text(input.scoutNote), inactive].filter(Boolean).join(" ") || null;
+  const scout = text(input.scoutNote);
+  const stale = /events[_ ]only/i.test(scout) && !!input.matchStrictness && input.matchStrictness !== "events_only";
+  const note = [scout && !stale ? `Scout's note when it saved this: ${scout}` : "", inactive].filter(Boolean).join(" ") || null;
   return { ...banner, note, snapshotNote };
 }
 
@@ -422,25 +445,53 @@ export function targetListReadback(spec: unknown): string[] {
 
 export type StaffChoiceRow = { label: string; value: string; flag: string | null };
 
-export function staffChoiceRows(settings: unknown, internal: unknown): StaffChoiceRow[] {
+function companyFilterRow(pipeline: Record<string, unknown>, options: { effective?: unknown; labels?: FilterLabels }): StaffChoiceRow {
+  const read = contextCompanyFilter({
+    ...(record(options.effective) ? { effective: { company_filter: options.effective } } : {}),
+    explicit: pipeline,
+  });
+  return {
+    label: "Company filter",
+    value: companyFilterStaffValue(read.filter, options.labels),
+    flag: read.filter && read.from === "effective" ? companyFilterSourceLine(read.source) : null,
+  };
+}
+
+/**
+ * steps is optional. An x_insolvency step with no refuse_insolvent key reads as true.
+ * options.effective is the engine's company filter with its source (0190), when the caller has it for this
+ * version; otherwise the version's own stored company_filter is shown. options.labels are the engine's names.
+ */
+export function staffChoiceRows(
+  settings: unknown,
+  internal: unknown,
+  steps?: unknown,
+  options: { effective?: unknown; labels?: FilterLabels } = {},
+): StaffChoiceRow[] {
   const pipeline = record(record(settings)?.pipeline_settings) ?? {};
   const bag = record(internal) ?? {};
   const defaults = Array.isArray(bag.defaults_applied) ? bag.defaults_applied.filter((item): item is string => typeof item === "string") : [];
   const match = typeof pipeline.match_strictness === "string" ? pipeline.match_strictness : "signals_only";
   const matchValue: Record<string, string> = {
-    events_only: "Only when something has happened",
-    signals_only: "Fitting firms too, while the rest is set up",
-    open: "As many fitting firms as possible",
-    strict: "Staff only: wait until every step is ready",
+    events_only: "Events only: only when something has happened",
+    signals_only: "Signals only (default): fitting firms too, while the rest is set up",
+    open: "Open: as many fitting firms as possible",
+    strict: "Strict (staff only): wait until every step is ready",
   };
+  const hasInsolvencyStep = Array.isArray(steps) && steps.some((step) => record(step)?.key === "x_insolvency");
+  const insolvencyValue = pipeline.refuse_insolvent === false
+    ? "Include companies in an insolvency process"
+    : pipeline.refuse_insolvent === true || hasInsolvencyStep
+      ? "Leave them out"
+      : "Not left out (warning shown)";
   const staffFlag = bag.staff_strict_preserved === true || match === "strict" ? "Staff set this. A Scout draft cannot replace it." : null;
   return [
     {
       label: "Insolvency",
-      value: pipeline.refuse_insolvent === false ? "Include companies in an insolvency process" : "Leave them out",
+      value: insolvencyValue,
       flag: defaults.includes("refuse_insolvent") ? "Default applied" : null,
     },
-    { label: "Dissolved and struck-off", value: "Always left out", flag: null },
+    companyFilterRow(pipeline, options),
     {
       label: "How closely a lead must match",
       value: matchValue[match] || match,

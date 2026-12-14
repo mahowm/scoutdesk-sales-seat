@@ -425,6 +425,8 @@ export function projectAdminLead(payload: Record<string, unknown>): BdmProjectio
     company_type: text(company.company_type) ?? text(leadRow.company_type),
     email_permitted: emailPermittedRaw !== false,
     company_card: companyCard ?? undefined,
+    company_facts: record(payload.company_facts) ?? record(record(payload.client_view)?.company_facts) ?? undefined,
+    lead_warnings: Array.isArray(record(payload.client_view)?.lead_warnings) ? record(payload.client_view)?.lead_warnings : undefined,
     headline: text(leadRow.headline),
     why_now: research ?? undefined,
     talking_points: talking ?? undefined,
@@ -480,6 +482,13 @@ export type LeadPreview = {
   headline_missing?: boolean | null;
   note?: string | null;
 };
+
+/** Unknown stays blank. A loaded preview says yes or no, never an ellipsis. */
+export function viewerVisibilityLine(visible: boolean | null | undefined): string | null {
+  if (visible === true) return "Visible to this viewer.";
+  if (visible === false) return "Not visible to this viewer.";
+  return null;
+}
 
 /** The client_view or admin_preview_lead_as payload. An error object is not mapped. */
 export function readClientView(value: unknown): { lead: LeadDetail; preview: LeadPreview } | { error: string } | null {
