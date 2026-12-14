@@ -1,7 +1,17 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { callRequestGuidance } from "@/lib/scout/call-request";
-import { storedCompanyFilter } from "@/lib/scout/v2/company-filter";
+import type { FilterSource } from "@/lib/admin/company-filter";
+import { contextCompanyFilter } from "@/lib/scout/v2/company-filter";
+
+/** Said after a company filter that is in force but is not this lead pipeline's own stored company_filter. */
+const COMPANY_FILTER_SOURCE_NOTE: Record<FilterSource, string> = {
+  pipeline: "",
+  adjusted: " (set by our team on the live lead pipeline, not stored in it: do not write it into a draft)",
+  pipeline_rules: " (from this lead pipeline's older rules, not a stored company_filter: do not copy it into one unless the client asks)",
+  client: " (the client's own setting, not stored in this lead pipeline: do not write it into a draft)",
+  default: "",
+};
 import { CLASSIFIED_INDUSTRY_KEYS } from "@/lib/scout/v2/research-record";
 import { industryShortlist, type SignalHit } from "@/lib/scout/v2/signals";
 
@@ -82,15 +92,23 @@ export function withClientProfile(
 
 /** Effective settings from sales.scout_get_context, for the model only. */
 export function effectivePipelineNote(context: unknown): string {
-  const effective = asRecord(asRecord(asRecord(context)?.pipeline_settings)?.effective);
-  if (!effective) return "";
+  const settings = asRecord(asRecord(context)?.pipeline_settings);
+  const effective = asRecord(settings?.effective);
+  const companyFilter = contextCompanyFilter(settings);
+  if (!effective && !companyFilter.filter) return "";
   const lines = ["CURRENT LEAD PIPELINE SETTINGS (already in force):"];
-  // The engine reports refuse_insolvent true with source 'default' when nothing is stored. That is not a choice.
-  if (typeof effective.refuse_insolvent === "boolean" && effective.refuse_insolvent_source !== "default") {
+  // Only a stored choice is printed. Unset reads as false with source 'default' (0190), which is not a choice.
+  if (effective && typeof effective.refuse_insolvent === "boolean" && effective.refuse_insolvent_source !== "default") {
     lines.push(`refuse_insolvent: ${effective.refuse_insolvent}`);
   }
-  const stored = storedCompanyFilter(asRecord(asRecord(asRecord(context)?.pipeline_settings)?.explicit)?.company_filter);
-  if (stored) lines.push(`company_filter: ${JSON.stringify(stored)}`);
+  if (companyFilter.filter) {
+    const from = companyFilter.source ? COMPANY_FILTER_SOURCE_NOTE[companyFilter.source] : "";
+    lines.push(`company_filter: ${JSON.stringify(companyFilter.filter)}${from}`);
+  }
+  if (!effective) {
+    lines.push("When you save, keep every key that is already stored. Do not say these field names to the client.");
+    return lines.join("\n");
+  }
   const match = text(effective.match_strictness);
   if (match) lines.push(`match_strictness: ${match}`);
   if (typeof effective.daily_intake_limit === "number") lines.push(`daily_intake_limit: ${effective.daily_intake_limit}`);

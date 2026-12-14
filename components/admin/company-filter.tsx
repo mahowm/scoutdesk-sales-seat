@@ -9,6 +9,7 @@ import {
   STATUS_MODE_LABELS,
   companyFilterReasonIssue,
   describeFilter,
+  emailPolicyLabel,
   loadCompanyFilter,
   sameFilter,
   saveCompanyFilter,
@@ -122,6 +123,7 @@ export function CompanyFilterEditor({
   const mode = statusModeOf(value);
   const changed = !sameFilter(value, state.effective);
   const entityOptions = state.entityOptions;
+  const corporateLabel = emailPolicyLabel("corporate_only", state.emailOptions);
 
   return (
     <section className="card grid gap-4 p-4" aria-label={title}>
@@ -199,11 +201,11 @@ export function CompanyFilterEditor({
             className="mt-1 h-5 w-5 shrink-0"
             checked={value.emailPolicy === "corporate_only"}
             disabled={locked}
-            aria-label="Only show emails for limited companies and other corporate subscribers"
+            aria-label={corporateLabel}
             onChange={(event) => setValue((current) => ({ ...current, emailPolicy: event.target.checked ? "corporate_only" : "show_all" }))}
           />
           <span>
-            <span className="font-semibold">Only show emails for limited companies and other corporate subscribers</span>
+            <span className="font-semibold">{corporateLabel}</span>
             <span className="block text-muted">Off: every address is shown, with a note on partnerships and sole traders.</span>
           </span>
         </label>

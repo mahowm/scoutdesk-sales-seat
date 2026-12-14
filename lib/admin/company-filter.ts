@@ -40,7 +40,11 @@ export type CompanyFilterState = {
   adjustment: FilterAdjustment | null;
   entityOptions: FilterOption[];
   statusOptions: FilterOption[];
+  emailOptions: FilterOption[];
 };
+
+/** Labels for describing a filter. Every list is optional; the plain names below fill any gap. */
+export type FilterLabels = Partial<Pick<CompanyFilterState, "entityOptions" | "statusOptions" | "emailOptions">>;
 
 export type FilterScope = { sequenceId: string } | { clientId: string };
 
@@ -72,6 +76,12 @@ export const STATUS_LABELS: Record<string, string> = {
   strike_off_proposed: "Proposed for strike-off",
   other: "Another status",
   unknown: "Status not known",
+};
+
+/** Fallback names for the email setting, used when the read has no vocabulary_labels. */
+export const EMAIL_POLICY_LABELS: Record<EmailPolicy, string> = {
+  show_all: "Every address is shown, with a note where needed",
+  corporate_only: "Limited companies and other corporate subscribers only",
 };
 
 export const SOURCE_LABELS: Record<FilterSource, string> = {
@@ -151,9 +161,29 @@ export function vocabularyOptions(value: unknown, labels: Record<string, string>
   return out;
 }
 
+function lowerFirst(value: string): string {
+  return value ? value.charAt(0).toLowerCase() + value.slice(1) : value;
+}
+
 function tidy(code: string): string {
   const words = code.replace(/[_-]+/g, " ").trim().toLowerCase();
   return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
+}
+
+/**
+ * Options for one list. Since 0190 sales.admin_company_filter sends vocabulary_labels ({value,label} pairs, the
+ * engine's own names); vocabulary stays codes only. The labelled list wins; the codes with the plain names above
+ * are the fallback, and a code the labels leave out is still offered.
+ */
+export function labelledOptions(labelled: unknown, codes: unknown, fallback: Record<string, string>): FilterOption[] {
+  const fromLabels = vocabularyOptions(labelled, fallback);
+  const fromCodes = vocabularyOptions(codes, fallback);
+  if (!fromLabels.length) return fromCodes;
+  return [...fromLabels, ...fromCodes.filter((option) => !fromLabels.some((item) => item.value === option.value))];
+}
+
+export function emailPolicyLabel(policy: EmailPolicy, options: FilterOption[] = []): string {
+  return options.find((option) => option.value === policy)?.label ?? EMAIL_POLICY_LABELS[policy];
 }
 
 export function entityLabel(code: string, options: FilterOption[] = []): string {
@@ -175,6 +205,8 @@ export function parseCompanyFilter(data: unknown): CompanyFilterState | null {
   const rawSource = text(effectiveRow.source);
   const source = SOURCES.find((item) => item === rawSource) ?? "default";
   const vocab = record(row.vocabulary);
+  const labels = record(row.vocabulary_labels);
+  const emailOptions = labelledOptions(labels?.email_policy, vocab?.email_policy, EMAIL_POLICY_LABELS);
   const adjustmentRow = record(row.adjustment);
   const adjustmentFilter = parseFilterValue(adjustmentRow?.filter);
   return {
@@ -193,8 +225,11 @@ export function parseCompanyFilter(data: unknown): CompanyFilterState | null {
           reason: text(adjustmentRow.reason),
         }
       : null,
-    entityOptions: vocabularyOptions(vocab?.entity_types, ENTITY_LABELS),
-    statusOptions: vocabularyOptions(vocab?.company_status, STATUS_LABELS),
+    entityOptions: labelledOptions(labels?.entity_types, vocab?.entity_types, ENTITY_LABELS),
+    statusOptions: labelledOptions(labels?.company_status, vocab?.company_status, STATUS_LABELS),
+    emailOptions: emailOptions.length
+      ? emailOptions
+      : (Object.keys(EMAIL_POLICY_LABELS) as EmailPolicy[]).map((value) => ({ value, label: EMAIL_POLICY_LABELS[value] })),
   };
 }
 
@@ -277,7 +312,7 @@ export function sameFilter(a: CompanyFilterValue, b: CompanyFilterValue): boolea
 }
 
 /** Plain sentences for a filter, for the read-only lines. */
-export function describeFilter(value: CompanyFilterValue, state?: Pick<CompanyFilterState, "entityOptions" | "statusOptions">): string[] {
+export function describeFilter(value: CompanyFilterValue, state?: FilterLabels): string[] {
   const kinds = (codes: string[]) => codes.map((code) => entityLabel(code, state?.entityOptions)).join(", ");
   const statuses = (codes: string[]) => codes.map((code) => statusLabel(code, state?.statusOptions)).join(", ");
   const lines: string[] = [];
@@ -285,7 +320,7 @@ export function describeFilter(value: CompanyFilterValue, state?: Pick<CompanyFi
   if (value.excludeEntityTypes.length) lines.push(`Leaves out: ${kinds(value.excludeEntityTypes)}`);
   if (value.companyStatus.length) lines.push(`Only status: ${statuses(value.companyStatus)}`);
   if (value.excludeCompanyStatus.length) lines.push(`Leaves out status: ${statuses(value.excludeCompanyStatus)}`);
-  lines.push(value.emailPolicy === "corporate_only" ? "Emails: limited companies and other corporate subscribers only" : "Emails: every address is shown, with a note where needed");
+  lines.push(`Emails: ${lowerFirst(emailPolicyLabel(value.emailPolicy, state?.emailOptions))}`);
   if (lines.length === 1) lines.unshift("Every kind of company and every status");
   return lines;
 }

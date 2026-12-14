@@ -5,7 +5,7 @@
  * panel's own labels and readers stay in lib/admin/company-filter.ts and are reused here.
  */
 
-import { describeFilter, parseFilterValue } from "@/lib/admin/company-filter";
+import { SOURCE_LABELS, describeFilter, parseFilterValue, type FilterLabels, type FilterSource } from "@/lib/admin/company-filter";
 import { companyFilterVocabulary, type SeqVocabulary } from "@/lib/scout/v2/vocabulary";
 
 export const COMPANY_FILTER_FIELD = "company_filter";
@@ -197,12 +197,45 @@ export function companyFilterClientLines(settings: unknown): string[] {
   return lines;
 }
 
-/** Staff row value: what the filter does, or that there is none. Reuses the admin panel's readback. */
-export function companyFilterStaffValue(value: unknown): string {
+/** Staff row value: what the filter does, or that there is none. Reuses the admin panel's readback and labels. */
+export function companyFilterStaffValue(value: unknown, labels?: FilterLabels): string {
   const stored = storedCompanyFilter(value);
   const parsed = stored ? parseFilterValue(stored) : null;
   if (!parsed) return NO_COMPANY_FILTER_ROW;
-  return describeFilter(parsed)
-    .filter((line) => !line.startsWith("Emails: every address"))
-    .join(". ");
+  const lines = describeFilter(parsed, labels);
+  // The default email setting is not a filter, so its line is left off.
+  return (parsed.emailPolicy === "show_all" ? lines.slice(0, -1) : lines).join(". ");
+}
+
+const FILTER_SOURCES: FilterSource[] = ["adjusted", "pipeline", "pipeline_rules", "client", "default"];
+
+export type ContextCompanyFilter = {
+  /** Only the lists that hold something. Null when nothing is filtered. */
+  filter: Record<string, unknown> | null;
+  source: FilterSource | null;
+  /** Where it was read: effective (0190) or the stored explicit settings. */
+  from: "effective" | "explicit" | null;
+};
+
+/**
+ * The company filter in force for a lead pipeline. Since 0190, sales.scout_get_context sends it in
+ * pipeline_settings.effective.company_filter with its source; before that only explicit (the stored
+ * settings) holds it, so explicit is the fallback. The same reader works on a client_pipeline_settings row.
+ */
+export function contextCompanyFilter(pipelineSettings: unknown): ContextCompanyFilter {
+  const row = asRecord(pipelineSettings);
+  const effective = asRecord(asRecord(row?.effective)?.company_filter);
+  if (effective) {
+    const raw = typeof effective.source === "string" ? effective.source.trim() : "";
+    const source = FILTER_SOURCES.find((item) => item === raw) ?? null;
+    const filter = source === "default" ? null : storedCompanyFilter(effective);
+    return { filter, source: filter ? source ?? "pipeline" : source, from: "effective" };
+  }
+  const stored = storedCompanyFilter(asRecord(row?.explicit)?.company_filter);
+  return stored ? { filter: stored, source: "pipeline", from: "explicit" } : { filter: null, source: null, from: null };
+}
+
+/** Plain staff words for where a filter comes from. */
+export function companyFilterSourceLine(source: FilterSource | null): string | null {
+  return source ? SOURCE_LABELS[source] : null;
 }

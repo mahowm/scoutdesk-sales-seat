@@ -1,4 +1,5 @@
-import { companyFilterStaffValue } from "@/lib/scout/v2/company-filter";
+import type { FilterLabels } from "@/lib/admin/company-filter";
+import { companyFilterSourceLine, companyFilterStaffValue, contextCompanyFilter } from "@/lib/scout/v2/company-filter";
 import { SALES_PIPELINE_RPC, SALES_PIPELINE_RPC_ENABLED } from "@/lib/scout/v2/pipeline-settings";
 import { isMissingSequenceRpc } from "@/lib/sequences/model";
 import type { RpcClient } from "@/lib/scout/v2/vocabulary";
@@ -444,8 +445,29 @@ export function targetListReadback(spec: unknown): string[] {
 
 export type StaffChoiceRow = { label: string; value: string; flag: string | null };
 
-/** steps is optional. An x_insolvency step with no refuse_insolvent key reads as true. */
-export function staffChoiceRows(settings: unknown, internal: unknown, steps?: unknown): StaffChoiceRow[] {
+function companyFilterRow(pipeline: Record<string, unknown>, options: { effective?: unknown; labels?: FilterLabels }): StaffChoiceRow {
+  const read = contextCompanyFilter({
+    ...(record(options.effective) ? { effective: { company_filter: options.effective } } : {}),
+    explicit: pipeline,
+  });
+  return {
+    label: "Company filter",
+    value: companyFilterStaffValue(read.filter, options.labels),
+    flag: read.filter && read.from === "effective" ? companyFilterSourceLine(read.source) : null,
+  };
+}
+
+/**
+ * steps is optional. An x_insolvency step with no refuse_insolvent key reads as true.
+ * options.effective is the engine's company filter with its source (0190), when the caller has it for this
+ * version; otherwise the version's own stored company_filter is shown. options.labels are the engine's names.
+ */
+export function staffChoiceRows(
+  settings: unknown,
+  internal: unknown,
+  steps?: unknown,
+  options: { effective?: unknown; labels?: FilterLabels } = {},
+): StaffChoiceRow[] {
   const pipeline = record(record(settings)?.pipeline_settings) ?? {};
   const bag = record(internal) ?? {};
   const defaults = Array.isArray(bag.defaults_applied) ? bag.defaults_applied.filter((item): item is string => typeof item === "string") : [];
@@ -469,7 +491,7 @@ export function staffChoiceRows(settings: unknown, internal: unknown, steps?: un
       value: insolvencyValue,
       flag: defaults.includes("refuse_insolvent") ? "Default applied" : null,
     },
-    { label: "Company filter", value: companyFilterStaffValue(pipeline.company_filter), flag: null },
+    companyFilterRow(pipeline, options),
     {
       label: "How closely a lead must match",
       value: matchValue[match] || match,
