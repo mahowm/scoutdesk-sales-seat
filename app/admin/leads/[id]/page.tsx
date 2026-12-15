@@ -3,9 +3,11 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "next/navigation";
+import { canPublish } from "@/lib/admin/access";
 import { adminGetLead } from "@/lib/admin/api";
 import { heldDecisionRole, heldDecisionsEnabled } from "@/lib/admin/held-decisions";
 import { readHeldResearch } from "@/lib/admin/held-research";
+import { leadIsApproved, leadIsPublished } from "@/lib/admin/signoff";
 import { BdmPreview } from "@/components/admin/bdm-preview";
 import { HeldLeadPageActions } from "@/components/admin/held-decisions";
 import { HeldLeadPanel } from "@/components/admin/held-research";
@@ -50,23 +52,32 @@ export default function AdminLeadPage() {
   }, [load, tick]);
 
   const viewed = lead ? readHeldResearch(lead) : null;
-  const held = lead ? Boolean(viewed?.held) : !error;
-  const decide = held && heldDecisionsEnabled() && heldDecisionRole(whoami.role);
+  const loadedHeld = Boolean(lead && viewed?.held);
+  const decide = loadedHeld && heldDecisionsEnabled() && heldDecisionRole(whoami.role);
+  const publish = canPublish(whoami.can);
 
   return (
-    <AdminPage title={name} description="This is the lead the client's BDM will see. Approving it does not publish it.">
+    <AdminPage
+      title={name}
+      description={publish
+        ? "This is the lead the client's BDM will see. Approve and publish sends it to them straight away. A lead that is already approved can be published on its own."
+        : "This is the lead the client's BDM will see. Approving it does not publish it."}
+    >
       <Link href="/admin/leads" className="text-sm text-muted hover:text-ink">All leads</Link>
       <StaffActionsPanel entityType="lead" entityId={params.id} />
       {error ? <Notice tone="danger">{error}</Notice> : null}
-      {lead ? (
-        <HeldLeadPanel
-          leadId={params.id}
-          payload={lead}
-          afterSummary={decide ? (
-            <HeldLeadPageActions leadId={params.id} company={name} decision={viewed?.decision ?? null} />
-          ) : null}
-        />
+      {decide && viewed ? (
+        <HeldLeadPageActions leadId={params.id} company={name} decision={viewed.decision} />
       ) : null}
+      <LeadActions
+        leadId={params.id}
+        clientName={clientName}
+        held={!lead || loadedHeld}
+        alreadyApproved={lead ? leadIsApproved(lead) : false}
+        published={lead ? leadIsPublished(lead) : false}
+        onDone={() => setTick((value) => value + 1)}
+      />
+      {lead ? <HeldLeadPanel leadId={params.id} payload={lead} /> : null}
       <BdmPreview leadId={params.id} clientId={clientId} />
       <section>
         <h2 className="font-serif text-2xl">Timeline</h2>
@@ -80,7 +91,6 @@ export default function AdminLeadPage() {
         </ol>
       </section>
       <p className="text-sm">Cost to date {cost != null ? formatGbp(cost) : "—"}</p>
-      <LeadActions leadId={params.id} clientName={clientName} held={held} onDone={() => setTick((value) => value + 1)} />
     </AdminPage>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { adminGetLead } from "@/lib/admin/api";
 import { heldResearchVisible, heldWhyDuplicatesSummary, parentBasisLabel, readHeldResearch, type HeldResearch } from "@/lib/admin/held-research";
 import { useAdmin } from "@/components/admin/context";
@@ -11,14 +11,19 @@ export function HeldLeadPanel({
   leadId,
   payload,
   afterSummary,
+  onDecision,
 }: {
   leadId: string;
   payload?: Record<string, unknown> | null;
   afterSummary?: ReactNode | ((research: HeldResearch) => ReactNode);
+  /** The research decision, once the lead has loaded. The review sheet uses it for the footer. */
+  onDecision?: (decision: string | null) => void;
 }) {
   const { supabase } = useAdmin();
   const [loaded, setLoaded] = useState<Record<string, unknown> | null>(payload ?? null);
   const [error, setError] = useState<string | null>(null);
+  const notify = useRef(onDecision);
+  notify.current = onDecision;
 
   useEffect(() => {
     if (payload) {
@@ -27,13 +32,17 @@ export function HeldLeadPanel({
     }
     let cancelled = false;
     const controller = new AbortController();
+    setLoaded(null);
+    setError(null);
     void adminGetLead(supabase, leadId, controller.signal)
       .then((data) => {
         if (!cancelled) setLoaded(data);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Could not load the research.");
+        const message = err instanceof Error ? err.message : "Could not load the research.";
+        if (/abort/i.test(message)) return;
+        setError(message);
       });
     return () => {
       cancelled = true;
@@ -41,31 +50,32 @@ export function HeldLeadPanel({
     };
   }, [supabase, leadId, payload]);
 
+  useEffect(() => {
+    if (!loaded) return;
+    notify.current?.(readHeldResearch(loaded).decision);
+  }, [loaded]);
+
   const research = readHeldResearch(loaded);
   if (loaded && !heldResearchVisible(research)) return null;
+  const actions = loaded ? (typeof afterSummary === "function" ? afterSummary(research) : afterSummary) : null;
 
   return (
     <section className="mt-3 grid min-w-0 gap-3 border-t border-line pt-3" aria-label="Held lead research">
+      {actions}
       <h3 className="font-serif text-xl">Research</h3>
       {error ? <Notice tone="danger">{error}</Notice> : null}
       {!loaded && !error ? <p className="text-sm text-muted">Loading research…</p> : null}
-      {loaded ? (
-        <HeldFacts
-          research={research}
-          afterSummary={typeof afterSummary === "function" ? afterSummary(research) : afterSummary}
-        />
-      ) : null}
+      {loaded ? <HeldFacts research={research} /> : null}
     </section>
   );
 }
 
-function HeldFacts({ research, afterSummary }: { research: HeldResearch; afterSummary?: ReactNode }) {
+function HeldFacts({ research }: { research: HeldResearch }) {
   return (
     <div className="grid min-w-0 gap-3 text-sm">
       <Block label="Research summary" value={research.summary} />
       {research.fitBasis ? <Block label="Fit basis" value={research.fitBasis} /> : null}
       {research.fleetNotes ? <Block label="Fleet notes" value={research.fleetNotes} /> : null}
-      {afterSummary}
       <div>
         <p className="text-xs uppercase tracking-wide text-muted">Decision</p>
         <p className="break-words">{research.decisionLabel ?? "Not on this lead yet."}</p>
