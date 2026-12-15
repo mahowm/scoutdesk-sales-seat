@@ -19,7 +19,20 @@ import {
 } from "@/lib/admin/review-filter";
 import { adminPublishLead, adminReviewQueue, adminSignoffLead } from "@/lib/admin/api";
 import { cardContract, glanceFromRow } from "@/lib/admin/bdm-lead";
-import { signoffNoteError, signoffResultLabel, type ReworkStage, type SignoffDecision } from "@/lib/admin/signoff";
+import { heldDecisionRole, heldDecisionsEnabled } from "@/lib/admin/held-decisions";
+import {
+  bulkRelease,
+  cardRelease,
+  emptySelectionRelease,
+  releaseLabel,
+  releaseLead,
+  releaseSteps,
+  signoffNoteError,
+  signoffResultLabel,
+  type CardRelease,
+  type ReworkStage,
+  type SignoffDecision,
+} from "@/lib/admin/signoff";
 import { useAdmin } from "@/components/admin/context";
 import { FitGlance } from "@/components/contact-held";
 import { CareerMark } from "@/components/linkedin-background";
@@ -28,7 +41,7 @@ import { hasCareerHistory } from "@/lib/sales/list-glance";
 import { useLeadFit } from "@/lib/sales/use-fit";
 import { BdmPreview } from "@/components/admin/bdm-preview";
 import { HeldLeadPanel } from "@/components/admin/held-research";
-import { HeldDrawerActions } from "@/components/admin/held-decisions";
+import { cachedHeldDecision, HeldCardActions, HeldDrawerActions } from "@/components/admin/held-decisions";
 import { LeadActions } from "@/components/admin/lead-actions";
 import { ReworkStageChoice } from "@/components/admin/rework-stage";
 import { PageScrollLock } from "@/components/admin/scroll-lock";
@@ -36,7 +49,7 @@ import { useActionConfirm } from "@/components/admin/confirm";
 import { Button, Field, Notice } from "@/components/ui";
 import { asText } from "@/lib/sales/present";
 
-type Result = { id: string; company: string; ok: boolean; message: string };
+type Result = { id: string; company: string; ok: boolean; partial?: boolean; message: string };
 
 const REVIEW_FILTERS = [
   { id: "", label: "All" },
@@ -118,9 +131,23 @@ export function ReviewBoard() {
   const openIndex = openId ? ids.indexOf(openId) : -1;
   const allSelected = ids.length > 0 && ids.every((id) => selected.includes(id));
 
+  function rowOf(id: string): Record<string, unknown> | undefined {
+    return rows?.find((item) => String(item.lead_id) === id);
+  }
+
   function companyOf(id: string): string {
-    const row = rows?.find((item) => String(item.lead_id) === id);
-    return asText(row?.company_name) ?? "Lead";
+    return asText(rowOf(id)?.company_name) ?? "Lead";
+  }
+
+  function releaseFor(id: string): CardRelease {
+    const row = rowOf(id);
+    const queue = asText(row?.queue);
+    return cardRelease({
+      canSignoff: signoff,
+      canPublish: publish,
+      queue,
+      held: isHeldLead({ queue, state: asText(row?.state) }),
+    });
   }
 
   function toggle(id: string) {
@@ -162,12 +189,8 @@ export function ReviewBoard() {
     setTick((value) => value + 1);
   }
 
-  function askSignoff(decision: SignoffDecision, leadIds: string[]) {
+  function askSignoff(decision: "reject" | "revise", leadIds: string[]) {
     if (!leadIds.length) return;
-    if (decision === "approve") {
-      void runSignoff("approve", leadIds, "");
-      return;
-    }
     setReason("");
     setReasonError(null);
     setReworkStage("draft_card");
@@ -183,30 +206,55 @@ export function ReviewBoard() {
     return names.length === 1 ? names[0] : null;
   }
 
-  function askPublish(leadIds: string[]) {
-    if (!leadIds.length) return;
-    ask("publish", () => {
-      void (async () => {
-        setBusy(true);
-        setResults([]);
-        const next: Result[] = [];
-        for (const id of leadIds) {
-          try {
-            await adminPublishLead(supabase, id);
-            next.push({ id, company: companyOf(id), ok: true, message: "Published." });
-          } catch (err) {
-            next.push({ id, company: companyOf(id), ok: false, message: err instanceof Error ? err.message : "Not published." });
-          }
-        }
-        setResults(next);
-        setBusy(false);
-        setSelected([]);
-        setTick((value) => value + 1);
-      })();
-    }, clientNameFor(leadIds));
+  async function runRelease(plans: Array<{ id: string; release: CardRelease }>) {
+    setToast(null);
+    setBusy(true);
+    setResults([]);
+    const next: Result[] = [];
+    for (const plan of plans) {
+      const outcome = await releaseLead({
+        steps: releaseSteps(plan.release),
+        approve: () => adminSignoffLead(supabase, { leadId: plan.id, decision: "approve" }),
+        publish: () => adminPublishLead(supabase, plan.id),
+      });
+      next.push({
+        id: plan.id,
+        company: companyOf(plan.id),
+        ok: outcome.ok,
+        partial: outcome.approvedOnly,
+        message: outcome.message,
+      });
+      if (!outcome.ok) setToast({ tone: "danger", text: `${companyOf(plan.id)}: ${outcome.message}` });
+    }
+    setResults(next);
+    setBusy(false);
+    setSelected([]);
+    if (openId && plans.some((plan) => plan.id === openId)) setOpenId(null);
+    setTick((value) => value + 1);
   }
 
+  function askRelease(leadIds: string[]) {
+    const plans = leadIds
+      .map((id) => ({ id, release: releaseFor(id) }))
+      .filter((plan) => plan.release !== "none");
+    if (!plans.length) return;
+    const run = () => {
+      void runRelease(plans);
+    };
+    if (plans.some((plan) => plan.release !== "approve")) {
+      ask("publish", run, clientNameFor(plans.map((plan) => plan.id)));
+      return;
+    }
+    run();
+  }
+
+  const selectedReleases = selected.map((id) => releaseFor(id));
+  const bulkAction = selected.length
+    ? bulkRelease(selectedReleases)
+    : emptySelectionRelease({ canSignoff: signoff, canPublish: publish, filter: filters.state });
+  const bulkCount = selectedReleases.filter((item) => item !== "none").length;
   const openRow = rows?.find((row) => String(row.lead_id) === openId) ?? null;
+  const heldActions = heldDecisionsEnabled() && heldDecisionRole(whoami.role);
 
   return (
     <div className="grid gap-4">
@@ -221,7 +269,9 @@ export function ReviewBoard() {
         <ul className="card grid gap-1 p-3 text-sm">
           {results.map((result) => (
             <li key={`${result.id}-${result.message}`}>
-              <span className={result.ok ? "text-pine" : "text-danger"}>{result.ok ? "Done" : "Failed"}</span>
+              <span className={result.ok ? "text-pine" : result.partial ? "text-warn" : "text-danger"}>
+                {result.ok ? "Done" : result.partial ? "Approved only" : "Failed"}
+              </span>
               {" · "}
               {result.company}: {result.message}
             </li>
@@ -237,28 +287,27 @@ export function ReviewBoard() {
       />
       {filtersReady && rows && visible.length === 0 ? <p className="text-sm text-muted">Nothing is waiting.</p> : null}
       {filtersReady && visible.length > 0 ? (
-        <div className="sticky top-0 z-10 -mx-4 border-b border-line bg-paper px-4 py-2 touch-pan-y md:-mx-8 md:px-8" aria-label="Bulk actions">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <label className="flex h-9 items-center gap-2 pr-1 text-sm font-semibold">
+        <div className="z-10 -mx-4 border-b border-line bg-paper px-4 py-2 touch-pan-y md:sticky md:top-0 md:-mx-8 md:px-8" aria-label="Bulk actions">
+          <div className="flex flex-wrap items-center gap-2 md:flex-nowrap md:overflow-x-auto">
+            <label className="flex h-11 shrink-0 items-center gap-2 pr-1 text-sm font-semibold">
               <input
                 type="checkbox"
-                className="h-4 w-4"
+                className="h-6 w-6"
                 checked={allSelected}
                 onChange={() => setSelected(allSelected ? [] : ids)}
               />
               Select all
             </label>
+            {bulkAction !== "none" ? (
+              <Button className="h-11 shrink-0 whitespace-nowrap px-4" disabled={busy || bulkCount === 0} onClick={() => askRelease(selected)}>
+                {releaseLabel(bulkAction, bulkCount)}
+              </Button>
+            ) : null}
             {signoff ? (
               <>
-                {isHeldLead({ queue: filters.state }) ? null : (
-                  <Button className="min-h-9 px-2.5 py-1 text-xs" disabled={busy || selected.length === 0} onClick={() => askSignoff("approve", selected)}>Approve ({selected.length})</Button>
-                )}
-                <Button className="min-h-9 px-2.5 py-1 text-xs" variant="secondary" disabled={busy || selected.length === 0} onClick={() => askSignoff("revise", selected)}>Send back ({selected.length})</Button>
-                <Button className="min-h-9 px-2.5 py-1 text-xs" variant="danger" disabled={busy || selected.length === 0} onClick={() => askSignoff("reject", selected)}>Reject ({selected.length})</Button>
+                <Button className="h-11 shrink-0 whitespace-nowrap px-4" variant="secondary" disabled={busy || selected.length === 0} onClick={() => askSignoff("revise", selected)}>Send back ({selected.length})</Button>
+                <Button className="h-11 shrink-0 whitespace-nowrap px-4" variant="danger" disabled={busy || selected.length === 0} onClick={() => askSignoff("reject", selected)}>Reject ({selected.length})</Button>
               </>
-            ) : null}
-            {publish && !isHeldLead({ queue: filters.state }) ? (
-              <Button className="min-h-9 px-2.5 py-1 text-xs" variant="secondary" disabled={busy || selected.length === 0} onClick={() => askPublish(selected)}>Publish ({selected.length})</Button>
             ) : null}
           </div>
         </div>
@@ -272,28 +321,30 @@ export function ReviewBoard() {
           return (
             <article
               key={leadId}
-              className="card p-4"
+              className="card scroll-mt-16 p-4"
               onClick={(event) => {
                 const target = event.target as HTMLElement;
-                if (target.closest("button, a, input, textarea, select, label")) return;
+                if (target.closest("button, a, input, textarea, select, label, [role='dialog'], [role='presentation']")) return;
                 setOpenId(leadId);
               }}
             >
               <div className="flex items-start gap-3">
-                <input
-                  type="checkbox"
-                  className="mt-1 h-5 w-5 shrink-0"
-                  checked={selected.includes(leadId)}
-                  aria-label={`Select ${asText(row.company_name) ?? "lead"}`}
-                  onChange={() => toggle(leadId)}
-                />
+                <label className="flex min-h-11 min-w-11 shrink-0 items-start pt-1">
+                  <input
+                    type="checkbox"
+                    className="h-6 w-6"
+                    checked={selected.includes(leadId)}
+                    aria-label={`Select ${asText(row.company_name) ?? "lead"}`}
+                    onChange={() => toggle(leadId)}
+                  />
+                </label>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <h2 className="flex items-center gap-2 font-semibold">
                     {asText(row.company_name) ?? "Unnamed company"}
                     <CareerMark show={contactState(fit, leadId) === "open" && hasCareerHistory(row)} />
                   </h2>
-                    <Button variant="secondary" onClick={() => setOpenId(leadId)}>Open</Button>
+                    <Button className="min-h-11 shrink-0" variant="secondary" onClick={() => setOpenId(leadId)}>Open</Button>
                   </div>
                   <p className="text-sm text-muted">
                     {asText(row.client_name) ?? "Client"} · {queueLabel(asText(row.queue))}
@@ -305,6 +356,33 @@ export function ReviewBoard() {
                     </p>
                   ) : null}
                   {held && asText(row.hold_reason) ? <p className="mt-3 text-sm">{asText(row.hold_reason)}</p> : null}
+                  <div className="mt-3 grid grid-cols-1 gap-2">
+                    {held ? (
+                      <HeldCardActions
+                        leadId={leadId}
+                        company={asText(row.company_name) ?? "this company"}
+                        busy={busy}
+                        rpcMissing={heldRpcMissing}
+                        onRpcMissing={() => setHeldRpcMissing(true)}
+                        onDecided={() => {
+                          setOpenId(null);
+                          setTick((value) => value + 1);
+                        }}
+                        onToast={(tone, text) => setToast({ tone, text })}
+                      />
+                    ) : null}
+                    {releaseFor(leadId) !== "none" ? (
+                      <Button className="min-h-11" disabled={busy} onClick={() => askRelease([leadId])}>
+                        {releaseLabel(releaseFor(leadId))}
+                      </Button>
+                    ) : null}
+                    {signoff ? (
+                      <div className="grid grid-cols-2 gap-2">
+                        <Button className="min-h-11" variant="secondary" disabled={busy} onClick={() => askSignoff("revise", [leadId])}>Send back</Button>
+                        <Button className="min-h-11" variant="danger" disabled={busy} onClick={() => askSignoff("reject", [leadId])}>Reject</Button>
+                      </div>
+                    ) : null}
+                  </div>
                   <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
                     <Fact label="Buyer" value={contract.buyer} />
                     <Fact label="Contract" value={contract.contract} />
@@ -317,21 +395,7 @@ export function ReviewBoard() {
                   <div className="mt-3">
                     <FitGlance state={contactState(fit, leadId)} counts={counts} />
                   </div>
-                  <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    {signoff ? (
-                      <>
-                        {held ? null : (
-                          <Button disabled={busy} onClick={() => askSignoff("approve", [leadId])}>Approve</Button>
-                        )}
-                        <Button variant="secondary" disabled={busy} onClick={() => askSignoff("revise", [leadId])}>Send back</Button>
-                        <Button variant="danger" disabled={busy} onClick={() => askSignoff("reject", [leadId])}>Reject</Button>
-                      </>
-                    ) : null}
-                  </div>
-                  {publish && !held ? (
-                    <Button className="mt-2" variant="secondary" disabled={busy} onClick={() => askPublish([leadId])}>Publish</Button>
-                  ) : null}
-                  <button type="button" className="btn btn-ghost mt-2 px-0" onClick={() => setActionsId(actionsId === leadId ? null : leadId)}>
+                  <button type="button" className="btn btn-ghost mt-2 min-h-11 px-0" onClick={() => setActionsId(actionsId === leadId ? null : leadId)}>
                     {actionsId === leadId ? "Hide actions" : "Actions"}
                   </button>
                   {actionsId === leadId ? (
@@ -359,14 +423,14 @@ export function ReviewBoard() {
           total={ids.length}
           busy={busy}
           signoff={signoff}
-          publish={publish}
+          release={releaseFor(openId)}
+          heldActions={heldActions}
           onClose={() => setOpenId(null)}
           onPrevious={() => openIndex > 0 && setOpenId(ids[openIndex - 1])}
           onNext={() => openIndex >= 0 && openIndex < ids.length - 1 && setOpenId(ids[openIndex + 1])}
-          onApprove={() => askSignoff("approve", [openId])}
+          onRelease={() => askRelease([openId])}
           onRevise={() => askSignoff("revise", [openId])}
           onReject={() => askSignoff("reject", [openId])}
-          onPublish={() => askPublish([openId])}
           headline={asText(openRow.headline)}
           prefetchIds={[ids[openIndex - 1] ?? "", ids[openIndex + 1] ?? ""].filter(Boolean)}
           contacts={contactState(fit, openId)}
@@ -408,8 +472,8 @@ export function ReviewBoard() {
               </Field>
             </div>
             <div className="mt-4 flex flex-wrap gap-2">
-              <Button type="submit" disabled={busy}>{prompt.decision === "reject" ? "Reject" : "Send back"}</Button>
-              <Button type="button" variant="secondary" onClick={() => setPrompt(null)}>Cancel</Button>
+              <Button className="min-h-11" type="submit" disabled={busy}>{prompt.decision === "reject" ? "Reject" : "Send back"}</Button>
+              <Button className="min-h-11" type="button" variant="secondary" onClick={() => setPrompt(null)}>Cancel</Button>
             </div>
           </form>
         </div>
@@ -426,14 +490,14 @@ function BdmSheet({
   total,
   busy,
   signoff,
-  publish,
+  release,
+  heldActions,
   onClose,
   onPrevious,
   onNext,
-  onApprove,
+  onRelease,
   onRevise,
   onReject,
-  onPublish,
   headline,
   prefetchIds,
   contacts,
@@ -450,14 +514,14 @@ function BdmSheet({
   total: number;
   busy: boolean;
   signoff: boolean;
-  publish: boolean;
+  release: CardRelease;
+  heldActions: boolean;
   onClose: () => void;
   onPrevious: () => void;
   onNext: () => void;
-  onApprove: () => void;
+  onRelease: () => void;
   onRevise: () => void;
   onReject: () => void;
-  onPublish: () => void;
   headline: string | null;
   prefetchIds: string[];
   contacts: ContactState;
@@ -467,37 +531,26 @@ function BdmSheet({
   onDecided: () => void;
   onToast: (tone: "good" | "danger", text: string) => void;
 }) {
+  const [reported, setReported] = useState<{ id: string; decision: string | null } | null>(null);
+  const decision = reported?.id === leadId ? reported.decision : cachedHeldDecision(leadId);
+  const showFooter = held ? signoff || heldActions : release !== "none" || signoff;
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-paper">
       <PageScrollLock />
       <header className="flex items-center justify-between gap-2 border-b border-line px-4 py-3">
-        <button type="button" className="btn btn-secondary" onClick={onClose}>Close</button>
+        <button type="button" className="btn btn-secondary min-h-11 shrink-0" onClick={onClose}>Close</button>
         <p className="min-w-0 truncate font-semibold">{title}</p>
-        <p className="text-sm text-muted">{index >= 0 ? `${index + 1} / ${total}` : ""}</p>
+        <p className="shrink-0 text-sm text-muted">{index >= 0 ? `${index + 1} / ${total}` : ""}</p>
       </header>
       <div className="flex gap-2 border-b border-line px-4 py-2">
-        <Button variant="secondary" disabled={index <= 0} onClick={onPrevious}>Previous</Button>
-        <Button variant="secondary" disabled={index < 0 || index >= total - 1} onClick={onNext}>Next</Button>
+        <Button className="min-h-11" variant="secondary" disabled={index <= 0} onClick={onPrevious}>Previous</Button>
+        <Button className="min-h-11" variant="secondary" disabled={index < 0 || index >= total - 1} onClick={onNext}>Next</Button>
       </div>
-      <div className={`min-h-0 flex-1 overflow-y-auto px-4 py-4 ${held ? "pb-8" : "pb-40"}`}>
+      <div className={`min-h-0 flex-1 overflow-y-auto px-4 py-4 ${showFooter ? "pb-60" : "pb-8"}`}>
         {held ? (
           <HeldLeadPanel
             leadId={leadId}
-            afterSummary={(research) => (
-              <HeldDrawerActions
-                leadId={leadId}
-                company={title}
-                decision={research.decision}
-                signoff={signoff}
-                busy={busy}
-                rpcMissing={heldRpcMissing}
-                onRpcMissing={onHeldRpcMissing}
-                onSendBack={onRevise}
-                onReject={onReject}
-                onDecided={onDecided}
-                onToast={onToast}
-              />
-            )}
+            onDecision={(next) => setReported({ id: leadId, decision: next })}
           />
         ) : null}
         <BdmPreview
@@ -509,20 +562,51 @@ function BdmSheet({
           contacts={contacts}
         />
       </div>
-      {held ? null : (
-      <footer className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-card px-4 py-3">
-        <div className="mx-auto grid max-w-3xl grid-cols-2 gap-2">
-          {signoff ? (
-            <>
-              <Button disabled={busy} onClick={onApprove}>Approve</Button>
-              <Button variant="secondary" disabled={busy} onClick={onRevise}>Send back</Button>
-              <Button variant="danger" disabled={busy} onClick={onReject}>Reject</Button>
-            </>
-          ) : null}
-          {publish ? <Button variant="secondary" disabled={busy} onClick={onPublish}>Publish</Button> : null}
-        </div>
-      </footer>
-      )}
+      {showFooter ? (
+        <footer className="fixed inset-x-0 bottom-0 z-40 max-h-[45vh] overflow-y-auto border-t border-line bg-card px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          {held ? (
+            decision === undefined ? (
+              <div className="mx-auto grid max-w-3xl gap-2">
+                {heldActions ? <p className="text-sm text-muted">Loading the held action…</p> : null}
+                {signoff ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    <Button className="min-h-11" variant="secondary" disabled={busy} onClick={onRevise}>Send back</Button>
+                    <Button className="min-h-11" variant="danger" disabled={busy} onClick={onReject}>Reject</Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="mx-auto max-w-3xl">
+                <HeldDrawerActions
+                  leadId={leadId}
+                  company={title}
+                  decision={decision}
+                  signoff={signoff}
+                  busy={busy}
+                  rpcMissing={heldRpcMissing}
+                  onRpcMissing={onHeldRpcMissing}
+                  onSendBack={onRevise}
+                  onReject={onReject}
+                  onDecided={onDecided}
+                  onToast={onToast}
+                />
+              </div>
+            )
+          ) : (
+            <div className="mx-auto grid max-w-3xl grid-cols-1 gap-2 sm:grid-cols-2">
+              {release !== "none" ? (
+                <Button className="min-h-11 sm:col-span-2" disabled={busy} onClick={onRelease}>{releaseLabel(release)}</Button>
+              ) : null}
+              {signoff ? (
+                <>
+                  <Button className="min-h-11" variant="secondary" disabled={busy} onClick={onRevise}>Send back</Button>
+                  <Button className="min-h-11" variant="danger" disabled={busy} onClick={onReject}>Reject</Button>
+                </>
+              ) : null}
+            </div>
+          )}
+        </footer>
+      ) : null}
     </div>
   );
 }
@@ -548,17 +632,41 @@ function ReviewFiltersBar({
     ...item,
     count: rows.filter((row) => reviewRowVisible(row, { ...emptyReviewFilters(), state: item.id })).length,
   }));
+  const extrasOn = Boolean(filters.client || filters.pipeline || filters.search || filters.olderThan || filters.verdict || filters.sort === "newest");
+  const [more, setMore] = useState(extrasOn);
+  useEffect(() => {
+    if (extrasOn) setMore(true);
+  }, [extrasOn]);
   return (
     <div className="grid gap-3">
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Status">
+        {statusCounts.map((item) => {
+          const pressed = filters.state === item.id;
+          return (
+            <button
+              key={item.id || "all"}
+              type="button"
+              aria-pressed={pressed}
+              className={`btn min-h-11 shrink-0 whitespace-nowrap px-4 ${pressed ? "btn-primary" : "btn-secondary"}`}
+              onClick={() => onChange({ ...filters, state: item.id })}
+            >
+              {item.label} ({item.count})
+            </button>
+          );
+        })}
+      </div>
+      <button type="button" className="btn btn-secondary min-h-11 w-full md:hidden" onClick={() => setMore((open) => !open)}>
+        {more ? "Hide extra filters" : "More filters"}
+      </button>
+      <div className={`grid gap-3 md:grid-cols-2 xl:grid-cols-3 ${more ? "" : "max-md:hidden"}`}>
         <Field label="Client">
-          <select className="select" aria-label="Client" value={filters.client} onChange={(event) => onChange({ ...filters, client: event.target.value })}>
+          <select className="select min-h-11" aria-label="Client" value={filters.client} onChange={(event) => onChange({ ...filters, client: event.target.value })}>
             <option value="">All clients ({rows.length})</option>
             {clients.map((client) => <option key={client.id} value={client.id}>{client.name} ({client.count})</option>)}
           </select>
         </Field>
         <Field label="Lead pipeline">
-          <select className="select" aria-label="Lead pipeline" value={filters.pipeline} onChange={(event) => onChange({ ...filters, pipeline: event.target.value })}>
+          <select className="select min-h-11" aria-label="Lead pipeline" value={filters.pipeline} onChange={(event) => onChange({ ...filters, pipeline: event.target.value })}>
             <option value="">All lead pipelines ({forClient.length})</option>
             {pipelines.map((pipeline) => (
               <option key={pipeline.id} value={pipeline.id}>
@@ -567,25 +675,20 @@ function ReviewFiltersBar({
             ))}
           </select>
         </Field>
-        <Field label="Status">
-          <select className="select" aria-label="Status" value={filters.state} onChange={(event) => onChange({ ...filters, state: event.target.value })}>
-            {statusCounts.map((item) => <option key={item.id || "all"} value={item.id}>{item.label} ({item.count})</option>)}
-          </select>
-        </Field>
         {verdicts.length > 0 ? (
           <Field label="Match">
-            <select className="select" aria-label="Match" value={filters.verdict} onChange={(event) => onChange({ ...filters, verdict: event.target.value })}>
+            <select className="select min-h-11" aria-label="Match" value={filters.verdict} onChange={(event) => onChange({ ...filters, verdict: event.target.value })}>
               <option value="">Any match</option>
               {verdicts.map((item) => <option key={item.verdict} value={item.verdict}>{item.verdict} ({item.count})</option>)}
             </select>
           </Field>
         ) : null}
         <Field label="Company">
-          <input className="input" aria-label="Company" value={filters.search} placeholder="Search by company name" onChange={(event) => onChange({ ...filters, search: event.target.value })} />
+          <input className="input min-h-11" aria-label="Company" value={filters.search} placeholder="Search by company name" onChange={(event) => onChange({ ...filters, search: event.target.value })} />
         </Field>
         <Field label="Older than" hint="Days since the lead entered this status. Leave blank for any age.">
           <input
-            className="input"
+            className="input min-h-11"
             type="number"
             min={1}
             aria-label="Older than"
@@ -594,7 +697,7 @@ function ReviewFiltersBar({
           />
         </Field>
         <Field label="Age">
-          <select className="select" aria-label="Age" value={filters.sort} onChange={(event) => onChange({ ...filters, sort: event.target.value === "newest" ? "newest" : "oldest" })}>
+          <select className="select min-h-11" aria-label="Age" value={filters.sort} onChange={(event) => onChange({ ...filters, sort: event.target.value === "newest" ? "newest" : "oldest" })}>
             <option value="oldest">Oldest first</option>
             <option value="newest">Newest first</option>
           </select>
