@@ -8,8 +8,9 @@ import { approvalBadge } from "@/lib/sequences/model";
 import { useAdmin } from "@/components/admin/context";
 import { ProvisioningAlerts } from "@/components/admin/provisioning-alerts";
 import { AdminPage } from "@/components/admin/ui";
-import { Notice } from "@/components/ui";
+import { Button, Notice } from "@/components/ui";
 import { failureHref, leadStateHref, overviewMetricHref } from "@/lib/admin/overview-links";
+import { isOverviewTimeout, overviewErrorMessage, overviewNullableCount, OVERVIEW_TIMEOUT_MESSAGE } from "@/lib/admin/overview-load";
 import { formatGbp } from "@/lib/format";
 
 function num(value: unknown): string {
@@ -24,21 +25,31 @@ export default function AdminDashboardPage() {
   const { supabase } = useAdmin();
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [timedOut, setTimedOut] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [sequenceQueue, setSequenceQueue] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
+    setError(null);
+    setTimedOut(false);
     void adminDashboard(supabase)
       .then((next) => {
         if (!cancelled) setData(next);
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : "Could not load the overview.");
+        if (cancelled) return;
+        if (isOverviewTimeout(err)) {
+          setTimedOut(true);
+          setError(OVERVIEW_TIMEOUT_MESSAGE);
+          return;
+        }
+        setError(overviewErrorMessage(err));
       });
     return () => {
       cancelled = true;
     };
-  }, [supabase]);
+  }, [supabase, attempt]);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,21 +74,28 @@ export default function AdminDashboardPage() {
 
   return (
     <AdminPage title="Overview" description="Pipeline, sign-off, spend and the last day of failures. Counted from London midnight.">
-      {error ? <Notice tone="danger">{error}</Notice> : null}
+      {timedOut ? (
+        <div className="grid gap-3">
+          <Notice tone="danger">{OVERVIEW_TIMEOUT_MESSAGE}</Notice>
+          <div>
+            <Button className="min-h-11" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
+          </div>
+        </div>
+      ) : error ? <Notice tone="danger">{error}</Notice> : null}
       <ProvisioningAlerts />
       {!data && !error ? <p className="text-muted">Loading the overview…</p> : null}
-      <ul className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      {timedOut && !data ? null : <ul className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Metric label="Leads today" value={num(created.today)} href={overviewMetricHref("leads_today")} />
         <Metric label="Leads this month" value={num(created.this_month)} href={overviewMetricHref("leads_month")} />
         <Metric label="Awaiting sign-off" value={num(review.awaiting_signoff)} href={overviewMetricHref("awaiting_signoff")} />
         <Metric label="Approved, not published" value={num(review.approved_awaiting_publish)} href={overviewMetricHref("approved_unpublished")} />
-        <Metric label="Company checks open" value={num(review.company_reviews_open)} href={overviewMetricHref("company_checks")} />
+        <Metric label="Company checks open" value={overviewNullableCount(review.company_reviews_open)} href={overviewMetricHref("company_checks")} />
         <Metric label="Spend today" value={money(spend.today)} href={overviewMetricHref("spend_today")} />
         <Metric label="Spend this month" value={money(spend.this_month)} href={overviewMetricHref("spend_month")} />
         <Metric label="Clients" value={num(data?.clients)} href={overviewMetricHref("clients")} />
         <Metric label="Lead pipelines awaiting approval" value={sequenceQueue === null ? "—" : String(sequenceQueue)} href={overviewMetricHref("sequences")} />
-      </ul>
-      <section className="grid min-w-0 gap-3 lg:grid-cols-2">
+      </ul>}
+      {timedOut && !data ? null : <section className="grid min-w-0 gap-3 lg:grid-cols-2">
         <div className="card min-w-0 p-4">
           <h2 className="font-serif text-2xl">Leads by state</h2>
           <ul className="mt-3 grid gap-1 text-sm">
@@ -90,7 +108,12 @@ export default function AdminDashboardPage() {
           <h2 className="font-serif text-2xl">Failures in 24 hours</h2>
           <ul className="mt-3 grid gap-1 text-sm">
             {Object.entries(failures).map(([key, count]) => (
-              <CountRow key={key} label={key.replaceAll("_", " ")} value={num(count)} href={failureHref(key)} />
+              <CountRow
+                key={key}
+                label={key.replaceAll("_", " ")}
+                value={key === "cron_runs_failed" ? overviewNullableCount(count) : num(count)}
+                href={failureHref(key)}
+              />
             ))}
           </ul>
           <h3 className="mt-4 text-sm font-semibold">Switches</h3>
@@ -102,7 +125,7 @@ export default function AdminDashboardPage() {
             ))}
           </ul>
         </div>
-      </section>
+      </section>}
     </AdminPage>
   );
 }

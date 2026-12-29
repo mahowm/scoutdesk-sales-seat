@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { adminGetLead } from "@/lib/admin/api";
+import { loadHeldLead } from "@/lib/admin/held-lead-load";
 import { heldResearchVisible, heldWhyDuplicatesSummary, parentBasisLabel, readHeldResearch, type HeldResearch } from "@/lib/admin/held-research";
 import { useAdmin } from "@/components/admin/context";
 import { Notice } from "@/components/ui";
@@ -31,22 +31,18 @@ export function HeldLeadPanel({
       return;
     }
     let cancelled = false;
-    const controller = new AbortController();
     setLoaded(null);
     setError(null);
-    void adminGetLead(supabase, leadId, controller.signal)
+    void loadHeldLead(supabase, leadId)
       .then((data) => {
         if (!cancelled) setLoaded(data);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        const message = err instanceof Error ? err.message : "Could not load the research.";
-        if (/abort/i.test(message)) return;
-        setError(message);
+        setError(err instanceof Error ? err.message : "Could not load the research.");
       });
     return () => {
       cancelled = true;
-      controller.abort();
     };
   }, [supabase, leadId, payload]);
 

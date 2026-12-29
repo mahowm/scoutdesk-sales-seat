@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { readActAsCookie } from "@/lib/act-as";
-import { AdminApiError, adminDecideHeldLead, adminGetLead } from "@/lib/admin/api";
+import { AdminApiError, adminDecideHeldLead } from "@/lib/admin/api";
+import { cachedHeldLeadPayload, forgetHeldLeadPayload, loadHeldLead } from "@/lib/admin/held-lead-load";
 import { readHeldResearch } from "@/lib/admin/held-research";
 import {
   heldConfirm,
@@ -22,13 +23,13 @@ import { ConfirmDialog } from "@/components/admin/confirm";
 import { Button, Field, Notice } from "@/components/ui";
 
 /**
- * The queue row has no research decision, so each held card reads the lead once.
- * The open lead reuses that decision instead of asking again.
+ * The queue row has no research decision, so a held card reads the lead once it is near the screen.
+ * The open lead reuses that read instead of asking again.
  */
-const heldDecisionCache = new Map<string, string | null>();
-
 export function cachedHeldDecision(leadId: string): string | null | undefined {
-  return heldDecisionCache.has(leadId) ? heldDecisionCache.get(leadId) ?? null : undefined;
+  const payload = cachedHeldLeadPayload(leadId);
+  if (!payload) return undefined;
+  return readHeldResearch(payload).decision;
 }
 
 /** Mark as fit / Redo message, then the Send back and Reject actions a held lead already has.
@@ -81,7 +82,7 @@ export function HeldDrawerActions({
     setWorking(true);
     try {
       await adminDecideHeldLead(supabase, { leadId, decision: choice, note, actAs: readActAsCookie() });
-      heldDecisionCache.delete(leadId);
+      forgetHeldLeadPayload(leadId);
       setPending(null);
       setNote("");
       onToast("good", heldDecisionDone(choice));
@@ -173,13 +174,28 @@ export function HeldCardActions({
 }) {
   const { supabase, whoami } = useAdmin();
   const offered = heldDecisionsEnabled() && heldDecisionRole(whoami.role) && !rpcMissing;
+  const slot = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState(false);
   const [decision, setDecision] = useState<string | null | undefined>(
     given !== undefined ? given : cachedHeldDecision(leadId),
   );
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!offered) return;
+    const node = slot.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setNear(true);
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setNear(true);
+    }, { rootMargin: "240px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [leadId]);
+
+  useEffect(() => {
+    if (!offered || !near) return;
     if (given !== undefined) {
       setDecision(given);
       return;
@@ -190,41 +206,40 @@ export function HeldCardActions({
       return;
     }
     let cancelled = false;
-    const controller = new AbortController();
     setLoadError(null);
-    void adminGetLead(supabase, leadId, controller.signal)
+    void loadHeldLead(supabase, leadId)
       .then((data) => {
-        const next = readHeldResearch(data).decision;
-        heldDecisionCache.set(leadId, next);
-        if (!cancelled) setDecision(next);
+        if (!cancelled) setDecision(readHeldResearch(data).decision);
       })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        const message = err instanceof Error ? err.message : "";
-        if (/abort/i.test(message)) return;
-        setLoadError("Could not load the held action. Open the lead and try again.");
+      .catch(() => {
+        if (!cancelled) setLoadError("Could not load the held action. Open the lead and try again.");
       });
     return () => {
       cancelled = true;
-      controller.abort();
     };
-  }, [offered, given, leadId, supabase]);
+  }, [offered, near, given, leadId, supabase]);
 
   if (!offered) return null;
-  if (loadError) return <p className="text-sm text-danger">{loadError}</p>;
-  if (decision === undefined) return <p className="text-sm text-muted">Loading the held action…</p>;
   return (
-    <HeldDrawerActions
-      leadId={leadId}
-      company={company}
-      decision={decision}
-      signoff={false}
-      busy={busy}
-      rpcMissing={rpcMissing}
-      onRpcMissing={onRpcMissing}
-      onDecided={onDecided}
-      onToast={onToast}
-    />
+    <div ref={slot} className="min-h-11">
+      {loadError ? <p className="flex min-h-11 items-center text-sm text-danger">{loadError}</p> : null}
+      {!loadError && decision === undefined ? (
+        <p className="flex min-h-11 items-center text-sm text-muted">Loading the held action…</p>
+      ) : null}
+      {!loadError && decision !== undefined ? (
+        <HeldDrawerActions
+          leadId={leadId}
+          company={company}
+          decision={decision}
+          signoff={false}
+          busy={busy}
+          rpcMissing={rpcMissing}
+          onRpcMissing={onRpcMissing}
+          onDecided={onDecided}
+          onToast={onToast}
+        />
+      ) : null}
+    </div>
   );
 }
 
