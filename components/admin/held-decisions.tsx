@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { readActAsCookie } from "@/lib/act-as";
 import { AdminApiError, adminDecideHeldLead } from "@/lib/admin/api";
-import { cachedHeldLeadPayload, forgetHeldLeadPayload, loadHeldLead } from "@/lib/admin/held-lead-load";
+import { cachedHeldLeadPayload, forgetHeldLeadPayload, heldLeadGeneration, loadHeldLead } from "@/lib/admin/held-lead-load";
 import { readHeldResearch } from "@/lib/admin/held-research";
 import {
   heldConfirm,
@@ -156,6 +156,7 @@ export function HeldCardActions({
   leadId,
   company,
   decision: given,
+  refreshKey = 1,
   busy,
   rpcMissing,
   onRpcMissing,
@@ -166,6 +167,8 @@ export function HeldCardActions({
   company: string;
   /** Pass this when the decision is already known. Otherwise the card reads the lead. */
   decision?: string | null;
+  /** Changes when the review queue refreshes, so the card drops details from the previous load. */
+  refreshKey?: number;
   busy: boolean;
   rpcMissing: boolean;
   onRpcMissing: () => void;
@@ -180,6 +183,7 @@ export function HeldCardActions({
     given !== undefined ? given : cachedHeldDecision(leadId),
   );
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     const node = slot.current;
@@ -195,34 +199,50 @@ export function HeldCardActions({
   }, [leadId]);
 
   useEffect(() => {
-    if (!offered || !near) return;
+    setDecision(given !== undefined ? given : undefined);
+    setLoadError(null);
+    setRetry(0);
+  }, [leadId, refreshKey, given]);
+
+  useEffect(() => {
+    if (!offered || !near || refreshKey === 0) return;
     if (given !== undefined) {
       setDecision(given);
       return;
     }
     const cached = cachedHeldDecision(leadId);
-    if (cached !== undefined) {
+    if (cached !== undefined && retry === 0) {
       setDecision(cached);
       return;
     }
     let cancelled = false;
+    const started = heldLeadGeneration();
     setLoadError(null);
     void loadHeldLead(supabase, leadId)
       .then((data) => {
-        if (!cancelled) setDecision(readHeldResearch(data).decision);
+        if (cancelled || started !== heldLeadGeneration()) return;
+        setDecision(readHeldResearch(data).decision);
       })
       .catch(() => {
-        if (!cancelled) setLoadError("Could not load the held action. Open the lead and try again.");
+        if (cancelled || started !== heldLeadGeneration()) return;
+        setLoadError("Could not load the held action.");
       });
     return () => {
       cancelled = true;
     };
-  }, [offered, near, given, leadId, supabase]);
+  }, [offered, near, given, leadId, supabase, refreshKey, retry]);
 
   if (!offered) return null;
   return (
     <div ref={slot} className="min-h-11">
-      {loadError ? <p className="flex min-h-11 items-center text-sm text-danger">{loadError}</p> : null}
+      {loadError ? (
+        <div className="flex min-h-11 flex-wrap items-center gap-2">
+          <p className="text-sm text-danger">{loadError}</p>
+          <button type="button" className="btn btn-secondary min-h-11" onClick={() => setRetry((value) => value + 1)}>
+            Try again
+          </button>
+        </div>
+      ) : null}
       {!loadError && decision === undefined ? (
         <p className="flex min-h-11 items-center text-sm text-muted">Loading the held action…</p>
       ) : null}

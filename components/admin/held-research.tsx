@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { loadHeldLead } from "@/lib/admin/held-lead-load";
+import { heldLeadGeneration, loadHeldLead } from "@/lib/admin/held-lead-load";
 import { heldResearchVisible, heldWhyDuplicatesSummary, parentBasisLabel, readHeldResearch, type HeldResearch } from "@/lib/admin/held-research";
 import { useAdmin } from "@/components/admin/context";
 import { Notice } from "@/components/ui";
@@ -10,11 +10,14 @@ import { Notice } from "@/components/ui";
 export function HeldLeadPanel({
   leadId,
   payload,
+  refreshKey = 1,
   afterSummary,
   onDecision,
 }: {
   leadId: string;
   payload?: Record<string, unknown> | null;
+  /** Changes when the review queue refreshes. A read from before that refresh is ignored. */
+  refreshKey?: number;
   afterSummary?: ReactNode | ((research: HeldResearch) => ReactNode);
   /** The research decision, once the lead has loaded. The review sheet uses it for the footer. */
   onDecision?: (decision: string | null) => void;
@@ -30,21 +33,27 @@ export function HeldLeadPanel({
       setLoaded(payload);
       return;
     }
+    if (refreshKey === 0) {
+      setLoaded(null);
+      setError(null);
+      return;
+    }
     let cancelled = false;
+    const started = heldLeadGeneration();
     setLoaded(null);
     setError(null);
     void loadHeldLead(supabase, leadId)
       .then((data) => {
-        if (!cancelled) setLoaded(data);
+        if (!cancelled && started === heldLeadGeneration()) setLoaded(data);
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
+        if (cancelled || started !== heldLeadGeneration()) return;
         setError(err instanceof Error ? err.message : "Could not load the research.");
       });
     return () => {
       cancelled = true;
     };
-  }, [supabase, leadId, payload]);
+  }, [supabase, leadId, payload, refreshKey]);
 
   useEffect(() => {
     if (!loaded) return;

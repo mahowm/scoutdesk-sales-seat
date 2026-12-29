@@ -18,6 +18,7 @@ import {
   type ReviewFilters,
 } from "@/lib/admin/review-filter";
 import { adminPublishLead, adminReviewQueue, adminSignoffLead } from "@/lib/admin/api";
+import { beginHeldLeadRefresh } from "@/lib/admin/held-lead-load";
 import { cardContract, glanceFromRow } from "@/lib/admin/bdm-lead";
 import { heldDecisionRole, heldDecisionsEnabled } from "@/lib/admin/held-decisions";
 import {
@@ -77,6 +78,7 @@ export function ReviewBoard() {
   const [results, setResults] = useState<Result[]>([]);
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
+  const [heldEpoch, setHeldEpoch] = useState(0);
   const [toast, setToast] = useState<{ tone: "good" | "danger"; text: string } | null>(null);
   const [heldRpcMissing, setHeldRpcMissing] = useState(false);
   const [filters, setFilters] = useState<ReviewFilters>(emptyReviewFilters);
@@ -84,6 +86,7 @@ export function ReviewBoard() {
 
   useEffect(() => {
     let cancelled = false;
+    setHeldEpoch(beginHeldLeadRefresh());
     void adminReviewQueue(supabase)
       .then((next) => {
         if (!cancelled) setRows(next ?? []);
@@ -361,6 +364,7 @@ export function ReviewBoard() {
                       <HeldCardActions
                         leadId={leadId}
                         company={asText(row.company_name) ?? "this company"}
+                        refreshKey={heldEpoch}
                         busy={busy}
                         rpcMissing={heldRpcMissing}
                         onRpcMissing={() => setHeldRpcMissing(true)}
@@ -425,6 +429,7 @@ export function ReviewBoard() {
           signoff={signoff}
           release={releaseFor(openId)}
           heldActions={heldActions}
+          refreshKey={heldEpoch}
           onClose={() => setOpenId(null)}
           onPrevious={() => openIndex > 0 && setOpenId(ids[openIndex - 1])}
           onNext={() => openIndex >= 0 && openIndex < ids.length - 1 && setOpenId(ids[openIndex + 1])}
@@ -492,6 +497,7 @@ function BdmSheet({
   signoff,
   release,
   heldActions,
+  refreshKey,
   onClose,
   onPrevious,
   onNext,
@@ -516,6 +522,7 @@ function BdmSheet({
   signoff: boolean;
   release: CardRelease;
   heldActions: boolean;
+  refreshKey: number;
   onClose: () => void;
   onPrevious: () => void;
   onNext: () => void;
@@ -531,8 +538,10 @@ function BdmSheet({
   onDecided: () => void;
   onToast: (tone: "good" | "danger", text: string) => void;
 }) {
-  const [reported, setReported] = useState<{ id: string; decision: string | null } | null>(null);
-  const decision = reported?.id === leadId ? reported.decision : cachedHeldDecision(leadId);
+  const [reported, setReported] = useState<{ id: string; refreshKey: number; decision: string | null } | null>(null);
+  const decision = reported?.id === leadId && reported.refreshKey === refreshKey
+    ? reported.decision
+    : cachedHeldDecision(leadId);
   const showFooter = held ? signoff || heldActions : release !== "none" || signoff;
   return (
     <div className="fixed inset-0 z-40 flex flex-col bg-paper">
@@ -550,7 +559,8 @@ function BdmSheet({
         {held ? (
           <HeldLeadPanel
             leadId={leadId}
-            onDecision={(next) => setReported({ id: leadId, decision: next })}
+            refreshKey={refreshKey}
+            onDecision={(next) => setReported({ id: leadId, refreshKey, decision: next })}
           />
         ) : null}
         <BdmPreview
