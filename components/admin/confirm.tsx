@@ -28,10 +28,10 @@ export function ConfirmDialog({
         <p className="mt-3">{message}</p>
         {children}
         <div className="mt-5 flex flex-wrap gap-2">
-          <Button onClick={onConfirm} disabled={busy}>
+          <Button className="min-h-11" onClick={onConfirm} disabled={busy}>
             {busy ? "Working…" : "Confirm"}
           </Button>
-          <Button variant="secondary" onClick={onCancel} disabled={busy}>
+          <Button className="min-h-11" variant="secondary" onClick={onCancel} disabled={busy}>
             Cancel
           </Button>
         </div>

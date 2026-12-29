@@ -170,11 +170,25 @@ test("it never throws, whatever the database or the client does", async () => {
 });
 
 test("a database that never answers does not hold the caller up", async () => {
-  const hanging = { schema: () => ({ rpc: () => new Promise(() => undefined) }) };
-  const started = Date.now();
-  const out = await reportPortalError(hanging as never, submitInput(), { timeoutMs: 30 });
-  assert.deepEqual(out, { sent: false, reason: "timeout" });
-  assert.equal(Date.now() - started < 1000, true);
+  let settle: (value: unknown) => void = () => {};
+  // The report timeout is unref'd, so this runner needs one live handle until it fires.
+  const hold = setInterval(() => {}, 1000);
+  const hanging = {
+    schema: () => ({
+      rpc: () => new Promise((resolve) => {
+        settle = resolve;
+      }),
+    }),
+  };
+  try {
+    const started = Date.now();
+    const out = await reportPortalError(hanging as never, submitInput(), { timeoutMs: 30 });
+    assert.deepEqual(out, { sent: false, reason: "timeout" });
+    assert.equal(Date.now() - started < 1000, true);
+  } finally {
+    clearInterval(hold);
+    settle(null);
+  }
 });
 
 test("title and body are plain, short and carry codes only", async () => {
